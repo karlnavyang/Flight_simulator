@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Flight HUD Preview</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: linear-gradient(180deg, #1b3b6f 0%, #5285b5 52%, #2b3e30 53%, #152118 100%); font-family: system-ui, sans-serif; color: #e2e8f0; }
+    canvas { position: fixed; inset: 0; pointer-events: none; }
+    .panel {
+      position: fixed; top: 16px; left: 16px; z-index: 10;
+      background: rgba(10, 18, 28, 0.78); border: 1px solid rgba(77, 255, 158, 0.35);
+      border-radius: 10px; padding: 12px 14px; width: 250px; font-size: 13px;
+    }
+    .panel label { display: flex; justify-content: space-between; margin: 6px 0; gap: 8px; }
+    .panel input[type="range"] { width: 120px; }
+  </style>
+</head>
+<body>
+  <canvas id="hud"></canvas>
+  <div class="panel">
+    <strong>HUD 调试面板 (hud_preview)</strong>
+    <label>俯仰 Pitch <input id="pitch" type="range" min="-30" max="30" value="4" step="0.5"></label>
+    <label>滚转 Roll <input id="roll" type="range" min="-60" max="60" value="-12" step="1"></label>
+    <label>航向 Hdg <input id="hdg" type="range" min="0" max="359" value="182" step="1"></label>
+    <label>空速 m/s <input id="spd" type="range" min="0" max="300" value="185" step="1"></label>
+    <label>高度 m <input id="alt" type="range" min="0" max="12000" value="2400" step="20"></label>
+    <label>油门 % <input id="thr" type="range" min="0" max="100" value="72" step="1"></label>
+    <label><input id="auto" type="checkbox" checked> 自动演示动画</label>
+  </div>
+  <script type="module">
+    import { FlightHUD } from './FlightHUD.js';
+
+    const canvas = document.getElementById('hud');
+    const hud = new FlightHUD(canvas);
+    const resize = () => hud.resize(window.innerWidth, window.innerHeight);
+    window.addEventListener('resize', resize);
+    resize();
+
+    const el = (id) => document.getElementById(id);
+    let t = 0;
+    function frame() {
+      t += 0.016;
+      const auto = el('auto').checked;
+      const pitchDeg = auto ? Math.sin(t * 0.7) * 8 + 3 : Number(el('pitch').value);
+      const rollDeg = auto ? Math.sin(t * 0.5) * 22 : Number(el('roll').value);
+      const headingDeg = auto ? (180 + t * 6) % 360 : Number(el('hdg').value);
+      const airspeedMs = Number(el('spd').value);
+      const altitudeM = Number(el('alt').value);
+      const throttle = Number(el('thr').value) / 100;
+
+      hud.render({
+        airspeedMs,
+        altitudeM,
+        aglM: Math.max(0, altitudeM - 45),
+        verticalSpeedMs: Math.sin(pitchDeg * Math.PI / 180) * airspeedMs,
+        headingDeg,
+        pitchDeg,
+        rollDeg,
+        aoaDeg: 2.5,
+        throttle,
+        gearDown: altitudeM < 500,
+        flaps: altitudeM < 500 ? 0.35 : 0,
+        autopilot: auto,
+        stall: airspeedMs > 5 && airspeedMs < 65,
+        terrainWarning: altitudeM < 120 && pitchDeg < -5,
+        aircraftName: 'B787',
+        targetAirport: { icao: 'ZBAA', distKm: 28.4, bearingDeg: 185 },
+      });
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  </script>
+</body>
+</html>

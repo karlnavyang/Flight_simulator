@@ -1,0 +1,20 @@
+{
+  "colors": {
+    "primary": "#4dff9e",
+    "secondary": "#8cf5ff",
+    "warning": "#ffd166",
+    "danger": "#ff4d6d",
+    "backing": "rgba(8, 16, 24, 0.35)"
+  },
+  "fontFamily": "Consolas, 'JetBrains Mono', monospace",
+  "units": {
+    "speed": "knots",
+    "altitude": "feet",
+    "showMetricSubtext": true
+  },
+  "warnings": {
+    "lowAltitudeAglMeters": 120,
+    "sinkRateDangerMs": -10,
+    "overspeedRatio": 0.96
+  }
+}

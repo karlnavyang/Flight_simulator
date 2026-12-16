@@ -1,0 +1,1623 @@
+import * as THREE from 'three';
+import { FlightAudio } from '../audio/FlightAudio.js';
+import { CockpitVoice } from './audio/CockpitVoice.js';
+import { FlightHUD } from '../hud/FlightHUD.js';
+import { LocalProjection, DEG2RAD, M_TO_FT, MS_TO_KT, clamp, normalizeHeadingDeg, shortestAngleDiffDeg } from './world/geo.js';
+import { loadBeijingHebeiAirports, resolveAirportRunwaysLocal } from './world/airports.js';
+import { TerrainManager } from './world/TerrainManager.js';
+import { CityBuildingsManager } from './world/CityBuildingsManager.js';
+import { RoadNetworkManager } from './world/RoadNetworkManager.js';
+import { AirportBuilder, getAirportFacilityZones } from './world/AirportBuilder.js';
+import { EnvironmentManager } from './world/EnvironmentManager.js';
+import { AircraftModelLoader } from './aircraft/ModelLoader.js';
+import { FlightPhysics, computeISA } from './aircraft/FlightPhysics.js';
+import { NpcTrafficManager } from './traffic/NpcTrafficManager.js';
+import { DamageEffectsManager } from './effects/DamageEffectsManager.js';
+import { CameraController } from './camera/CameraController.js';
+import { InstrumentsUI } from './ui/InstrumentsUI.js';
+import { MenuUI } from './ui/MenuUI.js';
+import { MissionPlannerUI, MISSION_APPROACH_MODES } from './ui/MissionPlannerUI.js';
+import { MapNavModalUI } from './ui/MapNavModalUI.js';
+import { LandingGuidanceEngine } from './guidance/LandingGuidance.js';
+import { ApproachPathVisual } from './guidance/ApproachPathVisual.js';
+
+class FlightSimulatorApp {
+  constructor() {
+    this.container = document.getElementById('viewport');
+    this.hudCanvas = document.getElementById('center-hud-canvas');
+    this.loadingOverlay = document.getElementById('loading-overlay');
+    this.loadingText = document.getElementById('loading-text');
+
+    this.paused = false;
+    this.showCenterHud = false; // Auto-visible in cockpit mode, toggleable with H
+    this.elapsed = 0;
+
+    // Active flight configuration
+    this.config = {
+      scenario: 'takeoff', // 'takeoff' | 'cruise' | 'approach' | 'emergency'
+      approachType: 'final_ils', // 'final_ils' | 'downwind_pattern' | 'radar_vector_30' | 'base_entry' | 'crosswind_circling'
+      emergencyType: 'engine_failure',
+      airportIcao: 'ZBAA',
+      runwayIndex: 0,
+      aircraftId: 'B787',
+      useNoLogo: false,
+      timeOfDay: 'day',
+      weather: 'clear',
+      cameraMode: 'chase',
+    };
+
+    // Keyboard state
+    this.keys = new Set();
+
+    // Audio & Flight-Deck Voice / EGPWS Alerts
+    this.audio = new FlightAudio('./audio');
+    this.cockpitVoice = new CockpitVoice(this.audio);
+    this.audioInitialized = false;
+
+    this._initThree();
+  }
+
+  _initThree() {
+    this.scene = new THREE.Scene();
+
+    this.camera = new THREE.PerspectiveCamera(
+      60,
+      window.innerWidth / window.innerHeight,
+      0.8,
+      320000,
+    );
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      logarithmicDepthBuffer: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.6;
+    this.container.appendChild(this.renderer.domElement);
+
+    this.hud = new FlightHUD(this.hudCanvas);
+    this.hud.resize(window.innerWidth, window.innerHeight);
+
+    this.projection = new LocalProjection();
+    this.terrain = new TerrainManager(this.scene, this.projection);
+    this.roadNetwork = new RoadNetworkManager(this.scene, this.projection);
+    this.cityBuildings = new CityBuildingsManager(this.scene, this.projection);
+    this.cityBuildings.roadExclusionFn = (wx, wz) => this.roadNetwork.isOnRoad(wx, wz, 10);
+    this.terrain.onTileLoaded = (entry, satImage, isFinest) => {
+      this.cityBuildings.buildForTile(entry, satImage, isFinest);
+    };
+    this.terrain.onTileVisibilityChanged = (key, vis) => {
+      this.cityBuildings.setTileVisibility(key, vis);
+    };
+    this.terrain.onReset = () => {
+      this.cityBuildings.clearTiles();
+    };
+    this.airportBuilder = new AirportBuilder(this.scene);
+    this.environment = new EnvironmentManager(this.scene, this.renderer);
+    this.modelLoader = new AircraftModelLoader();
+    this.npcTraffic = new NpcTrafficManager(this.scene, this.modelLoader);
+    this.damageEffects = new DamageEffectsManager(this.scene);
+    this.landingGuidance = new LandingGuidanceEngine();
+    this.approachPathVisual = new ApproachPathVisual(this.scene);
+    this._lastGuidance = null;
+    this._crashModalTimer = null;
+    this.destRunwaysLocal = [];
+    this.destAirport = null;
+    this.destBaseElevM = null;
+    this.environment.onEnvMapUpdated = (envMap) => {
+      this.modelLoader.setEnvironmentMap(envMap, [this.playerMesh, this.npcTraffic.group]);
+      this.cityBuildings.setEnvironmentMap(envMap);
+    };
+    this.environment.onTailLightingUpdated = (color, strength) => {
+      this.modelLoader.setTailLighting(color, strength);
+    };
+    this.cameraCtrl = new CameraController(this.camera, this.renderer.domElement);
+
+    this.playerMesh = null;
+    this.physics = null;
+    this.airports = [];
+    this.activeAirport = null;
+    this.activeRunwaysLocal = [];
+    this.activeFacilityZones = [];
+    this.allAirportsLocal = [];
+    this.activeBaseElevM = 35;
+    this.activeFlightPlan = null; // { mode, departure, destination, waypoints, legs }
+    this.flightPlanLocal = null;  // { mode, destinationIcao, activeLegIndex, legs: [{ ...leg, x, z, elevM }] }
+    this.flightTrail = [];        // [{ lat, lon }] full lossless player track for enlarged map
+    this._lastTrailMeta = null;
+
+    this.instrumentsUI = new InstrumentsUI({
+      onOpenMenu: () => this.toggleMenu(),
+      onCycleCamera: () => this.cycleCamera(),
+      onCrashRetry: () => {
+        this.instrumentsUI.hideCrashReport();
+        this.deployFlight(false);
+      },
+      onSetThrottle: (v) => {
+        if (!this.physics) return;
+        if ((this.physics.ap.enabled || this.physics.ap.autoThrottle) && !this.physics.onGround) return;
+        this.physics.throttle = clamp(v, 0, 1);
+        if (this.physics.throttle > 0.45 && this.physics.reverseThrust) {
+          this.physics.reverseThrust = false;
+        }
+      },
+      onStepFlaps: (delta) => {
+        if (!this.physics) return;
+        this.physics.stepFlaps(delta);
+      },
+      onToggleSpeedbrake: () => {
+        if (!this.physics) return;
+        this.physics.toggleSpeedbrake();
+      },
+      onToggleBrakes: () => {
+        if (!this.physics) return;
+        this.physics.toggleBrakes();
+      },
+      onToggleGear: () => {
+        if (!this.physics) return;
+        this.physics.toggleGear();
+      },
+      onToggleReverse: () => {
+        if (!this.physics) return;
+        this.physics.toggleReverseThrust();
+      },
+      onToggleAp: () => {
+        this._toggleAutopilot();
+      },
+      onToggleAutoThrottle: () => {
+        this._toggleAutoThrottle();
+      },
+      onToggleApSpeedMode: () => {
+        if (!this.physics) return;
+        const mode = this.physics.toggleApSpeedMode();
+        const spdTxt =
+          mode === 'mach'
+            ? `马赫数模式 (M${this.physics.ap.targetMach.toFixed(2)})`
+            : `指示空速模式 (${Math.round(this.physics.ap.targetSpeedKt)} KIAS)`;
+        this.instrumentsUI.showToast(`AP 速度模式已切换：${spdTxt}`, 2000);
+      },
+      onAdjustAp: (field, delta) => {
+        if (!this.physics) return;
+        if (field === 'hdg') {
+          this.physics.ap.targetHeadingDeg = normalizeHeadingDeg(this.physics.ap.targetHeadingDeg + delta);
+        } else if (field === 'alt') {
+          const { min, max } = this.physics.getApAltBounds();
+          this.physics.ap.targetAltitudeFt = clamp(this.physics.ap.targetAltitudeFt + delta, min, max);
+        } else if (field === 'spd') {
+          if (!this.physics.spec?.physics?.vtol && this.physics.ap.speedMode === 'mach') {
+            const machStep = delta > 0 ? (delta >= 20 ? 0.05 : 0.01) : (delta <= -20 ? -0.05 : -0.01);
+            const { min, max } = this.physics.getApMachBounds();
+            this.physics.ap.targetMach = clamp(Math.round((this.physics.ap.targetMach + machStep) * 100) / 100, min, max);
+          } else {
+            const { min, max } = this.physics.getApSpeedBounds();
+            this.physics.ap.targetSpeedKt = clamp(this.physics.ap.targetSpeedKt + delta, min, max);
+          }
+        }
+      },
+      onSyncApField: (field) => {
+        if (!this.physics) return;
+        if (field === 'hdg') {
+          this.physics.ap.targetHeadingDeg = normalizeHeadingDeg(Math.round(this.physics.headingDeg));
+        } else if (field === 'alt') {
+          const { min, max } = this.physics.getApAltBounds();
+          this.physics.ap.targetAltitudeFt = clamp(Math.round((this.physics.altitudeM * M_TO_FT) / 100) * 100, min, max);
+        } else if (field === 'spd') {
+          if (!this.physics.spec?.physics?.vtol && this.physics.ap.speedMode === 'mach') {
+            const { min, max } = this.physics.getApMachBounds();
+            this.physics.ap.targetMach = clamp(Math.round(this.physics.mach * 100) / 100, min, max);
+          } else {
+            const { min, max } = this.physics.getApSpeedBounds();
+            const curIasMs = this.physics.iasMs ?? this.physics.airspeedMs;
+            this.physics.ap.targetSpeedKt = clamp(Math.round((curIasMs * MS_TO_KT) / 5) * 5, min, max);
+          }
+        }
+      },
+      onToggleStabilizer: (axis) => {
+        if (!this.physics) return;
+        this.physics.toggleStabilizer(axis);
+      },
+      onToggleLandingPanel: () => this._toggleLandingPanel(),
+      onToggleLandingAid: () => this._toggleLandingAid(),
+      onToggleLanding3D: () => this._toggleLanding3D(),
+      onTogglePatternSide: () => {
+        const side = this.landingGuidance.togglePatternSide();
+        this.instrumentsUI.showToast(`五边方向已切换为：${side === 1 ? '右五边 (右转起落)' : '左五边 (左转起落)'}`, 2000);
+      },
+      onToggleRunwayEnd: () => {
+        this.landingGuidance.toggleRunwayEnd();
+        const rwy = this._lastGuidance?.runway;
+        const nextIdent = rwy ? rwy.oppositeIdent : '';
+        this.instrumentsUI.showToast(`目标着陆跑道端已切换${nextIdent ? `至 RWY ${nextIdent}` : ''}`, 2000);
+      },
+      onSyncGuidanceToAp: () => {
+        if (!this.physics || !this._lastGuidance) return;
+        const g = this._lastGuidance;
+        const { min, max } = this.physics.getApSpeedBounds();
+        const altBounds = this.physics.getApAltBounds();
+        this.physics.ap.speedMode = 'ias';
+        this.physics.ap.targetHeadingDeg = normalizeHeadingDeg(Math.round(g.targetHeadingDeg));
+        this.physics.ap.targetAltitudeFt = clamp(Math.round(g.targetAltFt / 100) * 100, altBounds.min, altBounds.max);
+        this.physics.ap.targetSpeedKt = clamp(Math.round(g.targetIasKt / 5) * 5, min, max);
+        this.instrumentsUI.showToast(
+          `已将 ${g.phase.label} 目标同步至 AP：航向 ${String(Math.round(this.physics.ap.targetHeadingDeg) % 360).padStart(3, '0')}° · 高度 ${this.physics.ap.targetAltitudeFt} FT · 空速 ${this.physics.ap.targetSpeedKt} IAS`,
+          3000,
+        );
+      },
+      onNdRangeChange: (rangeKm) => {
+        this.mapNavModal?.setNdRangeKm(rangeKm, false);
+      },
+    });
+
+    this.menuUI = new MenuUI({
+      onTimeChange: (tod) => {
+        this.config.timeOfDay = tod;
+        this.environment.setTimeOfDay(tod);
+        this.cityBuildings?.update(0, this.physics?.position, tod, this.terrain);
+        this.roadNetwork?.update(0, this.physics?.position, tod, this.terrain);
+      },
+      onWeatherChange: (w) => {
+        this.config.weather = w;
+        this.environment.setWeather(w);
+      },
+      onCameraChange: (cam) => {
+        this.config.cameraMode = cam;
+        this.cameraCtrl.setMode(cam);
+      },
+      onAircraftChange: async (aircraftId, useNoLogo) => {
+        this.config.aircraftId = aircraftId;
+        this.config.useNoLogo = Boolean(useNoLogo);
+        await this.swapAircraftLive(aircraftId, this.config.useNoLogo);
+      },
+      onAirportPreview: (ap) => {
+        const spec = this.modelLoader.getSpec(this.config.aircraftId);
+        this.missionPlanner?.setDepartureAirport(ap, spec?.physics?.cruiseSpeedMs);
+      },
+      onApproachTypePreview: (approachType) => {
+        this.missionPlanner?.setApproachType(approachType);
+      },
+      onApplyFlightSetup: async (newState) => {
+        const activeTab = document.querySelector('.menu-tab-btn.active')?.dataset?.tab;
+        const shouldSyncMission = Boolean(
+          this.missionPlanner && (this.missionPlanner.hasPendingChanges || activeTab === 'mission'),
+        );
+        if (shouldSyncMission) {
+          this.activeFlightPlan = this.missionPlanner.getFlightPlan();
+          this.missionPlanner.markApplied();
+          if (this.activeFlightPlan?.approachType) {
+            newState.approachType = this.activeFlightPlan.approachType;
+          }
+        }
+        Object.assign(this.config, newState);
+        this.paused = false;
+        await this.deployFlight(true);
+        if (shouldSyncMission && this.activeFlightPlan) {
+          this.mapNavModal?.onFlightPlanUpdated(this.flightPlanLocal, this.activeFlightPlan);
+        }
+      },
+      onResume: () => {
+        this.paused = false;
+        this._syncPendingMissionOnMenuClose();
+      },
+      onToggleHudOverlay: (checked) => {
+        this.showCenterHud = checked;
+      },
+      onToggleLandingAid: (checked) => {
+        this.landingGuidance.enabled = Boolean(checked);
+        this.menuUI.syncLandingAidOptions(this.landingGuidance.enabled, this.landingGuidance.show3DPath);
+        this.instrumentsUI.showToast(
+          this.landingGuidance.enabled ? '已开启 ILS 仪表降落与五边路线辅助' : '已关闭仪表降落辅助',
+          1800,
+        );
+      },
+      onToggleLanding3D: (checked) => {
+        this.landingGuidance.show3DPath = Boolean(checked);
+        this.menuUI.syncLandingAidOptions(this.landingGuidance.enabled, this.landingGuidance.show3DPath);
+        this.instrumentsUI.showToast(
+          this.landingGuidance.show3DPath ? '已开启 3D 五边天路航线与空中门框' : '已隐藏 3D 天路航线',
+          1800,
+        );
+      },
+      onToggleNpcLabels: (checked) => {
+        this.instrumentsUI.showNpcTags = checked;
+      },
+      onToggleBuildings: (enabled) => {
+        this.cityBuildings?.setEnabled(enabled);
+        this.instrumentsUI.showToast(enabled ? '已开启 3D 仿真城市建筑' : '已隐藏 3D 城市建筑', 1800);
+      },
+      onToggleRoads: (enabled) => {
+        this.roadNetwork?.setEnabled(enabled);
+        this.instrumentsUI.showToast(enabled ? '已开启 3D 公路网与实时车流' : '已隐藏 3D 公路网', 1800);
+      },
+      onToggleDamage: (enabled) => {
+        if (this.physics) {
+          this.physics.damageEnabled = enabled;
+          if (!enabled && this.physics.damage.crashed) {
+            this.instrumentsUI.hideCrashReport();
+            this.deployFlight(false);
+          }
+          this.instrumentsUI.showToast(
+            enabled ? '已开启真实受损与坠毁物理模式' : '已关闭受损坠毁（自由无敌练习模式）',
+            2200,
+          );
+        }
+      },
+      onToggleMute: (muted) => {
+        this.audio.setMuted(muted);
+        this.cockpitVoice.setMuted(muted);
+      },
+      onToggleVoiceCallouts: (enabled) => {
+        this.cockpitVoice.setEnabled(enabled);
+        this.instrumentsUI.showToast(
+          enabled ? '已开启驾驶舱语音与航电告警提示' : '已关闭驾驶舱语音提示',
+          1800,
+        );
+      },
+      onTabChange: (tab) => {
+        if (tab === 'mission' && this.missionPlanner) {
+          if (this.physics) {
+            const ll = this.projection.xzToLatLon(this.physics.position.x, this.physics.position.z);
+            this.missionPlanner.updatePlayerPosition(ll.lat, ll.lon, this.physics.headingDeg);
+          }
+          requestAnimationFrame(() => this.missionPlanner.onTabShown());
+        }
+      },
+    });
+
+    this.missionPlanner = new MissionPlannerUI({
+      onApproachTypeChange: (approachType) => {
+        this.menuUI?.syncApproachType(approachType);
+      },
+      onApplyMission: async (plan) => {
+        this.menuUI.close();
+        this.paused = false;
+        if (plan?.approachType) {
+          this.config.approachType = plan.approachType;
+          this.menuUI?.syncApproachType(plan.approachType);
+        }
+        if (this.menuUI?.state?.airportIcao && this.menuUI.state.airportIcao !== this.config.airportIcao) {
+          this.config.airportIcao = this.menuUI.state.airportIcao;
+          this.config.runwayIndex = this.menuUI.state.runwayIndex || 0;
+          this.activeFlightPlan = plan;
+          await this.deployFlight(true);
+          await this.applyFlightPlan(plan, false);
+        } else {
+          await this.applyFlightPlan(plan, false);
+        }
+      },
+    });
+
+    this.mapNavModal = new MapNavModalUI({
+      onNdRangeChange: (rangeKm) => {
+        this.instrumentsUI.setNdRangeKm(rangeKm);
+      },
+      onDirectToAirport: async (targetAp) => {
+        if (!targetAp) return;
+        const appType = this.config.approachType || 'final_ils';
+        const plan = {
+          mode: 'transfer',
+          approachType: appType,
+          approachMeta: MISSION_APPROACH_MODES[appType] || MISSION_APPROACH_MODES.final_ils,
+          departure: this.activeAirport,
+          destination: targetAp,
+          waypoints: [],
+          legs: [
+            {
+              id: `DEST_${targetAp.icao}`,
+              name: `${targetAp.icao} ${targetAp.cnName}`,
+              shortName: targetAp.icao,
+              lat: targetAp.lat,
+              lon: targetAp.lon,
+              isAirport: true,
+              isDestination: true,
+              icao: targetAp.icao,
+            },
+          ],
+        };
+        this.missionPlanner?.syncFromFlightPlan(plan);
+        await this.applyFlightPlan(plan, false);
+      },
+      onSelectLegIndex: (legIdx) => {
+        if (!this.flightPlanLocal?.legs?.length) return;
+        const clamped = clamp(legIdx, 0, this.flightPlanLocal.legs.length - 1);
+        this.flightPlanLocal.activeLegIndex = clamped;
+        const leg = this.flightPlanLocal.legs[clamped];
+        this.mapNavModal?.onFlightPlanUpdated(this.flightPlanLocal, this.activeFlightPlan);
+        this.instrumentsUI.showToast(
+          `导航当前航段已切换至：${leg.shortName || leg.name}`,
+          2200,
+        );
+      },
+    });
+
+    this._bindEvents();
+  }
+
+  async init() {
+    try {
+      this._setLoading('正在加载京津冀晋鲁机场、天空与机型参数...');
+      const [airports, specs] = await Promise.all([
+        loadBeijingHebeiAirports(),
+        this.modelLoader.loadSpecs(),
+        this.environment.init(),
+      ]);
+      this.airports = airports;
+      const specList = Object.values(specs);
+
+      this.menuUI.initData(this.airports, specList, this.config);
+      const initAp = this.airports.find((a) => a.icao === this.config.airportIcao) || this.airports[0];
+      const initSpec = this.modelLoader.getSpec(this.config.aircraftId);
+      this.missionPlanner.initData(this.airports, initAp, initSpec?.physics?.cruiseSpeedMs || 240);
+
+      // Initialize physics with default aircraft
+      this.physics = new FlightPhysics(this.modelLoader.getSpec(this.config.aircraftId));
+      this.physics.onTouchdown = (fpm) => {
+        this.audio.playTouchdown();
+        const absFpm = Math.abs(fpm);
+        const grade = absFpm < 180 ? '轻柔接地 (Butter!)' : absFpm < 400 ? '标准接地' : '重着陆注意';
+        this.instrumentsUI.showToast(`主轮接地 · 下降率 ${fpm} fpm · ${grade}`, 4000);
+      };
+      this.physics.onGearTransit = () => {
+        this.audio.playGearTransit();
+      };
+      this.physics.onDamage = ({ severity, message, sparks, shake }) => {
+        if (shake) this.cameraCtrl.addShake(shake);
+        if (sparks && this.playerMesh) {
+          this.damageEffects.emitSparks(this.physics.position, this.physics.velocity, severity === 'heavy' ? 18 : 8);
+        }
+        if (severity === 'heavy' && this.audioInitialized) {
+          this.audio.playTouchdown();
+        }
+        const now = performance.now();
+        if (message && (!this._lastDmgToast || now - this._lastDmgToast > 1800)) {
+          this._lastDmgToast = now;
+          this.instrumentsUI.showToast(`⚠ 机体受损：${message}`, 3200);
+        }
+      };
+      this.physics.onCrash = (report) => {
+        this.cockpitVoice.stopAllSpeech();
+        const spec = this.modelLoader.getSpec(this.config.aircraftId);
+        const scale = (spec?.geometry?.targetWingspanMeters || 45) / 48;
+        this.cameraCtrl.addShake(1.4);
+        this.damageEffects.triggerCrashExplosion(this.physics.position, this.physics.velocity, scale);
+        this._playCrashSound();
+        // Switch from cockpit to Orbit view on crash so the player can witness the crash wreckage!
+        if (this.config.cameraMode === 'cockpit') {
+          this.config.cameraMode = 'orbit';
+          this.cameraCtrl.setMode('orbit');
+          this.menuUI.syncCamera('orbit');
+        }
+        clearTimeout(this._crashModalTimer);
+        this._crashModalTimer = setTimeout(() => {
+          if (this.physics?.damage?.crashed) {
+            this.instrumentsUI.showCrashReport(report);
+          }
+        }, 1250);
+      };
+
+      await this.deployFlight(true);
+      this._hideLoading();
+
+      this._lastTime = performance.now();
+      this._loop();
+    } catch (err) {
+      console.error('Simulator init failed:', err);
+      this._setLoading(`初始化失败: ${err.message}`);
+    }
+  }
+
+  _setLoading(msg) {
+    if (this.loadingOverlay) this.loadingOverlay.classList.remove('hidden');
+    if (this.loadingText) this.loadingText.textContent = msg;
+  }
+
+  _hideLoading() {
+    if (this.loadingOverlay) this.loadingOverlay.classList.add('hidden');
+  }
+
+  async _ensureAudioStarted() {
+    if (this.audioInitialized) return;
+    this.audioInitialized = true;
+    try {
+      const spec = this.modelLoader.getSpec(this.config.aircraftId);
+      await this.audio.init(spec?.audioProfile || 'jet');
+    } catch (_) {
+      this.audioInitialized = false;
+    }
+  }
+
+  /** Synthesizes a visceral low-frequency explosion & metallic impact sound via Web Audio. */
+  _playCrashSound() {
+    if (this.audio?.muted) return;
+    try {
+      const ctx = this.audio?.ctx || new (window.AudioContext || window.webkitAudioContext)();
+      if (ctx.state === 'suspended') ctx.resume();
+      const now = ctx.currentTime;
+      const dur = 1.8;
+      const buf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * dur), ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) {
+        const t = i / ctx.sampleRate;
+        const env = Math.exp(-t * 2.4);
+        data[i] = (Math.random() * 2 - 1) * env;
+      }
+      const noise = ctx.createBufferSource();
+      noise.buffer = buf;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(520, now);
+      filter.frequency.exponentialRampToValueAtTime(65, now + dur);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.85, now);
+      gain.gain.exponentialRampToValueAtTime(0.01, now + dur);
+      noise.connect(filter).connect(gain).connect(ctx.destination);
+      noise.start(now);
+
+      // Deep sub-bass impact thump
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(110, now);
+      osc.frequency.exponentialRampToValueAtTime(26, now + 0.65);
+      const oGain = ctx.createGain();
+      oGain.gain.setValueAtTime(0.75, now);
+      oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+      osc.connect(oGain).connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.72);
+    } catch (_) {}
+  }
+
+  /** Checks if world (x, z) is on any active departure or transfer-destination paved runway/apron. */
+  _isOnPavedRunway(x, z) {
+    const allRwys = [...this.activeRunwaysLocal, ...this.destRunwaysLocal];
+    for (const r of allRwys) {
+      const dx = x - r.centerX;
+      const dz = z - r.centerZ;
+      const along = Math.abs(dx * r.dir.x + dz * r.dir.z);
+      const across = Math.abs(dx * r.right.x + dz * r.right.z);
+      // Allow generous margin covering runway + shoulders + parallel taxiway/apron
+      if (along <= r.lengthM * 0.5 + 140 && across <= Math.max(r.widthM * 0.5 + 380, 420)) {
+        return true;
+      }
+    }
+    for (const fz of this.activeFacilityZones) {
+      const dx = x - fz.cx;
+      const dz = z - fz.cz;
+      const along = Math.abs(dx * fz.dirX + dz * fz.dirZ);
+      const across = Math.abs(dx * fz.rightX + dz * fz.rightZ);
+      if (along <= fz.halfL && across <= fz.halfW) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Deploys or redeploys the airport world, terrain, player aircraft, scenario state, and NPC air traffic.
+   */
+  async deployFlight(showLoader = false) {
+    clearTimeout(this._crashModalTimer);
+    this.instrumentsUI.hideCrashReport();
+    this.damageEffects.clear();
+    this.flightTrail = [];
+    this._lastTrailMeta = null;
+    if (showLoader) this._setLoading('正在加载地形瓦片、3D跑道与周边NPC机群...');
+
+    const airport =
+      this.airports.find((a) => a.icao === this.config.airportIcao) ||
+      this.airports.find((a) => a.icao === 'ZBAA') ||
+      this.airports[0];
+
+    const airportChanged = !this.activeAirport || this.activeAirport.icao !== airport.icao;
+    this.activeAirport = airport;
+
+    // Set local projection origin to selected airport
+    this.projection.setOrigin(airport.lat, airport.lon);
+    this.activeRunwaysLocal = resolveAirportRunwaysLocal(airport, this.projection);
+
+    // Precompute nearby Beijing/Hebei airports in local XZ for ND radar
+    this.allAirportsLocal = this.airports.map((a) => {
+      const p = this.projection.latLonToXZ(a.lat, a.lon);
+      return { icao: a.icao, cnName: a.cnName, province: a.province, featured: a.featured, x: p.x, z: p.z };
+    });
+
+    // Determine accurate terrain elevation at airport center
+    if (airportChanged || !this.activeBaseElevM) {
+      const offlineElev = await this.terrain.sampleOfflineElevationAtLatLon(airport.lat, airport.lon);
+      this.activeBaseElevM =
+        airport.elevationM != null
+          ? airport.elevationM * 0.5 + offlineElev * 0.5
+          : offlineElev;
+
+      this.activeFacilityZones = getAirportFacilityZones(airport, this.activeRunwaysLocal, this.projection);
+      this.terrain.resetForAirport(airport, this.activeRunwaysLocal, this.activeBaseElevM, this.activeFacilityZones);
+      this.roadNetwork.resetForWorld(
+        this.activeRunwaysLocal,
+        this.destRunwaysLocal,
+        this.terrain,
+        this.activeBaseElevM,
+        this.activeFacilityZones,
+      );
+      this.cityBuildings.resetForWorld(
+        this.activeRunwaysLocal,
+        this.destRunwaysLocal,
+        this.activeBaseElevM,
+        true,
+        this.activeFacilityZones,
+      );
+      await this.airportBuilder.buildAirport(airport, this.activeRunwaysLocal, this.activeBaseElevM, this.projection);
+    }
+
+    // Load or swap player aircraft model
+    const spec = this.modelLoader.getSpec(this.config.aircraftId);
+    this.physics.setSpec(spec);
+    if (this.audioInitialized) {
+      this.audio.setProfile(spec.audioProfile || 'jet');
+    }
+
+    const meshKey = `${spec.id}_${this.config.useNoLogo ? 'nologo' : 'std'}`;
+    if (!this.playerMesh || this.playerMesh.userData.aircraftKey !== meshKey) {
+      if (this.playerMesh) this.scene.remove(this.playerMesh);
+      this.playerMesh = await this.modelLoader.createInstance(spec.id, {
+        isNpc: false,
+        useNoLogo: this.config.useNoLogo,
+      });
+      this.playerMesh.userData.aircraftId = spec.id;
+      this.playerMesh.userData.aircraftKey = meshKey;
+      this.scene.add(this.playerMesh);
+    }
+
+    // Configure atmosphere & camera
+    this.environment.setTimeOfDay(this.config.timeOfDay);
+    this.environment.setWeather(this.config.weather);
+    this.cameraCtrl.setMode(this.config.cameraMode);
+
+    // Pick active runway
+    const rwyIdx = clamp(this.config.runwayIndex, 0, this.activeRunwaysLocal.length - 1);
+    const rwy = this.activeRunwaysLocal[rwyIdx];
+    const rwyY = this.activeBaseElevM + 0.35;
+
+    // Deploy scenario initial conditions
+    this.environment.setWindOverride(null);
+    this.landingGuidance.resetForScenario(this.config.scenario, this.config.approachType);
+    this.menuUI.syncLandingAidOptions(this.landingGuidance.enabled, this.landingGuidance.show3DPath);
+    this._applyScenario(this.config.scenario, rwy, rwyY, spec);
+    this.cockpitVoice.reset(this.physics);
+    this.physics.applyToMesh(this.playerMesh);
+    // Record initial departure/spawn position so the flight track begins cleanly from point 0
+    {
+      const initLL = this.projection.xzToLatLon(this.physics.position.x, this.physics.position.z);
+      this.flightTrail.push(initLL);
+      this._lastTrailMeta = {
+        x: this.physics.position.x,
+        z: this.physics.position.z,
+        headingDeg: this.physics.headingDeg,
+      };
+    }
+
+    // Force immediate terrain tile streaming around player
+    this.terrain.update(this.physics.position.x, this.physics.position.z, true);
+
+    // Spawn/refresh dense NPC air traffic around this airport
+    if (airportChanged || this.npcTraffic.npcs.length === 0) {
+      await this.npcTraffic.setupForAirport(airport, this.activeRunwaysLocal, this.activeBaseElevM);
+    }
+
+    // Keep mission planner synced with departure airport & re-project active route if present
+    this.missionPlanner?.setDepartureAirport(airport, spec.physics.cruiseSpeedMs);
+    if (this.activeFlightPlan) {
+      await this.applyFlightPlan(this.activeFlightPlan, true);
+    }
+
+    // Snap camera immediately
+    this.cameraCtrl.snapToTarget(this.playerMesh, spec, this.airportBuilder.towerViewPos);
+
+    if (showLoader) this._hideLoading();
+
+    let scenarioMsg = {
+      takeoff: `已部署至 ${airport.cnName} (${airport.icao}) ${rwy.leIdent} 跑道起飞位`,
+      cruise: `高空巡航 · ${airport.cnName} 上空 31,000 ft · AP(MACH)已接通`,
+      emergency: `突发险情激活 · 请保持空速并及时处置！`,
+    }[this.config.scenario];
+    if (this.config.scenario === 'approach') {
+      const appMsgs = {
+        final_ils: `进近着陆 · 五边直飞：对准 ${airport.icao} 跑道 ${rwy.leIdent} · 3.0° ILS 下滑道`,
+        downwind_pattern: `进近着陆 · 三边起落：保持三边平飞 → 三转四 → 四转五对准 ${airport.icao} RWY ${rwy.leIdent}`,
+        radar_vector_30: `进近着陆 · 30° 雷达引导切入：截获 ${airport.icao} RWY ${rwy.leIdent} 航向道 LOC 与下滑道 G/S`,
+        base_entry: `进近着陆 · 四边切入：直接练习四转五提前量对准 ${airport.icao} RWY ${rwy.leIdent}`,
+        crosswind_circling: `进阶挑战 · 强侧风/盘旋换端：18kt 强侧风下盘旋切入反端跑道 ${airport.icao} RWY ${rwy.heIdent}！`,
+      };
+      scenarioMsg = appMsgs[this.config.approachType] || appMsgs.final_ils;
+    }
+    if (scenarioMsg) this.instrumentsUI.showToast(scenarioMsg, 4200);
+  }
+
+  _applyScenario(scenario, rwy, rwyY, spec) {
+    const p = spec.physics;
+    const isVtol = Boolean(p.vtol);
+
+    if (scenario === 'takeoff') {
+      // Aligned on runway threshold ready to roll
+      const startAlong = 135;
+      this.physics.resetState({
+        x: rwy.leX + rwy.dir.x * startAlong,
+        y: rwyY,
+        z: rwy.leZ + rwy.dir.z * startAlong,
+        headingDeg: rwy.headingDeg,
+        pitchDeg: 0,
+        rollDeg: 0,
+        speedMs: 0,
+        throttle: 0,
+        flapIndex: isVtol ? 0 : 1, // Flaps 10° for takeoff
+        gearDown: true,
+        brakes: false,
+        onGround: true,
+        apEnabled: false,
+        apAltFt: 10000,
+        apSpeedKt: isVtol ? Math.round(p.cruiseSpeedMs * 0.85 * MS_TO_KT) : 250,
+      });
+    } else if (scenario === 'cruise') {
+      const cruiseAltM = isVtol ? 1200 : 9450; // ~31,000 ft (FL310 real airliner cruise!)
+      const isaCrz = computeISA(cruiseAltM);
+      const nomMach = isVtol ? 0 : Math.min((p.mmo ?? 0.84) - 0.04, p.mmo >= 0.88 ? 0.85 : 0.78);
+      const cruiseSpd = isVtol ? p.cruiseSpeedMs * 0.92 : nomMach * isaCrz.speedOfSound;
+      const cruiseIasKt = isVtol
+        ? Math.round(cruiseSpd * MS_TO_KT)
+        : Math.round((cruiseSpd * isaCrz.sqrtSigma * MS_TO_KT) / 5) * 5;
+      this.physics.resetState({
+        x: rwy.centerX - rwy.dir.x * 8000,
+        y: cruiseAltM,
+        z: rwy.centerZ - rwy.dir.z * 8000,
+        headingDeg: rwy.headingDeg,
+        pitchDeg: 1.5,
+        rollDeg: 0,
+        speedMs: cruiseSpd,
+        throttle: 0.78,
+        flapIndex: 0,
+        gearDown: false,
+        onGround: false,
+        apEnabled: true,
+        apAltFt: Math.round((cruiseAltM * M_TO_FT) / 100) * 100,
+        apSpeedKt: cruiseIasKt,
+        apSpeedMode: isVtol ? 'ias' : 'mach',
+        apMach: nomMach,
+      });
+    } else if (scenario === 'approach' || scenario === 'pattern') {
+      const prof = this.landingGuidance.getAircraftProfile(spec);
+      const tdOffsetM = Math.min(300, rwy.lengthM * 0.2);
+      const appType = scenario === 'pattern' ? 'downwind_pattern' : (this.config.approachType || 'final_ils');
+
+      if (appType === 'downwind_pattern') {
+        // 2. 三边起落（平行掉头五边）: Right Downwind level at platform altitude
+        const legAltM = rwyY + prof.downwindAltAglM;
+        const spd = prof.stages.downwind.iasKt / MS_TO_KT;
+        const startAheadThresh = isVtol ? 200 : 600;
+        this.physics.resetState({
+          x: rwy.leX + rwy.dir.x * startAheadThresh + rwy.right.x * prof.downwindOffsetM,
+          y: legAltM,
+          z: rwy.leZ + rwy.dir.z * startAheadThresh + rwy.right.z * prof.downwindOffsetM,
+          headingDeg: rwy.reverseHeadingDeg,
+          pitchDeg: isVtol ? -1.0 : 2.2,
+          rollDeg: 0,
+          speedMs: spd,
+          throttle: isVtol ? 0.54 : 0.44,
+          flapIndex: prof.stages.downwind.flapIndex,
+          gearDown: prof.stages.downwind.gearDown,
+          onGround: false,
+          apEnabled: false,
+          apAltFt: Math.round((legAltM * M_TO_FT) / 100) * 100,
+          apSpeedKt: Math.round(prof.stages.downwind.iasKt),
+        });
+      } else if (appType === 'radar_vector_30') {
+        // 3. 30° 雷达引导切入: Approach from right at 30° intercept angle below 3° G/S to capture LOC first, then G/S!
+        const sIntercept = isVtol ? (spec.id === 'drone' ? 900 : 2600) : 9200;
+        const dBack = isVtol ? (spec.id === 'drone' ? 450 : 1200) : 4200;
+        const sSpawn = sIntercept + dBack * Math.cos(30 * DEG2RAD);
+        const latSpawn = dBack * Math.sin(30 * DEG2RAD);
+        const gsAtInterceptAgl = (sIntercept + tdOffsetM) * Math.tan(prof.glideAngleDeg * DEG2RAD);
+        const platformAltM = rwyY + Math.max(isVtol ? 100 : 420, gsAtInterceptAgl - (isVtol ? 20 : 45));
+        const spd = prof.stages.base.iasKt / MS_TO_KT;
+        const interceptHdg = normalizeHeadingDeg(rwy.headingDeg - 30);
+        this.physics.resetState({
+          x: rwy.leX - rwy.dir.x * sSpawn + rwy.right.x * latSpawn,
+          y: platformAltM,
+          z: rwy.leZ - rwy.dir.z * sSpawn + rwy.right.z * latSpawn,
+          headingDeg: interceptHdg,
+          pitchDeg: isVtol ? -1.2 : 2.0,
+          rollDeg: 0,
+          speedMs: spd,
+          throttle: isVtol ? 0.52 : 0.44,
+          flapIndex: prof.stages.base.flapIndex,
+          gearDown: false,
+          onGround: false,
+          apEnabled: false,
+          apAltFt: Math.round((platformAltM * M_TO_FT) / 100) * 100,
+          apSpeedKt: Math.round(prof.stages.base.iasKt),
+        });
+      } else if (appType === 'base_entry') {
+        // 4. 四边切入（转弯对中）: Directly on Base leg heading perpendicular toward centerline, ready for Turn 4->5
+        const sBase = prof.finalDistM;
+        const latBase = prof.downwindOffsetM * 0.72;
+        const baseAltM = rwyY + prof.baseAltAglM;
+        const spd = prof.stages.base.iasKt / MS_TO_KT;
+        const baseHdg = normalizeHeadingDeg(rwy.headingDeg - 90);
+        this.physics.resetState({
+          x: rwy.leX - rwy.dir.x * sBase + rwy.right.x * latBase,
+          y: baseAltM,
+          z: rwy.leZ - rwy.dir.z * sBase + rwy.right.z * latBase,
+          headingDeg: baseHdg,
+          pitchDeg: isVtol ? -1.5 : 1.2,
+          rollDeg: 0,
+          speedMs: spd,
+          throttle: isVtol ? 0.50 : 0.40,
+          flapIndex: prof.stages.base.flapIndex,
+          gearDown: true,
+          onGround: false,
+          apEnabled: false,
+          apAltFt: Math.round((baseAltM * M_TO_FT) / 100) * 100,
+          apSpeedKt: Math.round(prof.stages.base.iasKt),
+        });
+      } else if (appType === 'crosswind_circling') {
+        // 5. 强侧风 / 盘旋换端进近: Strong ~18kt crosswind + approach past LE end to circle onto opposite HE runway end!
+        // Opposite HE runway has heading = rwy.reverseHeadingDeg; its Left Downwind sits on +rwy.right heading rwy.headingDeg!
+        const crosswindFromDeg = normalizeHeadingDeg(rwy.reverseHeadingDeg + 75);
+        this.environment.setWindOverride({
+          fromDeg: crosswindFromDeg,
+          speedMs: isVtol ? 9.5 : 15.5, // ~18 kt effective crosswind airborne after 0.6 factor
+          turbulence: 0.42,
+        });
+        const legAltM = rwyY + prof.downwindAltAglM;
+        const spd = prof.stages.downwind.iasKt / MS_TO_KT;
+        const startBeforeLe = isVtol ? 400 : 1200;
+        const startOffsetRight = prof.downwindOffsetM * 0.75;
+        this.physics.resetState({
+          x: rwy.leX - rwy.dir.x * startBeforeLe + rwy.right.x * startOffsetRight,
+          y: legAltM,
+          z: rwy.leZ - rwy.dir.z * startBeforeLe + rwy.right.z * startOffsetRight,
+          headingDeg: rwy.headingDeg, // Parallel to runway heading into opposite HE end's Left Downwind!
+          pitchDeg: isVtol ? -1.0 : 2.2,
+          rollDeg: 0,
+          speedMs: spd,
+          throttle: isVtol ? 0.54 : 0.45,
+          flapIndex: prof.stages.downwind.flapIndex,
+          gearDown: prof.stages.downwind.gearDown,
+          onGround: false,
+          apEnabled: false,
+          apAltFt: Math.round((legAltM * M_TO_FT) / 100) * 100,
+          apSpeedKt: Math.round(prof.stages.downwind.iasKt),
+        });
+      } else {
+        // 1. 五边直飞（ILS 对准跑道）: 8.2 km out dead-center on 3.0° ILS glideslope
+        const distOutM = isVtol ? (spec.id === 'drone' ? 750 : 2100) : 8200;
+        const glideAltM = rwyY + (distOutM + tdOffsetM) * Math.tan(prof.glideAngleDeg * DEG2RAD);
+        const appSpd = prof.stages.finalFar.iasKt / MS_TO_KT;
+        this.physics.resetState({
+          x: rwy.leX - rwy.dir.x * distOutM,
+          y: glideAltM,
+          z: rwy.leZ - rwy.dir.z * distOutM,
+          headingDeg: rwy.headingDeg,
+          pitchDeg: isVtol ? -1.5 : 1.5,
+          rollDeg: 0,
+          speedMs: appSpd,
+          throttle: isVtol ? 0.52 : 0.42,
+          flapIndex: prof.stages.finalFar.flapIndex,
+          gearDown: true,
+          onGround: false,
+          apEnabled: false,
+          apAltFt: Math.round((rwyY + 300) * M_TO_FT),
+          apSpeedKt: Math.round(prof.stages.finalFar.iasKt),
+        });
+      }
+    } else if (scenario === 'emergency') {
+      const emType = this.config.emergencyType || 'engine_failure';
+      if (emType === 'engine_failure') {
+        const distOutM = 9500;
+        const altM = rwyY + 1350;
+        const spd = isVtol ? 45 : Math.max(p.landingSpeedMs * 1.45, 108);
+        this.physics.resetState({
+          x: rwy.leX - rwy.dir.x * distOutM + rwy.right.x * 1200,
+          y: altM,
+          z: rwy.leZ - rwy.dir.z * distOutM + rwy.right.z * 1200,
+          headingDeg: rwy.headingDeg,
+          pitchDeg: 1.5,
+          rollDeg: -8,
+          speedMs: spd,
+          throttle: 0.78,
+          flapIndex: isVtol ? 0 : 1,
+          gearDown: false,
+          onGround: false,
+          apEnabled: false,
+          emergency: {
+            type: 'engine_failure',
+            title: '紧急告警：1号左发空中失效 (ENG 1 FAIL)',
+            description: '剩余推力约 52% 并伴随左偏航力矩。请用右舵(E)与副翼配平，保持安全空速备降前方跑道！',
+          },
+        });
+      } else if (emType === 'wind_shear') {
+        // Force stormy high-wind weather for maximum drama
+        this.config.weather = 'wind';
+        this.environment.setWeather('wind');
+        const distOutM = 5800;
+        const altM = rwyY + distOutM * Math.tan(3.3 * DEG2RAD);
+        const spd = isVtol ? 35 : Math.max(p.landingSpeedMs * 1.18, 82);
+        this.physics.resetState({
+          x: rwy.leX - rwy.dir.x * distOutM,
+          y: altM,
+          z: rwy.leZ - rwy.dir.z * distOutM,
+          headingDeg: rwy.headingDeg,
+          pitchDeg: -2.0,
+          rollDeg: 10,
+          speedMs: spd,
+          throttle: 0.58,
+          flapIndex: isVtol ? 0 : 2,
+          gearDown: true,
+          onGround: false,
+          apEnabled: false,
+          emergency: {
+            type: 'wind_shear',
+            title: '紧急告警：低空微下击暴流 / 强风切变',
+            description: '进近航道遭遇强烈侧风与下沉气流！请增加油门(Shift)稳住姿态，必要时拉起复飞！',
+          },
+        });
+      } else {
+        // Low-altitude pull-up terrain recovery
+        const distOutM = 4200;
+        const altM = rwyY + 135;
+        const spd = isVtol ? 40 : Math.max(p.landingSpeedMs * 1.25, 92);
+        this.physics.resetState({
+          x: rwy.leX - rwy.dir.x * distOutM,
+          y: altM,
+          z: rwy.leZ - rwy.dir.z * distOutM,
+          headingDeg: rwy.headingDeg,
+          pitchDeg: -7.5,
+          rollDeg: 14,
+          speedMs: spd,
+          throttle: 0.35,
+          flapIndex: isVtol ? 0 : 1,
+          gearDown: false,
+          onGround: false,
+          apEnabled: false,
+          emergency: {
+            type: 'low_alt_pullup',
+            title: '近地告警：低空失高紧急复飞 (PULL UP)',
+            description: '飞机处于低空俯冲姿态！立即推满油门(Shift)并拉杆(S/↓)建立爬升，随后放起落架重新进近！',
+          },
+        });
+      }
+    }
+  }
+
+  _toggleAutopilot() {
+    if (!this.physics) return;
+    this.physics.toggleAutopilot();
+    if (this.physics.ap.enabled) {
+      const hdg = String(Math.round(this.physics.ap.targetHeadingDeg) % 360).padStart(3, '0');
+      const alt = Math.round(this.physics.ap.targetAltitudeFt);
+      const isMach = !this.physics.spec?.physics?.vtol && this.physics.ap.speedMode === 'mach';
+      const spdStr = isMach ? `M${this.physics.ap.targetMach.toFixed(2)}` : `${Math.round(this.physics.ap.targetSpeedKt)} IAS`;
+      const msg = this.physics.onGround
+        ? `自动驾驶 AP 已预位（离地后保持 ${hdg}° / ${alt} FT / ${spdStr}）`
+        : `自动驾驶 AP 已接通 · 保持 航向 ${hdg}° / 高度 ${alt} FT / 速度 ${spdStr}`;
+      this.instrumentsUI.showToast(msg, 2400);
+    } else {
+      this.instrumentsUI.showToast('自动驾驶 AP 已断开', 1800);
+    }
+  }
+
+  _toggleAutoThrottle() {
+    if (!this.physics) return;
+    const on = this.physics.toggleAutoThrottle();
+    const isMach = !this.physics.spec?.physics?.vtol && this.physics.ap.speedMode === 'mach';
+    const spdStr = isMach ? `M${this.physics.ap.targetMach.toFixed(2)}` : `${Math.round(this.physics.ap.targetSpeedKt)} IAS`;
+    this.instrumentsUI.showToast(
+      on
+        ? `自动油门 A/THR 已开启 · 自动稳住目标速度 ${spdStr}（手飞姿态不再需要反复推拉油门）`
+        : '自动油门 A/THR 已断开（恢复手动油门）',
+      2600,
+    );
+  }
+
+  _toggleLandingPanel() {
+    const open = this.landingGuidance.togglePanel();
+    const activeParts = [];
+    if (this.landingGuidance.enabled) activeParts.push('ILS');
+    if (this.landingGuidance.show3DPath) activeParts.push('3D 航线');
+    const msg = open
+      ? activeParts.length > 0
+        ? '着陆辅助面板已展开（按 L 可随时隐藏）'
+        : '着陆辅助面板已展开（可在面板内开启 ILS 或 3D 航线）'
+      : activeParts.length > 0
+        ? `着陆辅助面板已隐藏（${activeParts.join(' 与 ')} 保持开启）`
+        : '着陆辅助面板已隐藏';
+    this.instrumentsUI.showToast(msg, 1800);
+  }
+
+  _toggleLandingAid() {
+    const on = this.landingGuidance.toggleEnabled();
+    this.menuUI.syncLandingAidOptions(this.landingGuidance.enabled, this.landingGuidance.show3DPath);
+    this.instrumentsUI.showToast(
+      on ? 'ILS 仪表降落指引已开启' : 'ILS 仪表降落指引已关闭',
+      1800,
+    );
+  }
+
+  _toggleLanding3D() {
+    const on = this.landingGuidance.toggle3DPath();
+    this.menuUI.syncLandingAidOptions(this.landingGuidance.enabled, this.landingGuidance.show3DPath);
+    this.instrumentsUI.showToast(
+      on ? '3D 五边天路航线与门框已开启' : '3D 五边天路航线已隐藏',
+      1600,
+    );
+  }
+
+  toggleMenu() {
+    if (this.mapNavModal?.isOpen()) {
+      this.mapNavModal.close();
+    }
+    const opened = this.menuUI.toggle();
+    this.paused = opened;
+    if (opened) {
+      this.cockpitVoice.stopAllSpeech();
+    } else {
+      this._syncPendingMissionOnMenuClose();
+    }
+  }
+
+  _syncPendingMissionOnMenuClose() {
+    if (this.missionPlanner?.hasPendingChanges) {
+      const plan = this.missionPlanner.getFlightPlan();
+      this.missionPlanner.markApplied();
+      this.applyFlightPlan(plan, false);
+    }
+  }
+
+  _toggleMapNavModal() {
+    if (this.menuUI?.isOpen) return;
+    const opened = this.mapNavModal?.toggle();
+    this.instrumentsUI.showToast(
+      opened ? '已打开地图与机载导航视图（Ctrl+M 关闭）' : '已关闭地图与机载导航视图',
+      1500,
+    );
+  }
+
+  /** Instantly swaps the player's 3D aircraft model, aerodynamics spec, audio profile, and chase camera distance. */
+  async swapAircraftLive(aircraftId, useNoLogo = false) {
+    const spec = this.modelLoader.getSpec(aircraftId);
+    if (!spec) return;
+    const meshKey = `${spec.id}_${useNoLogo ? 'nologo' : 'std'}`;
+    if (this.playerMesh?.userData?.aircraftKey === meshKey) return;
+
+    const newMesh = await this.modelLoader.createInstance(spec.id, {
+      isNpc: false,
+      useNoLogo,
+    });
+    newMesh.userData.aircraftId = spec.id;
+    newMesh.userData.aircraftKey = meshKey;
+
+    if (this.playerMesh) this.scene.remove(this.playerMesh);
+    this.playerMesh = newMesh;
+    this.scene.add(this.playerMesh);
+
+    this.physics.setSpec(spec);
+    if (spec.physics.vtol && this.physics.flapIndex > 0) {
+      this.physics.flapIndex = 0;
+      this.physics.flapAngleDeg = 0;
+    }
+    this.physics.applyToMesh(this.playerMesh);
+    AircraftModelLoader.updateVisuals(this.playerMesh, this.elapsed, {
+      dt: 0.016,
+      gearPos: this.physics.gearPos,
+      groundSpeedMs: this.physics.groundSpeedMs,
+      onGround: this.physics.onGround,
+      lightsBoost: this.environment.isNightOrDusk(),
+      flapAngleDeg: this.physics.flapAngleDeg,
+      speedbrakePos: this.physics.speedbrakePos,
+      ctrlPitch: this.physics.ctrlPitch,
+      ctrlRoll: this.physics.ctrlRoll,
+      ctrlYaw: this.physics.ctrlYaw,
+      reversePos: this.physics.reversePos,
+    });
+
+    if (this.audioInitialized) {
+      this.audio.setProfile(spec.audioProfile || 'jet');
+    }
+    this.missionPlanner?.setDepartureAirport(this.activeAirport, spec.physics.cruiseSpeedMs);
+    this.cameraCtrl.snapToTarget(this.playerMesh, spec, this.airportBuilder.towerViewPos);
+    const liveryLabel = !useNoLogo && spec.livery ? ` [${spec.livery}]` : (useNoLogo ? '（素模）' : '');
+    this.instrumentsUI.showToast(
+      `已切换机型：${spec.id} ${spec.name}${liveryLabel}`,
+      2600,
+    );
+  }
+
+  /**
+   * Activates a flight plan created in the Mission Planner (Transfer or Free Flight with waypoints),
+   * projects all legs into local 3D coordinates, and builds the destination airport's 3D runway if Transfer mode.
+   */
+  async applyFlightPlan(plan, silent = false) {
+    const approachType = plan.approachType || this.config.approachType || 'final_ils';
+    const approachMeta = MISSION_APPROACH_MODES[approachType] || MISSION_APPROACH_MODES.final_ils;
+    this.config.approachType = approachMeta.id;
+    this.menuUI?.syncApproachType(approachMeta.id);
+
+    this.activeFlightPlan = {
+      ...plan,
+      approachType: approachMeta.id,
+      approachMeta,
+    };
+    const projectedLegs = (plan.legs || []).map((leg) => {
+      const xz = this.projection.latLonToXZ(leg.lat, leg.lon);
+      return {
+        ...leg,
+        x: xz.x,
+        z: xz.z,
+        elevM: this.activeBaseElevM,
+      };
+    });
+
+    this.flightPlanLocal = {
+      mode: plan.mode,
+      approachType: approachMeta.id,
+      approachShort: approachMeta.short,
+      departure: plan.departure || this.activeAirport,
+      destination: plan.destination || null,
+      destinationIcao: plan.destination?.icao || null,
+      activeLegIndex: 0,
+      legs: projectedLegs,
+    };
+
+    // Build destination airport 3D runways when Transfer mode targets a different airport
+    if (plan.mode === 'transfer' && plan.destination && plan.destination.icao !== this.activeAirport?.icao) {
+      const destAp = plan.destination;
+      const destRunwaysLocal = resolveAirportRunwaysLocal(destAp, this.projection);
+      this.destRunwaysLocal = destRunwaysLocal;
+      this.destAirport = destAp;
+      const offlineElev = await this.terrain.sampleOfflineElevationAtLatLon(destAp.lat, destAp.lon);
+      const destElevM = destAp.elevationM != null ? destAp.elevationM * 0.5 + offlineElev * 0.5 : offlineElev;
+      this.destBaseElevM = destElevM;
+      // Update destination leg elevation
+      const lastLeg = projectedLegs[projectedLegs.length - 1];
+      if (lastLeg && lastLeg.isDestination) lastLeg.elevM = destElevM;
+      await this.airportBuilder.buildDestinationAirport(destAp, destRunwaysLocal, destElevM);
+      this.roadNetwork.resetForWorld(
+        this.activeRunwaysLocal,
+        this.destRunwaysLocal,
+        this.terrain,
+        this.activeBaseElevM,
+        this.activeFacilityZones,
+      );
+      this.cityBuildings.resetForWorld(
+        this.activeRunwaysLocal,
+        this.destRunwaysLocal,
+        this.activeBaseElevM,
+        false,
+        this.activeFacilityZones,
+      );
+    } else {
+      this.destRunwaysLocal = [];
+      this.destAirport = null;
+      this.destBaseElevM = null;
+      this.airportBuilder.clearDestination();
+      this.roadNetwork.resetForWorld(
+        this.activeRunwaysLocal,
+        [],
+        this.terrain,
+        this.activeBaseElevM,
+        this.activeFacilityZones,
+      );
+      this.cityBuildings.resetForWorld(
+        this.activeRunwaysLocal,
+        [],
+        this.activeBaseElevM,
+        false,
+        this.activeFacilityZones,
+      );
+    }
+
+    // Sync mission's chosen 5-mode professional approach onto LandingGuidance & crosswind weather if applicable
+    this.landingGuidance.applyMissionApproachType(approachMeta.id);
+    if (this.config.scenario !== 'emergency' || this.config.emergencyType !== 'wind_shear') {
+      if (approachMeta.id === 'crosswind_circling') {
+        const targetRwy =
+          this.destRunwaysLocal?.[0] ||
+          this.activeRunwaysLocal?.[clamp(this.config.runwayIndex, 0, Math.max(0, this.activeRunwaysLocal.length - 1))];
+        if (targetRwy) {
+          const spec = this.modelLoader.getSpec(this.config.aircraftId);
+          const isVtol = Boolean(spec?.physics?.vtol);
+          const crosswindFromDeg = normalizeHeadingDeg(targetRwy.reverseHeadingDeg + 75);
+          this.environment.setWindOverride({
+            fromDeg: crosswindFromDeg,
+            speedMs: isVtol ? 9.5 : 15.5,
+            turbulence: 0.42,
+          });
+        }
+      } else {
+        this.environment.setWindOverride(null);
+      }
+    }
+
+    this.mapNavModal?.onFlightPlanUpdated(this.flightPlanLocal, this.activeFlightPlan);
+
+    if (!silent) {
+      if (plan.mode === 'transfer' && plan.destination) {
+        const wptNote = plan.waypoints.length > 0 ? `经 ${plan.waypoints.length} 个路点 · ` : '直飞 · ';
+        this.instrumentsUI.showToast(
+          `转场任务已设定：${this.activeAirport.icao} → ${plan.destination.icao} ${plan.destination.cnName}（${wptNote}进近：${approachMeta.short}）`,
+          4200,
+        );
+      } else if (plan.waypoints.length > 0) {
+        this.instrumentsUI.showToast(
+          `自由飞行航线已设定：共 ${plan.waypoints.length} 个路点 · 进近：${approachMeta.short}`,
+          3600,
+        );
+      } else {
+        this.instrumentsUI.showToast(
+          `自由飞行已设定（无固定路点 · 进近：${approachMeta.short}）`,
+          2800,
+        );
+      }
+    }
+  }
+
+  cycleCamera() {
+    const next = this.cameraCtrl.cycleMode();
+    this.config.cameraMode = next;
+    this.menuUI.syncCamera(next);
+    const names = { chase: '尾随视角', orbit: '环绕视角', tower: '地面塔台视角', cockpit: '驾驶舱视角' };
+    this.instrumentsUI.showToast(`视角已切换：${names[next]}`, 1800);
+  }
+
+  _bindEvents() {
+    window.addEventListener('resize', () => {
+      this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.hud.resize(window.innerWidth, window.innerHeight);
+    });
+
+    // Unlock Web Audio on first user interaction
+    const unlockAudio = () => {
+      this._ensureAudioStarted();
+    };
+    window.addEventListener('pointerdown', unlockAudio, { once: true });
+    window.addEventListener('keydown', unlockAudio, { once: true });
+
+    window.addEventListener('keydown', (e) => {
+      // Ignore shortcuts while typing in inputs/selects unless Escape / Ctrl+M
+      const tag = e.target?.tagName;
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyM') {
+        e.preventDefault();
+        // Release held Ctrl from throttle-down key set so Ctrl+M doesn't nudge throttle
+        this.keys.delete('ControlLeft');
+        this.keys.delete('ControlRight');
+        if (!e.repeat) this._toggleMapNavModal();
+        return;
+      }
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        if (this.mapNavModal?.isOpen()) {
+          this.mapNavModal.close();
+          return;
+        }
+        this.toggleMenu();
+        return;
+      }
+      if (this.paused || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+
+      this.keys.add(e.code);
+
+      if (e.repeat) return;
+
+      switch (e.code) {
+        case 'KeyF':
+          this.physics?.stepFlaps(1);
+          break;
+        case 'KeyV':
+          this.physics?.stepFlaps(-1);
+          break;
+        case 'KeyK':
+          this.physics?.toggleSpeedbrake();
+          break;
+        case 'KeyB':
+          this.physics?.toggleBrakes();
+          break;
+        case 'KeyG':
+          this.physics?.toggleGear();
+          break;
+        case 'KeyR':
+          this.physics?.toggleReverseThrust();
+          break;
+        case 'KeyP':
+          this._toggleAutopilot();
+          break;
+        case 'KeyT':
+          this._toggleAutoThrottle();
+          break;
+        case 'KeyC':
+          this.cycleCamera();
+          break;
+        case 'KeyH':
+          this.showCenterHud = !this.showCenterHud;
+          this.instrumentsUI.showToast(this.showCenterHud ? '平视显示器 HUD 开启' : '平视显示器 HUD 关闭', 1500);
+          break;
+        case 'KeyL':
+          this._toggleLandingPanel();
+          break;
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      this.keys.delete(e.code);
+    });
+    window.addEventListener('blur', () => {
+      this.keys.clear();
+    });
+  }
+
+  _readFlightInput() {
+    const k = this.keys;
+    // Aviation standard: S / ArrowDown = pull stick back (pitch UP +1), W / ArrowUp = push forward (pitch DOWN -1)
+    let pitch = 0;
+    if (k.has('KeyS') || k.has('ArrowDown')) pitch += 1;
+    if (k.has('KeyW') || k.has('ArrowUp')) pitch -= 1;
+
+    let roll = 0;
+    if (k.has('KeyD') || k.has('ArrowRight')) roll += 1;
+    if (k.has('KeyA') || k.has('ArrowLeft')) roll -= 1;
+
+    let yaw = 0;
+    if (k.has('KeyE')) yaw += 1;
+    if (k.has('KeyQ')) yaw -= 1;
+
+    let throttleDelta = 0;
+    if (k.has('ShiftLeft') || k.has('ShiftRight') || k.has('Equal') || k.has('NumpadAdd')) throttleDelta += 1;
+    if (k.has('ControlLeft') || k.has('ControlRight') || k.has('Minus') || k.has('NumpadSubtract')) throttleDelta -= 1;
+
+    return { pitch, roll, yaw, throttleDelta };
+  }
+
+  _loop() {
+    requestAnimationFrame(() => this._loop());
+
+    const now = performance.now();
+    const rawDt = (now - this._lastTime) / 1000;
+    this._lastTime = now;
+    const dt = Math.min(rawDt, 0.05);
+
+    const spec = this.modelLoader.getSpec(this.config.aircraftId);
+    const wind = this.environment.getWind(this.physics.altitudeM);
+
+    if (!this.paused) {
+      this.elapsed += dt;
+      const input = this._readFlightInput();
+
+      // Step physics (with terrain height, wind, and paved runway check for realistic off-runway & crash physics)
+      this.physics.step(
+        dt,
+        input,
+        (x, z) => this.terrain.getElevationAt(x, z),
+        wind,
+        (x, z) => this._isOnPavedRunway(x, z),
+      );
+      this.physics.applyToMesh(this.playerMesh);
+
+      // Check realistic 3D mid-air / runway collision with NPC aircraft
+      if (this.physics.damageEnabled && !this.physics.damage.crashed && !this.physics.onGround) {
+        const pPos = this.physics.position;
+        for (const npc of this.npcTraffic.npcs) {
+          const dist3D = pPos.distanceTo(npc.position);
+          if (dist3D < 34) {
+            this.physics.triggerCrash(`空中与 ${npc.callsign} (${npc.modelId}) 发生碰撞`);
+            break;
+          }
+        }
+      }
+
+      // Update 3D fire, smoke, sparks & crash debris VFX
+      this.damageEffects.update(
+        dt,
+        this.physics,
+        this.playerMesh,
+        (x, z) => this.terrain.getElevationAt(x, z),
+        wind,
+      );
+
+      // Update aircraft beacons, detailed landing gear & 3D aerodynamic control surfaces
+      AircraftModelLoader.updateVisuals(this.playerMesh, this.elapsed, {
+        dt,
+        gearPos: this.physics.gearPos,
+        groundSpeedMs: this.physics.groundSpeedMs,
+        onGround: this.physics.onGround,
+        lightsBoost: this.environment.isNightOrDusk(),
+        flapAngleDeg: this.physics.flapAngleDeg,
+        speedbrakePos: this.physics.speedbrakePos,
+        ctrlPitch: this.physics.ctrlPitch,
+        ctrlRoll: this.physics.ctrlRoll,
+        ctrlYaw: this.physics.ctrlYaw,
+        reversePos: this.physics.reversePos,
+      });
+
+      // Stream offline terrain LOD tiles, 3D highways/traffic & 3D map-driven buildings as aircraft moves
+      this.terrain.update(this.physics.position.x, this.physics.position.z);
+      this.roadNetwork.update(dt, this.physics.position, this.environment.timeOfDay, this.terrain);
+      this.cityBuildings.update(dt, this.physics.position, this.environment.timeOfDay, this.terrain);
+
+      // Update airport radar & PAPI glide lights
+      this.airportBuilder.update(dt, this.physics.position, this.environment.isNightOrDusk());
+
+      // Update NPC air traffic (takeoffs, landings, circuits, enroute)
+      this.npcTraffic.update(dt, this.environment.isNightOrDusk());
+
+      // Update sky, clouds, rain/snow particles
+      this.environment.update(dt, this.physics.position, this.camera.position);
+
+      // Record full lossless flight track trail (heading-adaptive spacing, never evicts old points)
+      const px = this.physics.position.x;
+      const pz = this.physics.position.z;
+      const hdg = this.physics.headingDeg;
+      let shouldRecordTrail = !this._lastTrailMeta;
+      if (!shouldRecordTrail) {
+        const distM = Math.hypot(px - this._lastTrailMeta.x, pz - this._lastTrailMeta.z);
+        const hdgDelta = Math.abs(shortestAngleDiffDeg(hdg, this._lastTrailMeta.headingDeg));
+        if (
+          (distM >= 45 && hdgDelta >= 2.5) ||
+          (distM >= 120 && hdgDelta >= 0.8) ||
+          distM >= 250
+        ) {
+          shouldRecordTrail = true;
+        }
+      }
+      if (shouldRecordTrail) {
+        const ll = this.projection.xzToLatLon(px, pz);
+        this.flightTrail.push(ll);
+        this._lastTrailMeta = { x: px, z: pz, headingDeg: hdg };
+      }
+
+      // Auto-sequence active flight plan waypoints when passing within 1.8 km
+      if (this.flightPlanLocal && this.flightPlanLocal.legs.length > 0) {
+        const fp = this.flightPlanLocal;
+        const leg = fp.legs[fp.activeLegIndex];
+        if (leg) {
+          const distM = Math.hypot(leg.x - this.physics.position.x, leg.z - this.physics.position.z);
+          if (!leg.isDestination && distM < 1800 && fp.activeLegIndex < fp.legs.length - 1) {
+            fp.activeLegIndex++;
+            const nextLeg = fp.legs[fp.activeLegIndex];
+            this.instrumentsUI.showToast(
+              `已飞越航路点 ${leg.shortName || leg.name} → 下一目标：${nextLeg.shortName || nextLeg.name}`,
+              3200,
+            );
+          }
+        }
+      }
+
+      // Update Web Audio mixer
+      this.audio.update({
+        throttle: this.physics.reverseThrust ? 0.85 : this.physics.throttle,
+        airspeedMs: this.physics.airspeedMs,
+        stall: this.physics.stall,
+        terrainWarning: this.physics.terrainWarning,
+        suppressLegacyWarnings: this.cockpitVoice.enabled,
+      });
+    }
+
+    // Compute real-time ILS & 5-Leg Approach Guidance and update 3D HITS Sky Corridor
+    const guidance = this.landingGuidance.update({
+      physics: this.physics,
+      spec,
+      wind,
+      activeAirport: this.activeAirport,
+      activeRunwaysLocal: this.activeRunwaysLocal,
+      activeBaseElevM: this.activeBaseElevM,
+      runwayIndex: this.config.runwayIndex,
+      flightPlanLocal: this.flightPlanLocal,
+      destRunwaysLocal: this.destRunwaysLocal,
+      destAirport: this.destAirport,
+      destBaseElevM: this.destBaseElevM,
+    });
+    if (!this.paused) {
+      this.cockpitVoice.update({ dt, physics: this.physics, spec, guidance });
+    }
+    this._lastGuidance = guidance;
+    this.approachPathVisual.update(this.paused ? 0 : dt, guidance);
+
+    // Update camera even when paused so live camera switching works inside ESC menu!
+    this.cameraCtrl.update(dt, this.playerMesh, spec, this.airportBuilder.towerViewPos);
+
+    // Hide player exterior model slightly only if inside cockpit and nose clips? Actually cockpitOffset is cleanly in front of tail & wing, keep visible so wings can be seen if looking around!
+    this.renderer.render(this.scene, this.camera);
+
+    // Render optional center FlightHUD (always on in cockpit mode, or toggled via H)
+    const hudVisible = this.showCenterHud || this.config.cameraMode === 'cockpit';
+    this.hudCanvas.style.display = hudVisible ? 'block' : 'none';
+    if (hudVisible) {
+      const rwyIdx = clamp(this.config.runwayIndex, 0, Math.max(0, this.activeRunwaysLocal.length - 1));
+      const gRwy = guidance?.runway;
+      const fallbackRwy = this.activeRunwaysLocal[rwyIdx] || this.activeRunwaysLocal[0];
+      const tgtX = gRwy ? gRwy.tdX : (fallbackRwy?.leX || 0);
+      const tgtZ = gRwy ? gRwy.tdZ : (fallbackRwy?.leZ || 0);
+      const dx = tgtX - this.physics.position.x;
+      const dz = tgtZ - this.physics.position.z;
+      this.hud.render({
+        airspeedMs: this.physics.airspeedMs,
+        iasMs: this.physics.iasMs,
+        mach: this.physics.mach,
+        altitudeM: this.physics.altitudeM,
+        aglM: this.physics.aglM,
+        verticalSpeedMs: this.physics.verticalSpeedMs,
+        headingDeg: this.physics.headingDeg,
+        pitchDeg: this.physics.pitchDeg,
+        rollDeg: this.physics.rollDeg,
+        aoaDeg: this.physics.aoaDeg,
+        sideslipDeg: this.physics.sideslipDeg,
+        throttle: this.physics.throttle,
+        gearDown: this.physics.gearDown,
+        flaps: this.physics.flapAngleDeg / 40,
+        brakes: this.physics.brakes,
+        autopilot: this.physics.ap.enabled,
+        stall: this.physics.stall,
+        overspeed: this.physics.overspeed,
+        overspeedReason: this.physics.overspeedReason,
+        overspeedLimitKt: this.physics.overspeedLimitKt,
+        terrainWarning: this.physics.terrainWarning,
+        aircraftName: spec.id,
+        landingGuidance: guidance,
+        targetAirport: {
+          icao: gRwy?.icao || this.activeAirport.icao,
+          distKm: Math.hypot(dx, dz) / 1000,
+          bearingDeg: normalizeHeadingDeg((Math.atan2(dx, -dz) * 180) / Math.PI),
+        },
+      });
+    }
+
+    const npcSnapshots = this.npcTraffic.getTrafficSnapshots();
+
+    // Update top-left telemetry + bottom 5-panel instrument deck + top-right ILS landing assistant + NPC radar/labels
+    this.instrumentsUI.update({
+      physics: this.physics,
+      spec,
+      airport: this.activeAirport,
+      runwaysLocal: this.activeRunwaysLocal,
+      destRunwaysLocal: this.destRunwaysLocal,
+      allAirportsLocal: this.allAirportsLocal,
+      flightPlanLocal: this.flightPlanLocal,
+      npcs: npcSnapshots,
+      wind,
+      weather: this.config.weather,
+      timeOfDay: this.config.timeOfDay,
+      cameraMode: this.config.cameraMode,
+      scenario: this.config.scenario,
+      approachType: this.config.approachType,
+      camera: this.camera,
+      viewportW: window.innerWidth,
+      viewportH: window.innerHeight,
+      landingGuidance: guidance,
+      activeRunwayIndex: this.config.runwayIndex,
+    });
+
+    // Update enlarged 2-tab Map & Navigation modal when open
+    this.mapNavModal?.update({
+      physics: this.physics,
+      projection: this.projection,
+      airport: this.activeAirport,
+      airports: this.airports,
+      runwaysLocal: this.activeRunwaysLocal,
+      destRunwaysLocal: this.destRunwaysLocal,
+      allAirportsLocal: this.allAirportsLocal,
+      flightPlanLocal: this.flightPlanLocal,
+      activeFlightPlan: this.activeFlightPlan,
+      npcs: npcSnapshots,
+      wind,
+      landingGuidance: guidance,
+      activeRunwayIndex: this.config.runwayIndex,
+      trailPts: this.flightTrail,
+    });
+  }
+}
+
+const app = new FlightSimulatorApp();
+window.__flightSim = app; // Helpful for inspection/testing
+app.init();

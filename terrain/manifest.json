@@ -1,0 +1,216 @@
+{
+  "generatedAt": "2026-12-11T13:21:51.327Z",
+  "coverage": "Beijing (CN-11), Tianjin (CN-12), Hebei (CN-13), Shanxi (CN-14), Shandong (CN-37)",
+  "regions": [
+    {
+      "name": "beijing_hebei_full",
+      "minLat": 36,
+      "maxLat": 42.7,
+      "minLon": 113.4,
+      "maxLon": 119.9,
+      "zooms": [
+        6,
+        7,
+        8,
+        9,
+        10
+      ]
+    },
+    {
+      "name": "shanxi_full",
+      "minLat": 34.5,
+      "maxLat": 40.8,
+      "minLon": 110.2,
+      "maxLon": 114.6,
+      "zooms": [
+        6,
+        7,
+        8,
+        9,
+        10
+      ]
+    },
+    {
+      "name": "shandong_full",
+      "minLat": 34.3,
+      "maxLat": 38.5,
+      "minLon": 114.6,
+      "maxLon": 122.8,
+      "zooms": [
+        6,
+        7,
+        8,
+        9,
+        10
+      ]
+    },
+    {
+      "name": "greater_beijing",
+      "minLat": 39.35,
+      "maxLat": 40.65,
+      "minLon": 115.65,
+      "maxLon": 117.25,
+      "zooms": [
+        11,
+        12
+      ]
+    },
+    {
+      "name": "zbaa_airport",
+      "minLat": 40.02,
+      "maxLat": 40.14,
+      "minLon": 116.52,
+      "maxLon": 116.66,
+      "zooms": [
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zbad_airport",
+      "minLat": 39.45,
+      "maxLat": 39.57,
+      "minLon": 116.34,
+      "maxLon": 116.48,
+      "zooms": [
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zbtj_airport",
+      "minLat": 39.064,
+      "maxLat": 39.184,
+      "minLon": 117.276,
+      "maxLon": 117.416,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zbsj_airport",
+      "minLat": 38.221,
+      "maxLat": 38.341,
+      "minLon": 114.627,
+      "maxLon": 114.767,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zbyn_airport",
+      "minLat": 37.687,
+      "maxLat": 37.807,
+      "minLon": 112.558,
+      "maxLon": 112.698,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zbdt_airport",
+      "minLat": 40.001,
+      "maxLat": 40.121,
+      "minLon": 113.411,
+      "maxLon": 113.551,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zbyc_airport",
+      "minLat": 35.058,
+      "maxLat": 35.178,
+      "minLon": 110.964,
+      "maxLon": 111.104,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zsjn_airport",
+      "minLat": 36.797,
+      "maxLat": 36.917,
+      "minLon": 117.146,
+      "maxLon": 117.286,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zsqd_airport",
+      "minLat": 36.302,
+      "maxLat": 36.422,
+      "minLon": 120.018,
+      "maxLon": 120.158,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zsyt_airport",
+      "minLat": 37.6,
+      "maxLat": 37.72,
+      "minLon": 120.908,
+      "maxLon": 121.048,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    }
+  ],
+  "tileCountPerLayer": 2750,
+  "elevation": {
+    "format": "terrarium-png",
+    "encodingFormulaMeters": "R * 256 + G + B / 256 - 32768",
+    "source": "https://registry.opendata.aws/terrain-tiles/",
+    "tilesOk": 2750,
+    "tilesFailed": 0,
+    "totalMB": 140.17
+  },
+  "satellite": {
+    "format": "jpeg",
+    "source": "ESRI World Imagery",
+    "tilesOk": 2750,
+    "tilesFailed": 0,
+    "totalMB": 45.38
+  },
+  "airports": {
+    "source": "https://ourairports.com/data/",
+    "regionalFilter": "large_airport + medium_airport + scheduled small_airport (excludes small GA airfields, heliports, closed)",
+    "totalAirports": 86483,
+    "totalRunways": 49942,
+    "chinaAirports": 789,
+    "northChinaShandongAirports": 47,
+    "northChinaShandongByRegion": {
+      "CN-11": 8,
+      "CN-12": 3,
+      "CN-13": 11,
+      "CN-14": 10,
+      "CN-37": 15
+    }
+  }
+}

@@ -1,0 +1,1009 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>京津冀晋鲁三维飞行模拟器 · Three.js Flight Simulator</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <!-- 3D WebGL Viewport -->
+    <div id="viewport"></div>
+
+    <!-- Optional Center Aviation HUD (Auto-shown in Cockpit View, toggle with H) -->
+    <canvas id="center-hud-canvas"></canvas>
+
+    <!-- Subtle Cockpit Window Glareshield Frame (Cockpit View) -->
+    <div id="cockpit-frame" aria-hidden="true">
+      <div class="cockpit-pillar pillar-left"></div>
+      <div class="cockpit-pillar pillar-center"></div>
+      <div class="cockpit-pillar pillar-right"></div>
+      <div class="cockpit-top-bar"></div>
+    </div>
+
+    <!-- 3D Projected NPC Air Traffic Callsign Layer -->
+    <div id="npc-label-layer"></div>
+
+    <!-- ============================================================
+         TOP-LEFT: FLIGHT TELEMETRY & AIRCRAFT SYSTEM PARAMETERS
+         ============================================================ -->
+    <aside id="telemetry-panel" class="glass-panel">
+      <div class="tel-header">
+        <div class="tel-titles">
+          <div id="hud-acft-badge" class="badge-acft">B787 · Boeing 787-9 Dreamliner</div>
+          <div id="hud-airport-badge" class="badge-ap">ZBAA 北京首都国际机场</div>
+        </div>
+        <div class="tel-header-actions">
+          <button id="btn-cycle-cam" class="mini-pill" title="切换视角 (快捷键 C)">
+            <span id="hud-camera-badge">尾随视角</span>
+            <kbd>C</kbd>
+          </button>
+          <button id="btn-open-menu" class="mini-pill pill-accent" title="打开游戏选项菜单">
+            菜单 <kbd>ESC</kbd>
+          </button>
+        </div>
+      </div>
+
+      <div class="tel-sub-row">
+        <span id="hud-scenario-badge" class="scenario-chip">跑道起飞</span>
+        <span id="sys-weather-val" class="weather-chip">白天 · 晴天 · 风 285°/6kt</span>
+      </div>
+
+      <!-- Primary Flight Metrics -->
+      <div class="tel-grid">
+        <div class="tel-cell">
+          <div class="tel-label">实际空速 TAS</div>
+          <div class="tel-val-lg"><span id="tel-ias">0</span> <small>KT</small></div>
+          <div class="tel-val-kmh"><span id="tel-ias-kmh">0</span> <small>km/h</small></div>
+          <div id="tel-ias-sub" class="tel-sub">IAS 0kt · M0.00</div>
+        </div>
+        <div class="tel-cell">
+          <div class="tel-label">高度 ALT</div>
+          <div class="tel-val-lg"><span id="tel-alt">116</span> <small>FT</small></div>
+          <div id="tel-alt-sub" class="tel-sub">35m · AGL 0m</div>
+        </div>
+        <div class="tel-cell">
+          <div class="tel-label">垂直速度 V/S</div>
+          <div id="tel-vs" class="tel-val-sm">+0 fpm</div>
+          <div class="tel-label mt-4">航向 HDG</div>
+          <div id="tel-hdg" class="tel-val-sm">353°</div>
+        </div>
+        <div class="tel-cell">
+          <div class="tel-label">俯仰 / 滚转</div>
+          <div id="tel-att" class="tel-val-sm">+0.0° / +0.0°</div>
+          <div class="tel-label mt-4">迎角 / 过载</div>
+          <div id="tel-aoa" class="tel-val-sm">0.0° · 1.0G</div>
+        </div>
+      </div>
+
+      <!-- Key Aircraft System Parameters (Flaps, Gear, Engine Thrust, Brakes, NPC Traffic) -->
+      <div class="sys-list">
+        <div class="sys-row">
+          <span class="sys-label">襟翼角度 FLAPS</span>
+          <span id="sys-flaps-val" class="sys-val">10° (设定 10°)</span>
+        </div>
+        <div class="sys-bar-track"><div id="sys-flaps-bar" class="sys-bar-fill bar-cyan" style="width: 25%"></div></div>
+
+        <div class="sys-row">
+          <span class="sys-label">起落架状态 GEAR</span>
+          <div class="gear-status-wrap">
+            <span class="gear-dots" title="前起落架 / 左主轮 / 右主轮">
+              <i id="gear-dot-n" class="gear-dot green"></i>
+              <i id="gear-dot-l" class="gear-dot green"></i>
+              <i id="gear-dot-r" class="gear-dot green"></i>
+            </span>
+            <span id="sys-gear-val" class="sys-val text-ok">放下锁定</span>
+          </div>
+        </div>
+
+        <div class="sys-row">
+          <span class="sys-label">发动机推力 THRUST</span>
+          <span id="sys-eng-mode" class="sys-val text-ok">慢车 (IDLE)</span>
+        </div>
+        <div class="sys-row sys-row-tight">
+          <span class="sys-label-dim">推力输出</span>
+          <span id="sys-eng-detail" class="sys-val-mono">N1 22% · 0 kN</span>
+        </div>
+        <div class="sys-bar-track"><div id="sys-eng-bar" class="sys-bar-fill bar-ok" style="width: 22%"></div></div>
+
+        <div class="sys-row sys-row-split">
+          <span>减速板: <strong id="sys-spdbrk-val" class="sys-val text-muted">收回 (0%)</strong></span>
+          <span>刹车: <strong id="sys-brk-val" class="sys-val text-muted">已松开</strong></span>
+        </div>
+
+        <div class="sys-row sys-row-tight">
+          <span class="sys-label-dim">周边空域 NPC 航班</span>
+          <span id="sys-npc-count" class="sys-val-mono text-cyan">0 架在途/起降</span>
+        </div>
+
+        <div class="sys-row sys-row-tight mt-4">
+          <span class="sys-label">机体完整度 STRUCT</span>
+          <span id="sys-struct-val" class="sys-val text-ok">100% 完好</span>
+        </div>
+        <div class="sys-bar-track"><div id="sys-struct-bar" class="sys-bar-fill bar-ok" style="width: 100%"></div></div>
+      </div>
+    </aside>
+
+    <!-- Center-Top Alerts & Emergency Banner -->
+    <div id="top-center-alerts">
+      <div id="alert-banner"></div>
+      <div id="ra-callout-banner"></div>
+      <div id="emergency-box">
+        <div id="emergency-title" class="em-title"></div>
+        <div id="emergency-desc" class="em-desc"></div>
+      </div>
+      <div id="sim-toast"></div>
+    </div>
+
+    <!-- ============================================================
+         TOP-RIGHT DOCK: MAP & NAVIGATION (Ctrl+M) + LANDING AID (L)
+         ============================================================ -->
+    <div id="top-right-dock" class="top-right-dock">
+      <button
+        id="btn-map-nav-toggle"
+        class="glass-panel top-right-pill-btn map-nav-toggle-btn"
+        title="点击放大显示卫星地图与机载导航仪表 (快捷键 Ctrl+M)"
+      >
+        <span class="mn-toggle-dot"></span>
+        <span>地图与导航</span>
+        <kbd>Ctrl+M</kbd>
+      </button>
+
+      <button id="btn-landing-aid-reopen" class="glass-panel top-right-pill-btn landing-reopen-btn" title="点击打开 / 隐藏着陆辅助面板与 3D 五边指引 (快捷键 L)">
+        <span class="la-toggle-dot"></span>
+        <span>着陆辅助</span>
+        <kbd>L</kbd>
+      </button>
+
+      <aside id="landing-aid-panel" class="glass-panel hidden">
+      <div class="la-header">
+        <div class="la-title-row">
+          <span class="la-title">着陆辅助 · ILS 五边</span>
+          <span id="la-fma-loc" class="fma-pill">ARM</span>
+          <span id="la-fma-gs" class="fma-pill">ARM</span>
+        </div>
+        <div class="la-actions">
+          <button id="btn-la-close" class="la-mini-btn la-hide-btn" title="隐藏着陆辅助 (快捷键 L)">隐藏 <kbd>L</kbd></button>
+        </div>
+      </div>
+
+      <!-- Compact Settings Strip inside Landing Aid -->
+      <div class="la-settings-bar">
+        <span id="la-rwy-badge" class="la-rwy-sub">ZBAA RWY 01 (353°)</span>
+        <div class="la-settings-btns">
+          <button id="btn-la-ils" class="la-mini-btn" title="开启/关闭水平仪与导航 ILS 指引">ILS</button>
+          <button id="btn-la-3d" class="la-mini-btn" title="显示/隐藏 3D 天路门框与五边航线">3D航线</button>
+          <button id="btn-la-end" class="la-mini-btn" title="切换跑道着陆端 (LE/HE)">换端</button>
+          <button id="btn-la-side" class="la-mini-btn" title="切换左五边 / 右五边">右五边</button>
+        </div>
+      </div>
+
+      <!-- 5-Leg Phase Progress Bar -->
+      <div class="la-phase-bar" id="la-phase-bar">
+        <span class="la-step" data-phase="downwind">三边</span>
+        <span class="la-step" data-phase="turn_base">转四</span>
+        <span class="la-step" data-phase="base">四边</span>
+        <span class="la-step" data-phase="turn_final">转五</span>
+        <span class="la-step" data-phase="final">五边</span>
+        <span class="la-step" data-phase="flare">拉平</span>
+      </div>
+
+      <!-- Primary Real-Time Pilot Directive -->
+      <div id="la-directive-box" class="la-directive-box">
+        <div id="la-headline" class="la-headline">正在计算五边进近指引...</div>
+        <div id="la-subadvice" class="la-subadvice">请按引导航向、坡度与构型参数切入下滑道</div>
+      </div>
+
+      <!-- Collapsible Body -->
+      <div id="la-body" class="la-body">
+        <!-- ILS LOC & G/S Precision Deviation Scales -->
+        <div class="la-ils-block">
+          <div class="la-ils-row">
+            <span class="la-ils-tag">LOC 航向道</span>
+            <div class="la-scale-track">
+              <i class="la-dot" style="left: 14%"></i>
+              <i class="la-dot" style="left: 32%"></i>
+              <i class="la-center-mark"></i>
+              <i class="la-dot" style="left: 68%"></i>
+              <i class="la-dot" style="left: 86%"></i>
+              <i id="la-loc-diamond" class="la-diamond" style="left: 50%"></i>
+            </div>
+            <span id="la-loc-val" class="la-ils-num">0m</span>
+          </div>
+          <div class="la-ils-row">
+            <span class="la-ils-tag">G/S 下滑道</span>
+            <div class="la-scale-track">
+              <i class="la-dot" style="left: 14%"></i>
+              <i class="la-dot" style="left: 32%"></i>
+              <i class="la-center-mark"></i>
+              <i class="la-dot" style="left: 68%"></i>
+              <i class="la-dot" style="left: 86%"></i>
+              <i id="la-gs-diamond" class="la-diamond gs" style="left: 50%"></i>
+            </div>
+            <span id="la-gs-val" class="la-ils-num">3.0°</span>
+          </div>
+          <div class="la-papi-row">
+            <div class="la-papi-group">
+              <span class="la-mini-lbl">PAPI</span>
+              <span class="la-papi-dots">
+                <i id="la-papi-0" class="papi-dot white"></i>
+                <i id="la-papi-1" class="papi-dot white"></i>
+                <i id="la-papi-2" class="papi-dot red"></i>
+                <i id="la-papi-3" class="papi-dot red"></i>
+              </span>
+              <span id="la-papi-txt" class="la-papi-txt">两白两红</span>
+            </div>
+            <span id="la-wind-wca" class="la-wind-wca">顶风 0kt · 偏流 0°</span>
+          </div>
+        </div>
+
+        <!-- Turn Kinematics & Key Leg Position -->
+        <div class="la-kinematics">
+          <div class="la-kin-row">
+            <span id="la-metric-lbl" class="la-kin-lbl">距接地点 / 下滑角</span>
+            <span id="la-metric-val" class="la-kin-val">--</span>
+          </div>
+          <div class="la-kin-row">
+            <span class="la-kin-lbl">转弯坡度 / 角速度</span>
+            <span id="la-turn-val" class="la-kin-val">坡度 25° · 建议 2.9°/s (当前 0.0°/s)</span>
+          </div>
+        </div>
+
+        <!-- 4-Cell Target Configuration Combo Matrix -->
+        <div class="la-param-grid">
+          <div id="la-card-spd" class="la-param-card">
+            <div class="la-p-lbl">空速 IAS</div>
+            <div id="la-p-spd" class="la-p-val">-- / -- KT</div>
+            <div id="la-p-spd-hint" class="la-p-sub">目标空速</div>
+          </div>
+          <div id="la-card-vs" class="la-param-card">
+            <div class="la-p-lbl">下降率 V/S</div>
+            <div id="la-p-vs" class="la-p-val">-- / --</div>
+            <div id="la-p-vs-hint" class="la-p-sub">fpm</div>
+          </div>
+          <div id="la-card-flaps" class="la-param-card">
+            <div class="la-p-lbl">襟翼 FLAPS</div>
+            <div id="la-p-flaps" class="la-p-val">0° / 10°</div>
+            <div id="la-p-flaps-hint" class="la-p-sub">F放 / V收</div>
+          </div>
+          <div id="la-card-gear" class="la-param-card">
+            <div class="la-p-lbl">起落架 GEAR</div>
+            <div id="la-p-gear" class="la-p-val">收起 / 放下</div>
+            <div id="la-p-gear-hint" class="la-p-sub">按 G 切换</div>
+          </div>
+        </div>
+
+        <!-- Aerodynamic Trim Reference + Stabilized Approach Gate -->
+        <div class="la-trim-row">
+          <span id="la-trim-val">配平参考：俯仰 +2.5° · 油门 ~46% · 目标航向 353°</span>
+        </div>
+
+        <div id="la-stab-strip" class="la-stab-strip">
+          <span class="la-stab-title">稳定进近</span>
+          <div class="la-stab-pills">
+            <span id="la-st-loc" class="st-pill">LOC</span>
+            <span id="la-st-gs" class="st-pill">G/S</span>
+            <span id="la-st-spd" class="st-pill">SPD</span>
+            <span id="la-st-vs" class="st-pill">V/S</span>
+            <span id="la-st-cfg" class="st-pill">CFG</span>
+          </div>
+          <span id="la-stab-badge" class="la-stab-badge">检查中</span>
+        </div>
+
+        <!-- Quick Footer Actions -->
+        <div class="la-footer">
+          <button id="btn-la-sync-ap" class="la-foot-btn primary" title="将当前阶段的建议航向/高度/空速同步至 AP 面板">
+            同步参数至 AP
+          </button>
+          <button id="btn-la-toggle-ref" class="la-foot-btn" title="展开当前机型的三边/四边/五边参数组合表">
+            五边参数速查表 ▾
+          </button>
+        </div>
+
+        <!-- Expandable Aircraft-Specific 5-Leg Reference Table -->
+        <div id="la-ref-drawer" class="la-ref-drawer hidden">
+          <table class="la-ref-table">
+            <thead>
+              <tr>
+                <th>阶段</th>
+                <th>航向</th>
+                <th>空速</th>
+                <th>下降率</th>
+                <th>襟翼/架</th>
+              </tr>
+            </thead>
+            <tbody id="la-ref-tbody"></tbody>
+          </table>
+          <div id="la-ref-tips" class="la-ref-tips"></div>
+        </div>
+      </div>
+    </aside>
+    </div>
+
+    <!-- ============================================================
+         ENLARGED MAP & NAVIGATION DISPLAY MODAL (Ctrl+M)
+         Two Tabs: 1. 卫星地图 (MAP) | 2. 机载导航仪表 (ND)
+         ============================================================ -->
+    <div id="map-nav-overlay" role="dialog" aria-modal="false" aria-label="放大地图与机载导航仪表">
+      <div class="mn-modal glass-panel">
+        <header class="mn-header">
+          <div class="mn-header-left">
+            <div class="mn-title-group">
+              <span class="mn-brand-dot"></span>
+              <h2>地图与机载导航</h2>
+              <span id="mn-live-strip" class="mn-live-strip">HDG 353° · IAS 0 KT · GS 0 KT · ALT 116 FT</span>
+            </div>
+          </div>
+          <nav class="mn-tabs" role="tablist">
+            <button type="button" class="mn-tab-btn active" data-mn-tab="map" role="tab">卫星地图</button>
+            <button type="button" class="mn-tab-btn" data-mn-tab="nd" role="tab">机载导航仪表</button>
+          </nav>
+          <button id="btn-map-nav-close" type="button" class="mn-close-btn" title="关闭地图与导航 (快捷键 Ctrl+M / ESC)">
+            关闭 <kbd>Ctrl+M</kbd>
+          </button>
+        </header>
+
+        <!-- TAB 1: 卫星地图 (Enlarged Live Moving Satellite Map) -->
+        <div id="mn-page-map" class="mn-page active">
+          <div class="mn-toolbar">
+            <div class="mn-tool-group">
+              <button id="mn-map-follow" type="button" class="mn-tool-btn active" title="自动跟随本机位置">跟随飞机</button>
+              <button id="mn-map-center-player" type="button" class="mn-tool-btn" title="居中显示本机">居中飞机</button>
+              <button id="mn-map-center-route" type="button" class="mn-tool-btn" title="缩放至整条飞行航线">居中航线</button>
+              <span class="mn-sep"></span>
+              <button id="mn-map-trail" type="button" class="mn-tool-btn active" title="显示历史飞行航迹">航迹</button>
+              <button id="mn-map-npcs" type="button" class="mn-tool-btn active" title="显示周边 NPC 航班">NPC航班</button>
+              <button id="mn-map-pattern" type="button" class="mn-tool-btn active" title="显示 ILS 五边进近航线">五边航线</button>
+            </div>
+            <div class="mn-tool-group">
+              <span id="mn-map-coords" class="mn-coords-pill">40.0773°N, 116.5967°E</span>
+              <button id="mn-map-zoom-out" type="button" class="mn-zoom-btn" title="缩小地图">-</button>
+              <span id="mn-map-zoom-val" class="mn-zoom-pill">Z10.2</span>
+              <button id="mn-map-zoom-in" type="button" class="mn-zoom-btn" title="放大地图">+</button>
+            </div>
+          </div>
+
+          <div id="mn-map-mission-bar" class="mn-mission-bar hidden">
+            <span id="mn-mission-badge" class="mn-mission-badge">转场任务</span>
+            <span id="mn-mission-approach-badge" class="mn-approach-badge">五边直飞 ILS</span>
+            <span id="mn-mission-route" class="mn-mission-route">ZBAA → ZBAD</span>
+            <span id="mn-mission-stats" class="mn-mission-stats">剩余 -- km</span>
+          </div>
+
+          <div class="mn-map-stage">
+            <canvas id="mn-map-canvas"></canvas>
+            <div id="mn-map-tooltip" class="mission-tooltip"></div>
+            <div class="map-legend">
+              <span><i class="lg-dot lg-dep"></i>起降场</span>
+              <span><i class="lg-dot lg-dest"></i>目标机场</span>
+              <span><i class="lg-dot lg-ap"></i>周边机场</span>
+              <span><i class="lg-dia"></i>航路点</span>
+              <span><i class="lg-line lg-trail"></i>航迹</span>
+            </div>
+          </div>
+
+          <div class="mn-footer-tip">
+            拖拽平移地图 · 滚轮缩放（支持跑道级高精度离线卫星影像）· 悬停机场查看方位里程 · 点击机场一键设为直飞目标
+          </div>
+        </div>
+
+        <!-- TAB 2: 机载导航仪表 (Enlarged Aviation Navigation Display) -->
+        <div id="mn-page-nd" class="mn-page">
+          <div class="mn-toolbar">
+            <div class="mn-tool-group">
+              <span class="mn-tool-lbl">模式</span>
+              <button type="button" class="mn-tool-btn active" data-mn-nd-mode="rose">360° 全向罗盘</button>
+              <button type="button" class="mn-tool-btn" data-mn-nd-mode="arc">120° 前向扇区</button>
+              <span class="mn-sep"></span>
+              <button type="button" class="mn-tool-btn active" data-mn-nd-layer="airports">机场</button>
+              <button type="button" class="mn-tool-btn active" data-mn-nd-layer="npcs">TCAS航班</button>
+              <button type="button" class="mn-tool-btn active" data-mn-nd-layer="ils">ILS五边</button>
+              <button type="button" class="mn-tool-btn active" data-mn-nd-layer="route">航线</button>
+            </div>
+            <div class="mn-tool-group">
+              <span class="mn-tool-lbl">量程</span>
+              <button id="mn-nd-zoom-in" type="button" class="mn-zoom-btn" title="放大比例 (减小量程)">+</button>
+              <span id="mn-nd-range-val" class="mn-zoom-pill">25 km</span>
+              <button id="mn-nd-zoom-out" type="button" class="mn-zoom-btn" title="缩小比例 (增大量程)">-</button>
+              <div class="mn-range-pills">
+                <button type="button" class="mn-range-btn" data-mn-nd-range="5">5</button>
+                <button type="button" class="mn-range-btn" data-mn-nd-range="10">10</button>
+                <button type="button" class="mn-range-btn active" data-mn-nd-range="25">25</button>
+                <button type="button" class="mn-range-btn" data-mn-nd-range="50">50</button>
+                <button type="button" class="mn-range-btn" data-mn-nd-range="100">100</button>
+                <button type="button" class="mn-range-btn" data-mn-nd-range="200">200</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="mn-nd-layout">
+            <div class="mn-nd-stage">
+              <canvas id="mn-nd-canvas"></canvas>
+            </div>
+            <aside class="mn-nd-sidebar">
+              <div class="mn-side-card">
+                <div class="mn-side-title">当前导航目标 · ACTIVE LEG</div>
+                <div id="mn-nd-active-leg" class="mn-active-leg">加载中...</div>
+                <div id="mn-nd-wind-box" class="mn-wind-box"></div>
+              </div>
+              <div id="mn-nd-route-card" class="mn-side-card mn-side-route hidden">
+                <div class="mn-side-title-row">
+                  <span class="mn-side-title">飞行任务航路 · FLIGHT PLAN</span>
+                  <span id="mn-nd-route-total" class="mn-route-total">-- km</span>
+                </div>
+                <div id="mn-nd-route-list" class="mn-list"></div>
+              </div>
+              <div class="mn-side-card mn-side-flex">
+                <div class="mn-side-title">附近机场 · NEARBY AIRPORTS</div>
+                <div id="mn-nd-nearby-list" class="mn-list"></div>
+              </div>
+              <div class="mn-side-card mn-side-flex">
+                <div class="mn-side-title">空域交通 · TCAS TRAFFIC</div>
+                <div id="mn-nd-traffic-list" class="mn-list"></div>
+              </div>
+            </aside>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ============================================================
+         BOTTOM INSTRUMENT DECK (STRICTLY LEFT TO RIGHT):
+         1. 水平仪 | 2. 机载导航 | 3. 控制面板 | 4. AP面板 | 5. 安定面控制
+         ============================================================ -->
+    <footer id="instrument-deck" class="glass-panel">
+      <!-- 1. 水平仪 (Artificial Horizon / Attitude Indicator) -->
+      <section class="deck-module mod-horizon">
+        <div class="mod-title">
+          <span>水平仪</span>
+          <small>ATTITUDE</small>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="horizon-canvas"></canvas>
+        </div>
+        <div class="mod-footer-row">
+          <span id="ai-pitch-val">俯仰 +0.0°</span>
+          <span id="ai-roll-val">滚转 +0.0°</span>
+        </div>
+      </section>
+
+      <!-- 2. 机载导航 (Airborne Navigation Display / ND) -->
+      <section class="deck-module mod-nav">
+        <div class="mod-title">
+          <span>机载导航</span>
+          <div class="nd-zoom-bar">
+            <button id="nd-zoom-out" class="nd-zoom-btn" title="缩小地图 (扩大探测范围)">-</button>
+            <span id="nd-range-val" class="nd-range-pill" title="当前雷达半径">25 km</span>
+            <button id="nd-zoom-in" class="nd-zoom-btn" title="放大地图 (缩小探测范围)">+</button>
+          </div>
+        </div>
+        <div class="canvas-wrap">
+          <canvas id="nd-canvas"></canvas>
+        </div>
+        <div class="mod-footer-col">
+          <div id="nd-dest-info" class="mono-truncate">ZBAA RWY01 · 0.0km</div>
+          <div id="nd-nearby-info" class="nd-nearby-row">近场: 加载中...</div>
+        </div>
+      </section>
+
+      <!-- 3. 控制面板 (Control Panel: Throttle, Flaps, Speedbrake, Brakes, Gear, Reverse Thrust) -->
+      <section class="deck-module mod-controls">
+        <div class="mod-title">
+          <span>控制面板</span>
+          <small>FLIGHT CONTROLS</small>
+        </div>
+        <div class="controls-body">
+          <!-- Vertical Throttle Lever -->
+          <div class="throttle-col">
+            <div class="thr-label">油门</div>
+            <div class="thr-track-wrap">
+              <div class="thr-bar-bg">
+                <div id="ctrl-throttle-fill" class="thr-bar-fill" style="height: 0%"></div>
+              </div>
+              <input
+                id="ctrl-throttle-slider"
+                class="thr-range"
+                type="range"
+                min="0"
+                max="100"
+                value="0"
+                orient="vertical"
+                title="油门推力杆 (Shift 加 / Ctrl 减)"
+              />
+            </div>
+            <div id="ctrl-throttle-pct" class="thr-pct">0%</div>
+            <div class="key-hint"><kbd>Shift</kbd>/<kbd>Ctrl</kbd></div>
+          </div>
+
+          <!-- 5 Action Control Blocks -->
+          <div class="ctrl-btn-grid">
+            <!-- 襟翼 Flaps -->
+            <div class="ctrl-flaps-card">
+              <div class="ctrl-top">
+                <span class="ctrl-name">襟翼</span>
+                <span class="ctrl-keys"><kbd>F</kbd>/<kbd>V</kbd></span>
+              </div>
+              <div class="flaps-controls">
+                <button id="btn-flaps-up" class="step-btn" title="收襟翼 (V)">-</button>
+                <span id="ctrl-flaps-deg" class="flaps-val">10°</span>
+                <button id="btn-flaps-dn" class="step-btn" title="放襟翼 (F)">+</button>
+              </div>
+            </div>
+
+            <!-- 减速板 Speedbrake -->
+            <button id="btn-spdbrk" class="ctrl-toggle-btn" title="展开/收回减速板 (K)">
+              <span class="btn-led"></span>
+              <span class="ctrl-name">减速板</span>
+              <kbd>K</kbd>
+            </button>
+
+            <!-- 刹车 Brakes -->
+            <button id="btn-brakes" class="ctrl-toggle-btn" title="机轮刹车开关 (B)">
+              <span class="btn-led"></span>
+              <span class="ctrl-name">刹车</span>
+              <kbd>B</kbd>
+            </button>
+
+            <!-- 起落架 Landing Gear -->
+            <button id="btn-gear" class="ctrl-toggle-btn is-active-green" title="收放起落架 (G)">
+              <span class="btn-led"></span>
+              <span class="ctrl-name">起落架</span>
+              <kbd>G</kbd>
+            </button>
+
+            <!-- 反推 Reverse Thrust -->
+            <button id="btn-reverse" class="ctrl-toggle-btn ctrl-span-2" title="发动机反推开关 (R)">
+              <span class="btn-led"></span>
+              <span class="ctrl-name">发动机反推 REV</span>
+              <kbd>R</kbd>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. AP 面板 (Autopilot Panel: Single Toggle w/ Top-Left Yellow LED + HDG / ALT / SPD) -->
+      <section class="deck-module mod-ap">
+        <div class="mod-title">
+          <span>AP 面板</span>
+          <small>AUTOPILOT</small>
+        </div>
+        <div class="ap-body">
+          <!-- Left column: AP Master Toggle + Independent Auto-Throttle (A/THR) -->
+          <div class="ap-left-col">
+            <button id="btn-ap-toggle" class="ap-master-btn" title="打开 / 断开自动驾驶 AP (快捷键 P)">
+              <span id="ap-yellow-led" class="ap-yellow-led" aria-label="AP开关黄灯"></span>
+              <span class="ap-btn-main">AP</span>
+              <span class="ap-btn-sub">开关 <kbd>P</kbd></span>
+            </button>
+            <button id="btn-athr-toggle" class="athr-btn" title="独立自动油门 A/THR：手飞姿态时自动稳住目标空速 (快捷键 T)">
+              <span id="athr-led" class="athr-led"></span>
+              <span class="athr-main">A/THR</span>
+              <kbd>T</kbd>
+            </button>
+          </div>
+
+          <!-- HDG / ALT / SPD Setters -->
+          <div class="ap-setters">
+            <!-- 航向设置 -->
+            <div class="ap-row">
+              <span class="ap-lbl">航向</span>
+              <div class="ap-readout-group">
+                <button class="ap-step" data-ap-adjust="hdg:-10">-10</button>
+                <button class="ap-step" data-ap-adjust="hdg:-1">-</button>
+                <span id="ap-hdg-val" class="ap-num">353°</span>
+                <button class="ap-step" data-ap-adjust="hdg:1">+</button>
+                <button class="ap-step" data-ap-adjust="hdg:10">+10</button>
+                <button class="ap-sync" data-ap-adjust="hdg:sync" title="同步当前航向">同步</button>
+              </div>
+            </div>
+
+            <!-- 高度设置 -->
+            <div class="ap-row">
+              <span class="ap-lbl">高度</span>
+              <div class="ap-readout-group">
+                <button class="ap-step" data-ap-adjust="alt:-500">-500</button>
+                <button class="ap-step" data-ap-adjust="alt:-100">-100</button>
+                <span class="ap-num ap-num-wide">
+                  <b id="ap-alt-val">10000</b><small>FT</small>
+                  <i id="ap-alt-m">3048m</i>
+                </span>
+                <button class="ap-step" data-ap-adjust="alt:100">+100</button>
+                <button class="ap-step" data-ap-adjust="alt:500">+500</button>
+                <button class="ap-sync" data-ap-adjust="alt:sync" title="同步当前高度">同步</button>
+              </div>
+            </div>
+
+            <!-- 速度设置 (波音/空客 MCP 标准 IAS / MACH 一键切换 + 双包线保护) -->
+            <div class="ap-row" title="按真实客机 MCP 标准支持 IAS（低中空指示空速）与 MACH（高空巡航马赫数）切换，点击左侧按钮切换模式">
+              <button id="btn-ap-spd-mode" type="button" class="ap-mode-btn" title="点击切换 IAS / MACH 模式（真机 MCP C/O 键）">IAS</button>
+              <div class="ap-readout-group">
+                <button id="ap-spd-dn-lg" class="ap-step" data-ap-adjust="spd:-20">-20</button>
+                <button id="ap-spd-dn-sm" class="ap-step" data-ap-adjust="spd:-5">-5</button>
+                <span class="ap-num ap-num-wide">
+                  <span><b id="ap-spd-val">250</b><small id="ap-spd-unit">IAS</small></span>
+                  <i id="ap-spd-sub">250T</i>
+                </span>
+                <button id="ap-spd-up-sm" class="ap-step" data-ap-adjust="spd:5">+5</button>
+                <button id="ap-spd-up-lg" class="ap-step" data-ap-adjust="spd:20">+20</button>
+                <button class="ap-sync" data-ap-adjust="spd:sync" title="同步当前空速 / 马赫数">同步</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. 安定面控制 (Stabilizer Control: Pitch Lock, Heading Lock, Roll Lock) -->
+      <section class="deck-module mod-stab">
+        <div class="mod-title">
+          <span>安定面控制</span>
+          <small>STABILIZER</small>
+        </div>
+        <div class="stab-body">
+          <button id="btn-stab-pitch" class="stab-btn" title="锁定当前俯仰角">
+            <span class="btn-led"></span>
+            <span class="stab-name">俯仰锁定</span>
+            <span id="stab-pitch-val" class="stab-val">未锁定</span>
+          </button>
+          <button id="btn-stab-hdg" class="stab-btn" title="锁定当前飞行航向">
+            <span class="btn-led"></span>
+            <span class="stab-name">航向锁定</span>
+            <span id="stab-hdg-val" class="stab-val">未锁定</span>
+          </button>
+          <button id="btn-stab-roll" class="stab-btn" title="锁定当前滚转角 / 机翼改平">
+            <span class="btn-led"></span>
+            <span class="stab-name">滚转锁定</span>
+            <span id="stab-roll-val" class="stab-val">未锁定</span>
+          </button>
+        </div>
+      </section>
+    </footer>
+
+    <!-- ============================================================
+         ESC GAME MENU (Page 1: 游戏选项, Page 2: 按键与系统)
+         ============================================================ -->
+    <div id="esc-menu-overlay" role="dialog" aria-modal="true" aria-label="飞行模拟菜单">
+      <div class="menu-modal glass-panel">
+        <header class="menu-header">
+          <div class="menu-brand">
+            <span class="brand-dot"></span>
+            <div>
+              <h1>京津冀晋鲁三维飞行模拟器</h1>
+              <p>NORTH CHINA & SHANDONG FLIGHT SIMULATOR · THREE.JS</p>
+            </div>
+          </div>
+          <nav class="menu-tabs">
+            <button class="menu-tab-btn active" data-tab="options">1. 游戏选项</button>
+            <button class="menu-tab-btn" data-tab="aircraft">2. 机型选择</button>
+            <button class="menu-tab-btn" data-tab="mission">3. 飞行任务制定</button>
+            <button class="menu-tab-btn" data-tab="controls">4. 按键与系统</button>
+          </nav>
+        </header>
+
+        <!-- PAGE 1: 游戏选项 -->
+        <div id="menu-page-options" class="menu-page active">
+          <div class="menu-grid-2col">
+            <!-- Left Column: Scenario, Aircraft, Time, Weather, Camera -->
+            <div class="menu-col">
+              <!-- 游戏场景选择 -->
+              <div class="menu-section">
+                <label class="sec-label">游戏场景选择</label>
+                <div class="pill-grid grid-4">
+                  <button type="button" class="choice-btn active" data-scenario="takeoff">跑道起飞</button>
+                  <button type="button" class="choice-btn" data-scenario="cruise">高空巡航</button>
+                  <button type="button" class="choice-btn" data-scenario="approach">进近着陆</button>
+                  <button type="button" class="choice-btn choice-danger" data-scenario="emergency">突发险情</button>
+                </div>
+
+                <!-- Sub-options when 进近着陆 selected (5 professional approach modes) -->
+                <div id="menu-approach-sub" class="approach-sub">
+                  <div class="approach-sub-row">
+                    <span class="sub-lbl sub-lbl-cyan">进近方式：</span>
+                    <button type="button" class="choice-btn sm active" data-approach-type="final_ils">1. 五边直飞 (ILS)</button>
+                    <button type="button" class="choice-btn sm" data-approach-type="downwind_pattern">2. 三边起落</button>
+                    <button type="button" class="choice-btn sm" data-approach-type="radar_vector_30">3. 30°雷达切入</button>
+                    <button type="button" class="choice-btn sm" data-approach-type="base_entry">4. 四边切入</button>
+                    <button type="button" class="choice-btn sm" data-approach-type="crosswind_circling">5. 强侧风/盘旋换端</button>
+                  </div>
+                  <div id="menu-approach-desc" class="approach-sub-desc">
+                    五边直飞（ILS 对准跑道）：8.2 km 正对跑道 3.0° 标准下滑道，练习稳定进近与拉平接地。
+                  </div>
+                </div>
+
+                <!-- Sub-options when 突发险情 selected -->
+                <div id="menu-emergency-sub" class="emergency-sub">
+                  <span class="sub-lbl">险情类型：</span>
+                  <button type="button" class="choice-btn sm active" data-emergency-type="engine_failure">左发空中失效</button>
+                  <button type="button" class="choice-btn sm" data-emergency-type="wind_shear">进近强风切变</button>
+                  <button type="button" class="choice-btn sm" data-emergency-type="low_alt_pullup">低空近地复飞</button>
+                </div>
+              </div>
+
+              <!-- 机型选择 (实时切换) -->
+              <div class="menu-section">
+                <div class="airport-sec-head">
+                  <label class="sec-label">执飞机型 <small>(实时切换)</small></label>
+                  <div class="prov-tabs">
+                    <button type="button" class="prov-btn active" data-livery="std">标准涂装</button>
+                    <button type="button" class="prov-btn" data-livery="nologo">无Logo素模</button>
+                  </div>
+                </div>
+                <div id="menu-aircraft-quick" class="acft-quick-grid"></div>
+              </div>
+
+              <!-- 时间选择 -->
+              <div class="menu-section">
+                <label class="sec-label">时间选择 <small>(实时生效)</small></label>
+                <div class="pill-grid grid-4">
+                  <button type="button" class="choice-btn" data-time="dawn">黎明</button>
+                  <button type="button" class="choice-btn active" data-time="day">白天</button>
+                  <button type="button" class="choice-btn" data-time="dusk">黄昏</button>
+                  <button type="button" class="choice-btn" data-time="night">夜晚</button>
+                </div>
+              </div>
+
+              <!-- 天气模拟 -->
+              <div class="menu-section">
+                <label class="sec-label">天气模拟 <small>(实时生效)</small></label>
+                <div class="pill-grid grid-5">
+                  <button type="button" class="choice-btn active" data-weather="clear">晴天</button>
+                  <button type="button" class="choice-btn" data-weather="overcast">阴天</button>
+                  <button type="button" class="choice-btn" data-weather="rain">雨天</button>
+                  <button type="button" class="choice-btn" data-weather="snow">雪天</button>
+                  <button type="button" class="choice-btn" data-weather="wind">大风</button>
+                </div>
+              </div>
+
+              <!-- 游戏视角 -->
+              <div class="menu-section">
+                <label class="sec-label">游戏视角 <small>(实时生效 · 快捷键 C)</small></label>
+                <div class="pill-grid grid-4">
+                  <button type="button" class="choice-btn active" data-camera="chase">尾随</button>
+                  <button type="button" class="choice-btn" data-camera="orbit">环绕</button>
+                  <button type="button" class="choice-btn" data-camera="tower">地面塔台</button>
+                  <button type="button" class="choice-btn" data-camera="cockpit">驾驶舱</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Column: Beijing & Hebei Airport Picker + Runway Picker -->
+            <div class="menu-col menu-col-airports">
+              <div class="menu-section airport-sec">
+                <div class="airport-sec-head">
+                  <label class="sec-label">机场选择 <small>(京津冀晋鲁)</small></label>
+                  <div class="prov-tabs">
+                    <button type="button" class="prov-btn active" data-province="all">全部</button>
+                    <button type="button" class="prov-btn" data-province="北京">北京</button>
+                    <button type="button" class="prov-btn" data-province="天津">天津</button>
+                    <button type="button" class="prov-btn" data-province="河北">河北</button>
+                    <button type="button" class="prov-btn" data-province="山西">山西</button>
+                    <button type="button" class="prov-btn" data-province="山东">山东</button>
+                  </div>
+                </div>
+                <div id="menu-airport-list" class="airport-list"></div>
+              </div>
+
+              <div class="menu-section">
+                <label class="sec-label" for="menu-runway-select">起降跑道选择</label>
+                <select id="menu-runway-select" class="menu-select"></select>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PAGE 2: 机型选择 (Full 7-Aircraft Hangar with Specs & Livery Toggle) -->
+        <div id="menu-page-aircraft" class="menu-page">
+          <div class="hangar-header">
+            <div>
+              <h2 class="hangar-title">执飞机型机库 <small>(点击卡片立即切换 3D 机型与气动参数)</small></h2>
+            </div>
+            <div class="prov-tabs">
+              <button type="button" class="prov-btn active" data-livery="std">标准涂装 (.glb)</button>
+              <button type="button" class="prov-btn" data-livery="nologo">无 Logo 素模 (_nologo.glb)</button>
+            </div>
+          </div>
+          <div id="menu-hangar-grid" class="hangar-grid"></div>
+        </div>
+
+        <!-- PAGE 3: 飞行任务制定 (Interactive Satellite Map, Transfer / Free Flight & Waypoints) -->
+        <div id="menu-page-mission" class="menu-page">
+          <div class="mission-layout">
+            <!-- Left: Interactive Beijing-Hebei Satellite Map -->
+            <div class="mission-map-panel">
+              <div class="mission-map-toolbar">
+                <div class="mission-mode-group">
+                  <button type="button" class="choice-btn sm active" data-mission-mode="transfer">转场飞行（选目标机场）</button>
+                  <button type="button" class="choice-btn sm" data-mission-mode="free">自由飞行（自由设路点）</button>
+                </div>
+                <div class="mission-map-tools">
+                  <button id="mission-zoom-out" type="button" class="map-tool-btn" title="缩小地图">-</button>
+                  <button id="mission-zoom-in" type="button" class="map-tool-btn" title="放大地图">+</button>
+                  <button id="mission-center-btn" type="button" class="map-tool-btn wide" title="居中显示航线">居中航线</button>
+                </div>
+              </div>
+
+              <div class="mission-canvas-box">
+                <canvas id="mission-map-canvas"></canvas>
+                <div id="mission-map-tooltip" class="mission-tooltip"></div>
+                <div class="map-legend">
+                  <span><i class="lg-dot lg-dep"></i>起飞</span>
+                  <span><i class="lg-dot lg-dest"></i>目标</span>
+                  <span><i class="lg-dot lg-ap"></i>附近机场</span>
+                  <span><i class="lg-dia"></i>路点</span>
+                </div>
+              </div>
+
+              <div id="mission-map-hint" class="mission-map-hint">
+                转场模式：点击地图机场设为目标，点击任意空域自由添加中继路点，拖拽平移/滚轮缩放
+              </div>
+            </div>
+
+            <!-- Right: Flight Plan Legs & Controls -->
+            <div class="mission-sidebar">
+              <div class="mission-meta-card">
+                <div class="m-field">
+                  <span class="m-lbl">起飞机场</span>
+                  <span id="mission-dep-label" class="m-val-ok">ZBAA 北京首都国际机场</span>
+                </div>
+                <div id="mission-dest-row" class="m-field m-field-col">
+                  <label class="m-lbl" for="mission-dest-select">目标机场（转场目的地）</label>
+                  <select id="mission-dest-select" class="menu-select sm-select"></select>
+                </div>
+                <div class="m-field m-field-col mission-approach-sec">
+                  <span class="m-lbl">专业进近着陆场景 <small class="m-lbl-accent">（5 选 1）</small></span>
+                  <div class="mission-approach-grid">
+                    <button type="button" class="choice-btn xs active" data-mission-approach="final_ils">1. 五边直飞 (ILS)</button>
+                    <button type="button" class="choice-btn xs" data-mission-approach="downwind_pattern">2. 三边起落</button>
+                    <button type="button" class="choice-btn xs" data-mission-approach="radar_vector_30">3. 30°雷达切入</button>
+                    <button type="button" class="choice-btn xs" data-mission-approach="base_entry">4. 四边切入</button>
+                    <button type="button" class="choice-btn xs" data-mission-approach="crosswind_circling">5. 强侧风/盘旋换端</button>
+                  </div>
+                  <div id="mission-approach-desc" class="mission-approach-desc">
+                    正对目标跑道 3.0° 标准 ILS 下滑道，稳定进近并拉平接地。
+                  </div>
+                </div>
+              </div>
+
+              <div class="mission-wpt-header">
+                <span>航路点列表 <small id="mission-wpt-count">0 个自定义路点</small></span>
+                <div class="wpt-head-btns">
+                  <button id="mission-undo-wpt" type="button" class="mini-act-btn">撤销</button>
+                  <button id="mission-clear-wpt" type="button" class="mini-act-btn danger">清空</button>
+                </div>
+              </div>
+
+              <div id="mission-wpt-list" class="mission-wpt-list"></div>
+
+              <div class="mission-summary-card">
+                <div class="ms-item">
+                  <span>航线总里程</span>
+                  <strong id="mission-total-dist">0.0 km</strong>
+                </div>
+                <div class="ms-item">
+                  <span>预计飞行时间</span>
+                  <strong id="mission-total-ete">--</strong>
+                </div>
+                <button id="btn-mission-apply" type="button" class="btn-primary mission-apply-btn">
+                  应用飞行任务并同步至导航
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PAGE 3: 按键与系统 -->
+        <div id="menu-page-controls" class="menu-page">
+          <div class="controls-guide-grid">
+            <div class="guide-card">
+              <h3>飞行姿态与油门</h3>
+              <ul>
+                <li><span>俯仰拉起 / 俯冲</span><span><kbd>S</kbd>/<kbd>↓</kbd> 拉起 · <kbd>W</kbd>/<kbd>↑</kbd> 压杆</span></li>
+                <li><span>左 / 右滚转压坡度</span><span><kbd>A</kbd>/<kbd>←</kbd> · <kbd>D</kbd>/<kbd>→</kbd></span></li>
+                <li><span>方向舵 / 地面前轮转向</span><span><kbd>Q</kbd> 左偏 · <kbd>E</kbd> 右偏</span></li>
+                <li><span>增加 / 减小油门</span><span><kbd>Shift</kbd> / <kbd>Ctrl</kbd> 或 <kbd>+</kbd>/<kbd>-</kbd></span></li>
+              </ul>
+            </div>
+            <div class="guide-card">
+              <h3>控制面板与系统快捷键</h3>
+              <ul>
+                <li><span>襟翼放下 / 收回</span><span><kbd>F</kbd> 增档 · <kbd>V</kbd> 收档</span></li>
+                <li><span>减速板展开 / 收回</span><span><kbd>K</kbd></span></li>
+                <li><span>机轮刹车开关</span><span><kbd>B</kbd></span></li>
+                <li><span>起落架收放</span><span><kbd>G</kbd></span></li>
+                <li><span>发动机反推开关</span><span><kbd>R</kbd></span></li>
+                <li><span>自动驾驶 AP 开关</span><span><kbd>P</kbd></span></li>
+                <li><span>独立自动油门 A/THR 开关</span><span><kbd>T</kbd></span></li>
+                <li><span>仪表降落与五边路线辅助</span><span><kbd>L</kbd></span></li>
+                <li><span>放大卫星地图与机载导航仪表</span><span><kbd>Ctrl</kbd>+<kbd>M</kbd></span></li>
+                <li><span>切换游戏视角 / HUD</span><span><kbd>C</kbd> 视角 · <kbd>H</kbd> 平显 · <kbd>ESC</kbd> 菜单</span></li>
+              </ul>
+            </div>
+            <div class="guide-card">
+              <h3>显示与音效设置</h3>
+              <div class="toggle-row">
+                <label for="opt-hud-overlay">常显中央绿色平视显示器 (HUD)</label>
+                <input id="opt-hud-overlay" type="checkbox" />
+              </div>
+              <div class="toggle-row">
+                <label for="opt-landing-aid">启用仪表降落辅助与五边指引 (ILS · 快捷键 L 展开面板)</label>
+                <input id="opt-landing-aid" type="checkbox" />
+              </div>
+              <div class="toggle-row">
+                <label for="opt-landing-3d">显示 3D 五边天路航线与空中门框 (HITS)</label>
+                <input id="opt-landing-3d" type="checkbox" />
+              </div>
+              <div class="toggle-row">
+                <label for="opt-npc-labels">显示附近 NPC 航班呼号标签</label>
+                <input id="opt-npc-labels" type="checkbox" checked />
+              </div>
+              <div class="toggle-row">
+                <label for="opt-buildings-enabled">显示 3D 仿真城市建筑（基于 3D 卫星地图）</label>
+                <input id="opt-buildings-enabled" type="checkbox" checked />
+              </div>
+              <div class="toggle-row">
+                <label for="opt-roads-enabled">显示 3D 公路网与实时车流</label>
+                <input id="opt-roads-enabled" type="checkbox" checked />
+              </div>
+              <div class="toggle-row">
+                <label for="opt-damage-enabled">启用真实受损与坠毁物理模式</label>
+                <input id="opt-damage-enabled" type="checkbox" checked />
+              </div>
+              <div class="toggle-row">
+                <label for="opt-voice-callouts">启用驾驶舱语音与航电告警提示 (V1 / VR / GPWS / AP)</label>
+                <input id="opt-voice-callouts" type="checkbox" checked />
+              </div>
+              <div class="toggle-row">
+                <label for="opt-audio-mute">静音飞行与告警音效</label>
+                <input id="opt-audio-mute" type="checkbox" />
+              </div>
+              <p class="guide-note">鼠标拖动可自由环顾或环绕观测飞机，滚轮缩放视角，双击画布可复位相机偏移。</p>
+            </div>
+          </div>
+        </div>
+
+        <footer class="menu-footer">
+          <div class="menu-footer-tip">时间、天气与视角点击即刻生效；切换场景/机场/机型请点击“应用并开始飞行”。</div>
+          <div class="menu-footer-btns">
+            <button id="btn-menu-resume" type="button" class="btn-secondary">继续飞行 <kbd>ESC</kbd></button>
+            <button id="btn-menu-apply" type="button" class="btn-primary">应用并开始飞行</button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <!-- Crash Debrief / Black-Box Accident Report Overlay -->
+    <div id="crash-overlay" role="dialog" aria-modal="true" aria-label="坠毁事故报告">
+      <div class="crash-modal glass-panel">
+        <div class="crash-header">
+          <span class="crash-badge">MAYDAY · 飞行事故</span>
+          <h2>飞机已坠毁 / 结构解体</h2>
+          <p id="crash-cause-text" class="crash-cause">高下降率硬着陆解体</p>
+        </div>
+        <div class="crash-stats-grid">
+          <div class="cs-cell"><span>触地 / 事故空速</span><b id="cs-speed">-- KT</b></div>
+          <div class="cs-cell"><span>垂直下降率</span><b id="cs-vs">-- fpm</b></div>
+          <div class="cs-cell"><span>俯仰 / 滚转姿态</span><b id="cs-att">--° / --°</b></div>
+          <div class="cs-cell"><span>瞬时过载 / 起落架</span><b id="cs-gear">--G · --</b></div>
+        </div>
+        <div class="crash-log-box">
+          <div class="crash-log-title">黑匣子受损记录</div>
+          <ul id="crash-events-list"></ul>
+        </div>
+        <div class="crash-actions">
+          <button id="btn-crash-menu" type="button" class="btn-secondary">打开菜单调整选项 <kbd>ESC</kbd></button>
+          <button id="btn-crash-retry" type="button" class="btn-primary">立即重新部署当前场景</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Initial Loading Splash -->
+    <div id="loading-overlay">
+      <div class="loader-card">
+        <div class="spinner"></div>
+        <div class="loader-title">京津冀晋鲁三维飞行模拟器</div>
+        <div id="loading-text" class="loader-sub">正在初始化 Three.js 场景...</div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
