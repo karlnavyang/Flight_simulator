@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import airChinaPhoenixUrl from './liveries/air_china_phoenix.jpg';
 import qatarOryxUrl from './liveries/qatar_oryx.jpg';
 import aaFlightSymbolUrl from './liveries/aa_flight_symbol.jpg';
@@ -2113,7 +2113,7 @@ export async function applyAirlineLivery(wrapper, aircraftId, size, { useNoLogo 
         m.metalness = 1.0; // modulated cleanly by metalTex (0.09 paint .. 0.82 bare metal)
         m.envMap = envMap;
         m.envMapIntensity = 0.44;
-        if (m.isMeshPhysicalMaterial) {
+        if (m.isMeshPhysicalMaterial || m.isMeshPhysicalNodeMaterial) {
           m.clearcoat = 0.34;
           m.clearcoatRoughness = 0.22;
         }

@@ -1,7 +1,22 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  Fn,
+  uniform,
+  vec3,
+  float,
+  clamp,
+  max,
+  smoothstep,
+  mix,
+  pow,
+  sin,
+  normalize,
+  positionWorld,
+  cameraPosition,
+  materialRoughness,
+} from 'three/tsl';
 import { createRunwayCanvasTexture, createRunwayPbrCanvases } from '../../environment/runwayTextureGenerator.js';
 import { DEG2RAD } from './geo.js';
-import { applyAerialPerspective, chainOnBeforeCompile } from '../rendering/AerialPerspective.js';
 import { buildNearRunwayProps, updateNearRunwayProps } from './AirportPropsBuilder.js';
 
 /**
@@ -343,17 +358,17 @@ export class AirportBuilder {
     this._elapsed = 0;
     this._lastAtmosphere = null;
 
-    // Shared grazing-angle runway sun-sheen uniforms (creates shimmering low-sun reflection ribbon down the tarmac)
+    // Shared grazing-angle runway sun-sheen TSL uniforms (creates shimmering low-sun reflection ribbon down the tarmac)
     this._runwaySheenUniforms = {
-      uSunDir: { value: new THREE.Vector3(0.4, 0.7, 0.5).normalize() },
-      uSunColor: { value: new THREE.Color('#fff5e0') },
-      uSheenStrength: { value: 0.48 },
-      uWetFactor: { value: 0.0 },
+      uSunDir: uniform(new THREE.Vector3(0.4, 0.7, 0.5).normalize()),
+      uSunColor: uniform(new THREE.Color('#fff5e0')),
+      uSheenStrength: uniform(0.48),
+      uWetFactor: uniform(0.0),
     };
   }
 
-  setAerialUniforms(uniforms) {
-    this._aerialUniforms = uniforms;
+  setAerialUniforms() {
+    // Aerial perspective is now applied globally via scene.fogNode in EnvironmentManager.
   }
 
   applyQuality(qualityPreset) {
@@ -472,14 +487,22 @@ export class AirportBuilder {
       sharedTexSet.add(this.runwayPbrMaps.ASP.normalMap);
       sharedTexSet.add(this.runwayPbrMaps.ASP.roughnessMap);
     }
+    const disposedGeos = new Set();
+    const disposedMats = new Set();
     while (this.group.children.length > 0) {
       const child = this.group.children[0];
       this.group.remove(child);
       child.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose();
+        if (obj.isInstancedMesh) obj.dispose();
+        if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+          disposedGeos.add(obj.geometry);
+          obj.geometry.dispose();
+        }
         if (obj.material) {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
           mats.forEach((m) => {
+            if (disposedMats.has(m)) return;
+            disposedMats.add(m);
             if (m.map && !sharedTexSet.has(m.map)) m.map.dispose();
             if (m.normalMap && !sharedTexSet.has(m.normalMap)) m.normalMap.dispose();
             if (m.roughnessMap && !sharedTexSet.has(m.roughnessMap)) m.roughnessMap.dispose();
@@ -537,39 +560,50 @@ export class AirportBuilder {
       this._buildRegionalComplex(airport, primaryRwy, elevM, terminalSide);
     }
 
-    // Apply current sky PMREM, wet/snow weather state & aerial perspective to newly built meshes
-    if (this._aerialUniforms) {
-      this.group.traverse((obj) => {
-        if (!obj.isMesh || !obj.material) return;
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial || m.isMeshLambertMaterial) {
-            applyAerialPerspective(m, this._aerialUniforms);
-            if (m.metalness >= 0.35 && !this.reflectiveMats.includes(m)) {
-              this.reflectiveMats.push(m);
-              m.envMap = this._envMap;
-              if (m.envMapIntensity == null || m.envMapIntensity === 1) {
-                m.envMapIntensity = 0.65;
-              }
+    // Apply current sky PMREM & wet/snow weather state to newly built meshes
+    this.group.traverse((obj) => {
+      if (!obj.isMesh || !obj.material) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (
+          m.isMeshStandardMaterial ||
+          m.isMeshPhysicalMaterial ||
+          m.isMeshLambertMaterial ||
+          m.isMeshStandardNodeMaterial ||
+          m.isMeshPhysicalNodeMaterial
+        ) {
+          if (m.metalness >= 0.35 && !this.reflectiveMats.includes(m)) {
+            this.reflectiveMats.push(m);
+            m.envMap = this._envMap;
+            if (m.envMapIntensity == null || m.envMapIntensity === 1) {
+              m.envMapIntensity = 0.65;
             }
           }
         }
-      });
-    }
+      }
+    });
     if (this._envMap) this.setEnvironmentMap(this._envMap);
     this.setWeather(this._weather);
   }
 
   clearDestination() {
     const sharedTexSet = new Set(this.textures ? Object.values(this.textures) : []);
+    const disposedGeos = new Set();
+    const disposedMats = new Set();
     while (this.destGroup.children.length > 0) {
       const child = this.destGroup.children[0];
       this.destGroup.remove(child);
       child.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose();
+        if (obj.isInstancedMesh) obj.dispose();
+        if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+          disposedGeos.add(obj.geometry);
+          obj.geometry.dispose();
+        }
         if (obj.material) {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
           mats.forEach((m) => {
+            if (disposedMats.has(m)) return;
+            disposedMats.add(m);
             if (m.map && !sharedTexSet.has(m.map)) m.map.dispose();
             m.dispose();
           });
@@ -685,7 +719,7 @@ export class AirportBuilder {
     }
 
     const baseRoughness = isConcrete ? 0.84 : 0.78;
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = new THREE.MeshStandardNodeMaterial({
       map: tex,
       normalMap: rwyNormal,
       normalScale: new THREE.Vector2(0.58, 0.58),
@@ -1444,72 +1478,51 @@ export class AirportBuilder {
   }
 
   /**
-   * Patches runway material with grazing-angle Fresnel micro-facet sun sheen so looking down a
-   * dry or dusk runway toward a low sun creates a realistic shimmering golden specular path.
+   * Patches runway NodeMaterial with grazing-angle Fresnel micro-facet sun sheen via emissiveNode
+   * (evaluated before scene.fogNode so aerial perspective attenuates it accurately).
    */
   _patchRunwayGrazingSheen(mat) {
     const u = this._runwaySheenUniforms;
-    chainOnBeforeCompile(mat, 'runway_grazing_sheen_v1', (shader) => {
-      shader.uniforms.uRwySunDir = u.uSunDir;
-      shader.uniforms.uRwySunColor = u.uSunColor;
-      shader.uniforms.uRwySheenStrength = u.uSheenStrength;
-      shader.uniforms.uRwyWetFactor = u.uWetFactor;
+    mat.emissiveNode = Fn(() => {
+      const rwyView = normalize(cameraPosition.sub(positionWorld));
+      const rwySun = normalize(u.uSunDir);
+      const rwySunUp = smoothstep(-0.02, 0.06, rwySun.y);
 
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-varying vec3 vWorldPosRwy;`,
-        )
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-vWorldPosRwy = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
-        );
+      const rwyNdotV = clamp(rwyView.y, 0.0, 1.0);
+      const oneMinusNdotV = max(float(1.0).sub(rwyNdotV), 0.0001);
+      const rwyFresnel = pow(oneMinusNdotV, 3.4);
+      const rwyHalf = normalize(rwyView.add(rwySun));
+      const rwyNdotH = max(clamp(rwyHalf.y, 0.0, 1.0), 0.0001);
+      const rwyRough = clamp(materialRoughness, 0.12, 0.96);
+      const rwyExp = mix(140.0, 16.0, rwyRough.mul(rwyRough));
+      const rwySpec = pow(rwyNdotH, rwyExp).mul(float(0.55).add(u.uWetFactor.mul(0.85)));
+      const rwyBroad = pow(rwyNdotH, 9.0).mul(0.24);
+      const rwyLowSun = mix(1.55, 0.82, smoothstep(0.06, 0.55, rwySun.y));
+      // Subtle organic pavement roughness sparkle breakup
+      const rwyMicro = float(0.82).add(
+        sin(positionWorld.x.mul(1.35).add(positionWorld.z.mul(0.37))).mul(0.18),
+      );
+      const rwySheen = rwySpec
+        .add(rwyBroad)
+        .mul(rwyFresnel)
+        .mul(rwySunUp)
+        .mul(rwyLowSun)
+        .mul(u.uSheenStrength)
+        .mul(rwyMicro);
+      const sunContrib = u.uSunColor.mul(rwySheen);
 
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-uniform vec3 uRwySunDir;
-uniform vec3 uRwySunColor;
-uniform float uRwySheenStrength;
-uniform float uRwyWetFactor;
-varying vec3 vWorldPosRwy;`,
-        )
-        .replace(
-          '#include <fog_fragment>',
-          `{
-  vec3 rwyView = normalize(cameraPosition - vWorldPosRwy);
-  vec3 rwySun = normalize(uRwySunDir);
-  float rwySunUp = smoothstep(-0.02, 0.06, rwySun.y);
-  if (rwySunUp > 0.001 && uRwySheenStrength > 0.001) {
-    float rwyNdotV = clamp(rwyView.y, 0.0, 1.0);
-    float rwyFresnel = pow(1.0 - rwyNdotV, 3.4);
-    vec3 rwyHalf = normalize(rwyView + rwySun);
-    float rwyNdotH = clamp(rwyHalf.y, 0.0, 1.0);
-    float rwyRough = clamp(roughnessFactor, 0.12, 0.96);
-    float rwyExp = mix(140.0, 16.0, rwyRough * rwyRough);
-    float rwySpec = pow(rwyNdotH, rwyExp) * (0.55 + 0.85 * uRwyWetFactor);
-    float rwyBroad = pow(rwyNdotH, 9.0) * 0.24;
-    float rwyLowSun = mix(1.55, 0.82, smoothstep(0.06, 0.55, rwySun.y));
-    // Subtle organic pavement roughness sparkle breakup
-    float rwyMicro = 0.82 + 0.18 * sin(vWorldPosRwy.x * 1.35 + vWorldPosRwy.z * 0.37);
-    float rwySheen = (rwySpec + rwyBroad) * rwyFresnel * rwySunUp * rwyLowSun * uRwySheenStrength * rwyMicro;
-    gl_FragColor.rgb += uRwySunColor * rwySheen;
-  }
-  // Wet-weather patchy puddle grazing sky reflection (even perpendicular to sun or at rainy dusk/night)
-  if (uRwyWetFactor > 0.01) {
-    float rwyWetNdotV = clamp(rwyView.y, 0.0, 1.0);
-    float rwyWetFres = pow(1.0 - rwyWetNdotV, 3.0);
-    float rwyPuddleMask = smoothstep(0.68, 0.24, roughnessFactor);
-    vec3 rwySkyReflect = mix(vec3(0.14, 0.20, 0.32), uRwySunColor * 0.55 + vec3(0.12, 0.16, 0.24), clamp(rwySunUp, 0.0, 1.0));
-    gl_FragColor.rgb += rwySkyReflect * rwyWetFres * rwyPuddleMask * uRwyWetFactor * 0.52;
-  }
-}
-#include <fog_fragment>`,
-        );
-    });
+      // Wet-weather patchy puddle grazing sky reflection (even perpendicular to sun or at rainy dusk/night)
+      const rwyWetFres = pow(oneMinusNdotV, 3.0);
+      const rwyPuddleMask = float(1.0).sub(smoothstep(0.24, 0.68, materialRoughness));
+      const rwySkyReflect = mix(
+        vec3(0.14, 0.20, 0.32),
+        u.uSunColor.mul(0.55).add(vec3(0.12, 0.16, 0.24)),
+        clamp(rwySunUp, 0.0, 1.0),
+      );
+      const wetContrib = rwySkyReflect.mul(rwyWetFres).mul(rwyPuddleMask).mul(u.uWetFactor).mul(0.52);
+
+      return sunContrib.add(wetContrib);
+    })();
   }
 
   /** Update rotating radar, windsock, backlit shoulder grass, PAPI glide lights, and dusk/night lighting. */

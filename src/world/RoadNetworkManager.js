@@ -1,6 +1,5 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { DEG2RAD, clamp } from './geo.js';
-import { applyAerialPerspective } from '../rendering/AerialPerspective.js';
 
 /**
  * Real-world Beijing–Hebei expressways, ring roads, airport connectors, and urban arterials (WGS84).
@@ -453,10 +452,8 @@ export class RoadNetworkManager {
     this.group.visible = this.enabled;
   }
 
-  setAerialUniforms(aerialUniforms) {
-    if (!aerialUniforms || !this.materials) return;
-    if (this.materials.expressway) applyAerialPerspective(this.materials.expressway, aerialUniforms);
-    if (this.materials.arterial) applyAerialPerspective(this.materials.arterial, aerialUniforms);
+  setAerialUniforms() {
+    // Aerial perspective is now applied globally via scene.fogNode in EnvironmentManager.
   }
 
   /** Fast check used by CityBuildingsManager so buildings never spawn on top of 3D highways. */
@@ -715,16 +712,25 @@ export class RoadNetworkManager {
   // =========================================================================
 
   _clear() {
+    const disposedGeos = new Set();
+    const disposedMats = new Set();
     const disposeGroup = (grp, disposeMat = false) => {
       while (grp.children.length > 0) {
         const ch = grp.children[0];
         grp.remove(ch);
         ch.traverse((o) => {
           if (o.isInstancedMesh) o.dispose();
-          if (o.geometry) o.geometry.dispose();
+          if (o.geometry && !disposedGeos.has(o.geometry)) {
+            disposedGeos.add(o.geometry);
+            o.geometry.dispose();
+          }
           if (disposeMat && o.material) {
             const ms = Array.isArray(o.material) ? o.material : [o.material];
-            ms.forEach((m) => m.dispose());
+            ms.forEach((m) => {
+              if (disposedMats.has(m)) return;
+              disposedMats.add(m);
+              m.dispose();
+            });
           }
         });
       }

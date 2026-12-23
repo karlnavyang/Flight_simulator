@@ -1,9 +1,97 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  uniform,
+  attribute,
+  vec3,
+  max,
+  dot,
+  mix,
+  smoothstep,
+  diffuseColor,
+} from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DEG2RAD, clamp } from '../world/geo.js';
 import { buildDetailedLandingGear, updateDetailedLandingGear } from './LandingGearBuilder.js';
 import { applyAirlineLivery } from './LiveryPainter.js';
 import { smoothAircraftNormals, attachA350PrecisionDetails, updateA350PrecisionDetails } from './A350DetailBuilder.js';
+
+/**
+ * Custom PhysicalLightingModel that injects a gentle, irradiance-aware vertical-stabilizer
+ * floodlight / sky-bounce lift on vertices carrying `aFinMask` before clearcoat attenuation.
+ * Safely guarded by `builder.hasGeometryAttribute('aFinMask')` for strict WGSL validation.
+ */
+class TailLitPhysicalLightingModel extends THREE.PhysicalLightingModel {
+  constructor(
+    tailLightUniforms,
+    clearcoat = false,
+    sheen = false,
+    iridescence = false,
+    anisotropy = false,
+    transmission = false,
+    dispersion = false,
+  ) {
+    super(clearcoat, sheen, iridescence, anisotropy, transmission, dispersion);
+    this.tailLightUniforms = tailLightUniforms;
+  }
+
+  finish(context, stack, builder) {
+    if (this.tailLightUniforms && builder?.hasGeometryAttribute?.('aFinMask')) {
+      const finMask = attribute('aFinMask', 'float');
+      const tailCurDiff = context.reflectedLight.directDiffuse.add(context.reflectedLight.indirectDiffuse);
+      const lumaW = vec3(0.2126, 0.7152, 0.0722);
+      const tailAlbedoLum = max(dot(diffuseColor.rgb, lumaW), 0.04);
+      const tailApproxIrrad = dot(tailCurDiff, lumaW).div(tailAlbedoLum);
+      const tailLiftWeight = mix(1.0, 0.35, smoothstep(0.20, 0.85, tailApproxIrrad));
+      const lift = diffuseColor.rgb
+        .mul(this.tailLightUniforms.uTailLightColor)
+        .mul(finMask.mul(this.tailLightUniforms.uTailLightStrength).mul(tailLiftWeight));
+      context.outgoingLight.addAssign(lift);
+    }
+    super.finish(context, stack, builder);
+  }
+}
+
+class TailLitPhysicalNodeMaterial extends THREE.MeshPhysicalNodeMaterial {
+  constructor(parameters, tailLightUniforms = null) {
+    super(parameters);
+    this._tailLightUniforms = tailLightUniforms;
+  }
+
+  setupLightingModel() {
+    return new TailLitPhysicalLightingModel(
+      this._tailLightUniforms,
+      this.useClearcoat,
+      this.useSheen,
+      this.useIridescence,
+      this.useAnisotropy,
+      this.useTransmission,
+      this.useDispersion,
+    );
+  }
+
+  copy(source) {
+    super.copy(source);
+    this._tailLightUniforms = source._tailLightUniforms || null;
+    return this;
+  }
+}
+
+class TailLitStandardNodeMaterial extends THREE.MeshStandardNodeMaterial {
+  constructor(parameters, tailLightUniforms = null) {
+    super(parameters);
+    this._tailLightUniforms = tailLightUniforms;
+  }
+
+  setupLightingModel() {
+    return new TailLitPhysicalLightingModel(this._tailLightUniforms);
+  }
+
+  copy(source) {
+    super.copy(source);
+    this._tailLightUniforms = source._tailLightUniforms || null;
+    return this;
+  }
+}
 
 /**
  * Generates a soft procedural radial optical flare sprite texture (bright hot core
@@ -379,7 +467,7 @@ function sliceFinAtY(tris, y0, xLim, zMin) {
  * Computes exact surface anchor points, control-surface hinge coordinates,
  * and exact GLB skin materials (sampled from baseColorTexture UVs + roughness/metalness).
  */
-function analyzeAirframeGeometry(wrapper, size, isAirliner, colorSampler, fairingData = null) {
+function analyzeAirframeGeometry(wrapper, size, isAirliner, colorSampler, fairingData = null, tailLightUniforms = null) {
   const { tris, primaryMaterial } = extractTriangles(wrapper);
   const halfSpan = size.x * 0.5;
   const halfLen = size.z * 0.5;
@@ -580,13 +668,13 @@ function analyzeAirframeGeometry(wrapper, size, isAirliner, colorSampler, fairin
   const rudderTop = sliceFinAtY(tris, finTopY, Math.max(1.2, size.x * 0.03), halfLen * 0.35);
 
   // Sample exact GLB livery colors & PBR roughness/metalness for each aerodynamic zone!
-  const buildMatchedSkinMat = (uvLists, srcMat) => {
+  const buildMatchedSkinMat = (uvLists, srcMat, withTailLight = false) => {
     const mat = srcMat || primaryMaterial;
     const mergedUvs = uvLists.flat().filter(Boolean);
     const col = colorSampler.sampleColor(mat, mergedUvs);
     const baseRough = mat?.roughnessMap ? 0.42 : (mat && typeof mat.roughness === 'number' ? mat.roughness : 0.40);
     const baseMetal = mat?.metalnessMap ? 0.10 : (mat && typeof mat.metalness === 'number' ? mat.metalness : 0.08);
-    return new THREE.MeshStandardMaterial({
+    const params = {
       color: col,
       roughness: baseRough,
       metalness: baseMetal,
@@ -595,7 +683,10 @@ function analyzeAirframeGeometry(wrapper, size, isAirliner, colorSampler, fairin
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
-    });
+    };
+    return withTailLight
+      ? new TailLitStandardNodeMaterial(params, tailLightUniforms)
+      : new THREE.MeshStandardMaterial(params);
   };
 
   const flapSampleUvs = flapSegments.flatMap((seg) => [seg.inSlice?.sampleUvs, seg.outSlice?.sampleUvs]);
@@ -610,6 +701,7 @@ function analyzeAirframeGeometry(wrapper, size, isAirliner, colorSampler, fairin
   const vFinSkinMat = buildMatchedSkinMat(
     [rudderBot?.sampleUvs, rudderTop?.sampleUvs],
     rudderBot?.sampleMat || primaryMaterial,
+    true,
   );
 
   // Under-wing engine nacelle position
@@ -2279,8 +2371,8 @@ export class AircraftModelLoader {
     this.colorSampler = new TextureColorSampler();
     this.envMap = null;
     this.tailLightUniforms = {
-      uTailLightColor: { value: new THREE.Color(0xf4f8ff) },
-      uTailLightStrength: { value: 0.26 },
+      uTailLightColor: uniform(new THREE.Color(0xf4f8ff)),
+      uTailLightStrength: uniform(0.26),
     };
 
     this.flareTextures = {
@@ -2316,7 +2408,12 @@ export class AircraftModelLoader {
         if (!child.isMesh || !child.material) return;
         const mats = Array.isArray(child.material) ? child.material : [child.material];
         for (const m of mats) {
-          if (m.isMeshStandardMaterial) {
+          if (
+            m.isMeshStandardMaterial ||
+            m.isMeshStandardNodeMaterial ||
+            m.isMeshPhysicalMaterial ||
+            m.isMeshPhysicalNodeMaterial
+          ) {
             m.envMap = envMap;
             m.needsUpdate = true;
           }
@@ -2333,51 +2430,10 @@ export class AircraftModelLoader {
   }
 
   _patchTailFinMaterial(material) {
-    if (!material || !material.isMeshStandardMaterial || material.userData._tailLightPatched) return;
-    material.userData._tailLightPatched = true;
-    const prevCacheKey = material.customProgramCacheKey?.bind(material);
-    material.customProgramCacheKey = () => `${prevCacheKey ? prevCacheKey() : ''}_tailLightV1`;
-    const uniforms = this.tailLightUniforms;
-    const prevOnBeforeCompile = material.onBeforeCompile;
-    material.onBeforeCompile = (shader, renderer) => {
-      if (prevOnBeforeCompile) prevOnBeforeCompile.call(material, shader, renderer);
-      shader.uniforms.uTailLightColor = uniforms.uTailLightColor;
-      shader.uniforms.uTailLightStrength = uniforms.uTailLightStrength;
-
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-          attribute float aFinMask;
-          varying float vFinMask;`,
-        )
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-          vFinMask = aFinMask;`,
-        );
-
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-          uniform vec3 uTailLightColor;
-          uniform float uTailLightStrength;
-          varying float vFinMask;`,
-        )
-        .replace(
-          '#include <lights_fragment_end>',
-          `#include <lights_fragment_end>
-          if (vFinMask > 0.001) {
-            vec3 tailCurDiff = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
-            float tailAlbedoLum = max(dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.04);
-            float tailApproxIrrad = dot(tailCurDiff, vec3(0.2126, 0.7152, 0.0722)) / tailAlbedoLum;
-            float tailLiftWeight = mix(1.0, 0.35, smoothstep(0.20, 0.85, tailApproxIrrad));
-            reflectedLight.indirectDiffuse += diffuseColor.rgb * uTailLightColor * (vFinMask * uTailLightStrength * tailLiftWeight);
-          }`,
-        );
-    };
-    material.needsUpdate = true;
+    if (!material) return;
+    if (material instanceof TailLitPhysicalNodeMaterial || material instanceof TailLitStandardNodeMaterial) {
+      material._tailLightUniforms = this.tailLightUniforms;
+    }
   }
 
   /**
@@ -2450,33 +2506,36 @@ export class AircraftModelLoader {
           if (obj.material) {
             const upgradeToClearCoat = (m) => {
               if (!m) return m;
-              // Upgrade standard airliner skin to MeshPhysicalMaterial with authentic aviation ClearCoat lacquer
+              // Upgrade standard airliner skin to TailLitPhysicalNodeMaterial with authentic aviation ClearCoat lacquer
               let target = m;
-              if (m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial) {
-                const phys = new THREE.MeshPhysicalMaterial({
-                  name: m.name,
-                  color: m.color ? m.color.clone() : new THREE.Color(0xffffff),
-                  map: m.map || null,
-                  normalMap: m.normalMap || null,
-                  normalScale: m.normalScale ? m.normalScale.clone() : new THREE.Vector2(1, 1),
-                  roughnessMap: m.roughnessMap || null,
-                  metalnessMap: m.metalnessMap || null,
-                  aoMap: m.aoMap || null,
-                  aoMapIntensity: m.aoMapIntensity ?? 1,
-                  emissive: m.emissive ? m.emissive.clone() : new THREE.Color(0x000000),
-                  emissiveMap: m.emissiveMap || null,
-                  emissiveIntensity: m.emissiveIntensity ?? 1,
-                  transparent: m.transparent,
-                  opacity: m.opacity,
-                  alphaTest: m.alphaTest,
-                  side: m.side,
-                  vertexColors: m.vertexColors,
-                  roughness: clamp(typeof m.roughness === 'number' ? m.roughness : 0.42, 0.34, 0.56),
-                  metalness: clamp(Math.max(typeof m.metalness === 'number' ? m.metalness : 0.08, 0.08), 0.08, 0.22),
-                  clearcoat: 0.36,
-                  clearcoatRoughness: 0.24,
-                  reflectivity: 0.55,
-                });
+              if ((m.isMeshStandardMaterial || m.isMeshPhysicalMaterial) && !m.isNodeMaterial) {
+                const phys = new TailLitPhysicalNodeMaterial(
+                  {
+                    name: m.name,
+                    color: m.color ? m.color.clone() : new THREE.Color(0xffffff),
+                    map: m.map || null,
+                    normalMap: m.normalMap || null,
+                    normalScale: m.normalScale ? m.normalScale.clone() : new THREE.Vector2(1, 1),
+                    roughnessMap: m.roughnessMap || null,
+                    metalnessMap: m.metalnessMap || null,
+                    aoMap: m.aoMap || null,
+                    aoMapIntensity: m.aoMapIntensity ?? 1,
+                    emissive: m.emissive ? m.emissive.clone() : new THREE.Color(0x000000),
+                    emissiveMap: m.emissiveMap || null,
+                    emissiveIntensity: m.emissiveIntensity ?? 1,
+                    transparent: m.transparent,
+                    opacity: m.opacity,
+                    alphaTest: m.alphaTest,
+                    side: m.side,
+                    vertexColors: m.vertexColors,
+                    roughness: clamp(typeof m.roughness === 'number' ? m.roughness : 0.42, 0.34, 0.56),
+                    metalness: clamp(Math.max(typeof m.metalness === 'number' ? m.metalness : 0.08, 0.08), 0.08, 0.22),
+                    clearcoat: 0.36,
+                    clearcoatRoughness: 0.24,
+                    ior: 1.52,
+                  },
+                  this.tailLightUniforms,
+                );
                 phys.userData = { ...m.userData };
                 m.dispose();
                 target = phys;
@@ -2556,7 +2615,14 @@ export class AircraftModelLoader {
         : { rawFairings: [], maxFairingFrac: 0, rightPylons: [] };
 
       // Extract exact surface anchors + UV-matched skin materials directly from this clean airframe!
-      const geometryData = analyzeAirframeGeometry(wrapper, scaledSize, isAirliner, this.colorSampler, fairingData);
+      const geometryData = analyzeAirframeGeometry(
+        wrapper,
+        scaledSize,
+        isAirliner,
+        this.colorSampler,
+        fairingData,
+        this.tailLightUniforms,
+      );
 
       // Apply subtle, smoothly-feathered vertical stabilizer lighting lift across all airliners
       if (isAirliner) {

@@ -1,7 +1,23 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  Fn,
+  uniform,
+  texture,
+  vec4,
+  float,
+  abs,
+  clamp as tslClamp,
+  smoothstep,
+  mix,
+  length,
+  positionWorld,
+  normalGeometry,
+  cameraPosition,
+  materialColor,
+  varying,
+} from 'three/tsl';
 import tileIndexData from '../data/tile_index.json';
 import { latLonToTile, tileBounds, clamp } from './geo.js';
-import { applyAerialPerspective, chainOnBeforeCompile } from '../rendering/AerialPerspective.js';
 
 // Distance thresholds (meters from player) to subdivide a tile at zoom z -> z+1
 const SPLIT_DIST_M = {
@@ -83,8 +99,34 @@ export class TerrainManager {
     this.maxAnisotropy = q.maxAnisotropy || 8;
     this.waterEnabled = q.enableWater ?? true;
     this.aerialUniforms = options.aerialUniforms || null;
-    this.detailScaleUniform = { value: q.terrainDetailScale ?? 1.0 };
+    this.detailScaleUniform = uniform(q.terrainDetailScale ?? 1.0);
     this.microDetailTex = createTerrainMicroDetailTexture(256);
+
+    // Reusable TSL world-space micro-detail splatting color node (breaks up stretched satellite pixels at low altitude)
+    const detailTex = this.microDetailTex;
+    const detailScale = this.detailScaleUniform;
+    this._terrainMicroDetailFn = Fn(() => {
+      const baseCol = vec4(materialColor);
+      const vTerrainSlope = varying(
+        float(1.0).sub(tslClamp(abs(normalGeometry.y), 0.0, 1.0)),
+        'vTerrainSlope',
+      );
+      const tdDist = length(positionWorld.sub(cameraPosition));
+      const tdNear = float(1.0).sub(smoothstep(220.0, 4600.0, tdDist));
+      const tdUv1 = positionWorld.xz.mul(0.0095);
+      const tdUv2 = positionWorld.xz.mul(0.042);
+      const tdS1 = texture(detailTex, tdUv1);
+      const tdS2 = texture(detailTex, tdUv2);
+      const grain = tdS1.r.mul(0.55).add(tdS2.r.mul(0.45)).sub(0.5);
+      const rockGrain = tdS1.g.mul(0.5).add(tdS2.g.mul(0.5)).sub(0.5);
+      const slopeMix = smoothstep(0.12, 0.45, vTerrainSlope);
+      const modFactor = tslClamp(
+        float(1.0).add(mix(grain.mul(0.24), rockGrain.mul(0.36), slopeMix).mul(tdNear).mul(detailScale)),
+        0.78,
+        1.24,
+      );
+      return vec4(baseCol.rgb.mul(modFactor), baseCol.a);
+    });
 
     // Build fast O(1) lookup sets from tile_index.json
     this.available = new Map();
@@ -111,9 +153,6 @@ export class TerrainManager {
     const skirtGeo = new THREE.PlaneGeometry(700000, 700000);
     skirtGeo.rotateX(-Math.PI / 2);
     this.horizonMat = new THREE.MeshLambertMaterial({ color: 0x5c6858 });
-    if (this.aerialUniforms) {
-      applyAerialPerspective(this.horizonMat, this.aerialUniforms);
-    }
     this.horizonMesh = new THREE.Mesh(skirtGeo, this.horizonMat);
     this.horizonMesh.position.y = -25;
     this.horizonMesh.receiveShadow = false;
@@ -127,18 +166,13 @@ export class TerrainManager {
     this.onReset = null;
   }
 
-  setAerialUniforms(aerialUniforms) {
-    this.aerialUniforms = aerialUniforms;
-    if (this.horizonMat && aerialUniforms) {
-      applyAerialPerspective(this.horizonMat, aerialUniforms);
-    }
+  setAerialUniforms() {
+    // Aerial perspective is now applied globally via scene.fogNode in EnvironmentManager.
   }
 
   applyQuality(qualityPreset, renderer = null) {
     if (!qualityPreset) return;
-    const capAniso = renderer?.capabilities?.getMaxAnisotropy
-      ? renderer.capabilities.getMaxAnisotropy()
-      : 16;
+    const capAniso = renderer?.getMaxAnisotropy ? renderer.getMaxAnisotropy() : 16;
     const nextAniso = Math.min(qualityPreset.maxAnisotropy || 8, capAniso);
     const nextSegs = qualityPreset.terrainSegments || 64;
     const nextWater = Boolean(qualityPreset.enableWater);
@@ -645,68 +679,14 @@ export class TerrainManager {
 
       geo.computeVertexNormals();
 
-      const mat = new THREE.MeshStandardMaterial({
+      const mat = new THREE.MeshStandardNodeMaterial({
         map: satTex,
         normalMap: normalTex,
         normalScale: new THREE.Vector2(1.05, 1.05),
         roughness: 0.94,
         metalness: 0.0,
       });
-
-      // Inject world-space micro-detail splatting (breaks up stretched satellite pixels at low altitude)
-      const detailTex = this.microDetailTex;
-      const detailScaleUniform = this.detailScaleUniform;
-      chainOnBeforeCompile(mat, 'terrain_micro_detail_v1', (shader) => {
-        shader.uniforms.uTerrainDetailTex = { value: detailTex };
-        shader.uniforms.uTerrainDetailScale = detailScaleUniform;
-
-        shader.vertexShader = shader.vertexShader
-          .replace(
-            '#include <common>',
-            `#include <common>
-varying vec3 vTerrainWorldPos;
-varying float vTerrainSlope;`,
-          )
-          .replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>
-vTerrainWorldPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
-vTerrainSlope = 1.0 - clamp( abs( normal.y ), 0.0, 1.0 );`,
-          );
-
-        shader.fragmentShader = shader.fragmentShader
-          .replace(
-            '#include <common>',
-            `#include <common>
-uniform sampler2D uTerrainDetailTex;
-uniform float uTerrainDetailScale;
-varying vec3 vTerrainWorldPos;
-varying float vTerrainSlope;`,
-          )
-          .replace(
-            '#include <map_fragment>',
-            `#include <map_fragment>
-if (uTerrainDetailScale > 0.01) {
-  float tdDist = length(vTerrainWorldPos - cameraPosition);
-  float tdNear = smoothstep(4600.0, 220.0, tdDist);
-  if (tdNear > 0.005) {
-    vec2 tdUv1 = vTerrainWorldPos.xz * 0.0095;
-    vec2 tdUv2 = vTerrainWorldPos.xz * 0.042;
-    vec3 tdS1 = texture2D(uTerrainDetailTex, tdUv1).rgb;
-    vec3 tdS2 = texture2D(uTerrainDetailTex, tdUv2).rgb;
-    float grain = (tdS1.r * 0.55 + tdS2.r * 0.45) - 0.5;
-    float rockGrain = (tdS1.g * 0.5 + tdS2.g * 0.5) - 0.5;
-    float slopeMix = smoothstep(0.12, 0.45, vTerrainSlope);
-    float modFactor = 1.0 + mix(grain * 0.24, rockGrain * 0.36, slopeMix) * tdNear * uTerrainDetailScale;
-    diffuseColor.rgb *= clamp(modFactor, 0.78, 1.24);
-  }
-}`,
-          );
-      });
-
-      if (this.aerialUniforms) {
-        applyAerialPerspective(mat, this.aerialUniforms);
-      }
+      mat.colorNode = this._terrainMicroDetailFn();
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(centerX, 0, centerZ);

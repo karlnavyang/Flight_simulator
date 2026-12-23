@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 
 /**
  * High-precision 3D exterior detail & Rolls-Royce Trent XWB turbofan assembly for Airbus A350-900.

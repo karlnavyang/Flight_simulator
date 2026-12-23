@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { DEG2RAD } from '../world/geo.js';
 
 const LEG_COLORS = {

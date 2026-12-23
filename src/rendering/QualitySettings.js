@@ -1,9 +1,9 @@
 /**
- * Centralized Graphics Quality Presets for Three.js Visual Pipeline.
+ * Centralized Graphics Quality Presets for Three.js WebGPU (with WebGL2 fallback) Visual Pipeline.
  * Persists user preference in localStorage and drives:
- *  - Post-processing HDR Bloom & MSAA samples
+ *  - TSL Post-processing HDR Bloom, Sun Glare, Color Grading & MSAA samples
  *  - Volumetric Raymarched Clouds vs Sprite fallback
- *  - CSM Cascaded Shadow Maps
+ *  - Dual-Range Cascaded Shadow Maps
  *  - Terrain LOD vertex resolution, normal maps & micro-detail
  *  - Dynamic water shader, PBR runway resolution & aircraft landing lights
  */
@@ -14,7 +14,7 @@ export const QUALITY_PRESETS = {
   low: {
     id: 'low',
     label: '流畅',
-    description: '兼容模式：精灵云 + 单级阴影 + 32×32 地形（核显流畅优先）',
+    description: '兼容模式：WebGPU 直通渲染 + 精灵云 + 单级阴影 + 32×32 地形（核显流畅优先）',
     pixelRatioCap: 1.0,
     terrainSegments: 32,
     terrainDetailScale: 0.0,
@@ -56,7 +56,7 @@ export const QUALITY_PRESETS = {
   high: {
     id: 'high',
     label: '高清',
-    description: '推荐默认：Raymarching 体积云 + 3 级联阴影 + 64×64 法线地形 + 高清湿滑跑道',
+    description: '推荐默认：WebGPU HDR 后处理 + Raymarching 体积云 + 3 级联阴影 + 64×64 法线地形',
     pixelRatioCap: 1.5,
     terrainSegments: 64,
     terrainDetailScale: 1.0,

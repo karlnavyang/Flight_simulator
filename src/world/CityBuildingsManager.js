@@ -1,7 +1,23 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  attribute,
+  texture,
+  uv,
+  vec2,
+  vec4,
+  abs,
+  max,
+  smoothstep,
+  mix,
+  select,
+  bumpMap,
+  materialReference,
+  positionGeometry,
+  normalGeometry,
+  varying,
+} from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DEG2RAD, clamp } from './geo.js';
-import { applyAerialPerspective } from '../rendering/AerialPerspective.js';
 
 // Beijing–Hebei real urban centers & height envelopes (lat, lon, radiusKm, maxHeightM, densityBoost, glassShare)
 const URBAN_ZONES = [
@@ -117,27 +133,8 @@ export class CityBuildingsManager {
     }
   }
 
-  /** Patches all shared building & landmark materials with directional Rayleigh/Mie aerial perspective haze. */
-  setAerialUniforms(aerialUniforms) {
-    this._aerialUniforms = aerialUniforms;
-    if (!aerialUniforms) return;
-    if (this.archetypes) {
-      for (const arch of Object.values(this.archetypes)) {
-        for (const m of arch.materials || []) {
-          applyAerialPerspective(m, aerialUniforms);
-        }
-      }
-    }
-    this.landmarksGroup.traverse((obj) => {
-      if (!obj.isMesh || !obj.material) return;
-      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-      for (const m of mats) {
-        if (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial || m.isMeshLambertMaterial) {
-          applyAerialPerspective(m, aerialUniforms);
-        }
-      }
-    });
-  }
+  /** Aerial perspective is now applied globally via scene.fogNode in EnvironmentManager. */
+  setAerialUniforms() {}
 
   /**
    * Rebuilds runway/apron/approach safety exclusion zones and repositions iconic landmarks
@@ -189,9 +186,11 @@ export class CityBuildingsManager {
   clearTiles() {
     for (const rec of this.tileGroups.values()) {
       this.group.remove(rec.group);
-      // Geometries & materials are shared across tiles; only dispose instance buffers
+      // Materials are shared across tiles; each tile owns a cloned BufferGeometry with its own attributes
+      // (avoiding Three.js r172's DataMap.delete null!==undefined double-destroy bug on shared BufferAttributes).
       rec.group.traverse((obj) => {
         if (obj.isInstancedMesh) {
+          if (obj.geometry) obj.geometry.dispose();
           obj.dispose();
         }
       });
@@ -492,7 +491,16 @@ export class CityBuildingsManager {
     const buildInstanced = (keyName, list) => {
       if (!list.length) return;
       const arch = this.archetypes[keyName];
-      const inst = new THREE.InstancedMesh(arch.geometry, arch.materials, list.length);
+
+      // Clone the lightweight archetype BufferGeometry (~40-230 verts) so each tile owns independent
+      // vertex attributes (prevents WebGPU double-destroy of shared BufferAttributes on tile disposal)
+      // and attach per-instance scale & phase InstancedBufferAttributes for crisp non-stretching UVs.
+      const tileGeo = arch.geometry.clone();
+
+      const instScaleArr = new Float32Array(list.length * 3);
+      const instPhaseArr = new Float32Array(list.length * 2);
+
+      const inst = new THREE.InstancedMesh(tileGeo, arch.materials, list.length);
       inst.castShadow = z >= 13; // Real shadows near airports/low altitude; skip far tiles for speed
       inst.receiveShadow = true;
       inst.frustumCulled = true;
@@ -506,7 +514,21 @@ export class CityBuildingsManager {
         inst.setMatrixAt(i, dummy.matrix);
         color.setHex(b.colorHex);
         inst.setColorAt(i, color);
+
+        instScaleArr[i * 3] = b.w;
+        instScaleArr[i * 3 + 1] = b.h;
+        instScaleArr[i * 3 + 2] = b.d;
+
+        // Deterministic 8-step quantized UV phase offset matching original GLSL facade variation
+        const p1 = Math.sin(b.x * 12.9898 + b.z * 78.233) * 43758.5453;
+        const p2 = Math.sin(b.x * 39.346 + b.z * 11.135) * 43758.5453;
+        instPhaseArr[i * 2] = Math.floor((p1 - Math.floor(p1)) * 8.0) * 0.125;
+        instPhaseArr[i * 2 + 1] = Math.floor((p2 - Math.floor(p2)) * 8.0) * 0.125;
       }
+
+      tileGeo.setAttribute('aInstScale', new THREE.InstancedBufferAttribute(instScaleArr, 3));
+      tileGeo.setAttribute('aInstPhase', new THREE.InstancedBufferAttribute(instPhaseArr, 2));
+
       inst.instanceMatrix.needsUpdate = true;
       if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       inst.computeBoundingSphere();
@@ -653,77 +675,32 @@ export class CityBuildingsManager {
     const roofDark = this._makeRoofTexture('dark');
     const roofCorrugated = this._makeRoofTexture('corrugated');
 
-    const makeWallMat = (id, texSet, tileW, tileH, opts) => {
-      const mat = new THREE.MeshStandardMaterial({
-        map: texSet.map,
-        roughnessMap: texSet.roughnessMap,
-        bumpMap: texSet.bumpMap,
-        bumpScale: opts.bumpScale ?? 0.35,
+    const makeWallMat = (_id, texSet, tileW, tileH, opts) => {
+      const mat = new THREE.MeshStandardNodeMaterial({
         emissive: new THREE.Color(opts.emissiveHex ?? 0xffe4b5),
-        emissiveMap: texSet.emissiveMap,
         emissiveIntensity: 0.0,
         roughness: opts.roughness ?? 0.72,
         metalness: opts.metalness ?? 0.08,
+        bumpScale: opts.bumpScale ?? 0.35,
         envMap: opts.useEnvMap ? this._envMap : null,
         envMapIntensity: opts.envMapIntensity ?? 0.85,
       });
 
-      // Inject physical world-scale UV tiling per instance so windows never stretch across heights!
-      mat.customProgramCacheKey = () => `city_wall_v1_${id}`;
-      mat.onBeforeCompile = (shader) => {
-        shader.uniforms.uTileSize = { value: new THREE.Vector2(tileW, tileH) };
+      // Physical world-scale UV tiling per instance via InstancedBufferAttributes so windows never stretch across heights
+      const instScale = attribute('aInstScale', 'vec3');
+      const instPhase = attribute('aInstPhase', 'vec2');
+      const wallW = select(abs(normalGeometry.x).greaterThan(0.5), instScale.z, instScale.x);
+      const rep = vec2(max(0.5, wallW.div(tileW)), max(0.5, instScale.y.div(tileH)));
+      const vWallUv = varying(uv().mul(rep).add(instPhase), 'vWallUv');
+      const vBuildAO = varying(mix(0.84, 1.0, smoothstep(-0.02, 0.24, positionGeometry.y)), 'vBuildAO');
 
-        shader.vertexShader = shader.vertexShader
-          .replace(
-            '#include <common>',
-            `#include <common>
-            uniform vec2 uTileSize;
-            varying float vBuildAO;`,
-          )
-          .replace(
-            '#include <uv_vertex>',
-            `#include <uv_vertex>
-            vBuildAO = mix(0.84, 1.0, smoothstep(-0.02, 0.24, position.y));
-            #ifdef USE_INSTANCING
-              vec3 instScale = vec3(
-                length(instanceMatrix[0].xyz),
-                length(instanceMatrix[1].xyz),
-                length(instanceMatrix[2].xyz)
-              );
-              float wallW = abs(normal.x) > 0.5 ? instScale.z : instScale.x;
-              vec2 rep = vec2(max(0.5, wallW / uTileSize.x), max(0.5, instScale.y / uTileSize.y));
-              vec2 phase = fract(sin(vec2(
-                dot(instanceMatrix[3].xz, vec2(12.9898, 78.233)),
-                dot(instanceMatrix[3].xz, vec2(39.346, 11.135))
-              )) * 43758.5453);
-              vec2 scaledUv = uv * rep + vec2(floor(phase.x * 8.0) * 0.125, floor(phase.y * 8.0) * 0.125);
-              #ifdef USE_MAP
-                vMapUv = scaledUv;
-              #endif
-              #ifdef USE_ROUGHNESSMAP
-                vRoughnessMapUv = scaledUv;
-              #endif
-              #ifdef USE_BUMPMAP
-                vBumpMapUv = scaledUv;
-              #endif
-              #ifdef USE_EMISSIVEMAP
-                vEmissiveMapUv = scaledUv;
-              #endif
-            #endif`,
-          );
-
-        shader.fragmentShader = shader.fragmentShader
-          .replace(
-            '#include <common>',
-            `#include <common>
-            varying float vBuildAO;`,
-          )
-          .replace(
-            '#include <color_fragment>',
-            `#include <color_fragment>
-            diffuseColor.rgb *= vBuildAO;`,
-          );
-      };
+      const mapSample = texture(texSet.map, vWallUv);
+      mat.colorNode = vec4(mapSample.rgb.mul(vBuildAO), mapSample.a);
+      mat.roughnessNode = texture(texSet.roughnessMap, vWallUv).g.mul(materialReference('roughness', 'float'));
+      mat.normalNode = bumpMap(texture(texSet.bumpMap, vWallUv).r, materialReference('bumpScale', 'float'));
+      mat.emissiveNode = texture(texSet.emissiveMap, vWallUv).rgb
+        .mul(materialReference('emissive', 'color'))
+        .mul(materialReference('emissiveIntensity', 'float'));
 
       this.nightEmissiveMaterials.push(mat);
       if (opts.useEnvMap) this.envReflectiveMaterials.push(mat);
@@ -1267,9 +1244,6 @@ export class CityBuildingsManager {
         emissive: new THREE.Color(emissiveHex),
         emissiveIntensity: this._currentTimeOfDay === 'night' ? 1.35 : this._currentTimeOfDay === 'dusk' ? 0.58 : 0.0,
       });
-      if (this._aerialUniforms) {
-        applyAerialPerspective(m, this._aerialUniforms);
-      }
       this.nightEmissiveMaterials.push(m);
       this.envReflectiveMaterials.push(m);
       return m;

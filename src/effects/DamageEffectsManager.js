@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 
 function createSoftParticleTexture(inner, mid, outer) {
   const size = 128;

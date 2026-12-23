@@ -1,6 +1,28 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  Fn,
+  uniform,
+  vec3,
+  vec4,
+  float,
+  clamp,
+  max,
+  dot,
+  smoothstep,
+  mix,
+  pow,
+  sin,
+  cos,
+  normalize,
+  positionLocal,
+  positionGeometry,
+  positionWorld,
+  cameraPosition,
+  modelWorldMatrix,
+  diffuseColor,
+  varying,
+} from 'three/tsl';
 import { DEG2RAD } from './geo.js';
-import { chainOnBeforeCompile, applyAerialPerspective } from '../rendering/AerialPerspective.js';
 
 /**
  * Builds a true 3D organic curved grass-blade clump BufferGeometry (9 arched tapered blades
@@ -376,84 +398,61 @@ export function buildNearRunwayProps({
     if (grassCount > 0) {
       const tuftGeo = createOrganicGrassClumpGeometry();
       grassUniforms = {
-        uTime: { value: 0 },
-        uWindStrength: { value: 0.25 },
-        uSunDir: { value: new THREE.Vector3(0.4, 0.7, 0.5).normalize() },
-        uSunColor: { value: new THREE.Color('#ffdfb0') },
-        uBacklitStrength: { value: 0.75 },
+        uTime: uniform(0),
+        uWindStrength: uniform(0.25),
+        uSunDir: uniform(new THREE.Vector3(0.4, 0.7, 0.5).normalize()),
+        uSunColor: uniform(new THREE.Color('#ffdfb0')),
+        uBacklitStrength: uniform(0.75),
       };
 
-      const grassMat = new THREE.MeshStandardMaterial({
+      const grassMat = new THREE.MeshStandardNodeMaterial({
         vertexColors: true,
         side: THREE.DoubleSide,
         roughness: 0.84,
         metalness: 0.0,
       });
 
-      // Inject gentle vertex wind sway + Low-Sun backlit subsurface translucency
-      chainOnBeforeCompile(grassMat, 'runway_grass_backlit_v1', (shader) => {
-        shader.uniforms.uGrassTime = grassUniforms.uTime;
-        shader.uniforms.uGrassWind = grassUniforms.uWindStrength;
-        shader.uniforms.uGrassSunDir = grassUniforms.uSunDir;
-        shader.uniforms.uGrassSunColor = grassUniforms.uSunColor;
-        shader.uniforms.uGrassBacklit = grassUniforms.uBacklitStrength;
+      // Vertex wind sway: in r172 positionLocal ALREADY has instanceMatrix applied,
+      // so compute blade tip weight from raw un-instanced positionGeometry.y!
+      const vGrassTip = varying(clamp(positionGeometry.y.div(0.68), 0.0, 1.0), 'vGrassTip');
 
-        shader.vertexShader = shader.vertexShader
-          .replace(
-            '#include <common>',
-            `#include <common>
-uniform float uGrassTime;
-uniform float uGrassWind;
-varying vec3 vGrassWorldPos;
-varying float vGrassTip;`,
-          )
-          .replace(
-            '#include <begin_vertex>',
-            `#include <begin_vertex>
-vGrassTip = clamp(transformed.y / 0.68, 0.0, 1.0);
-vec4 gInstWp = vec4(transformed, 1.0);
-#ifdef USE_INSTANCING
-  gInstWp = instanceMatrix * gInstWp;
-#endif
-vec4 gWp = modelMatrix * gInstWp;
-float swayPhase = gWp.x * 0.23 + gWp.z * 0.19 + uGrassTime * (1.8 + uGrassWind * 1.6);
-float swayAmp = (0.04 + 0.14 * uGrassWind) * vGrassTip * vGrassTip;
-transformed.x += sin(swayPhase) * swayAmp;
-transformed.z += cos(swayPhase * 0.83) * swayAmp * 0.75;
-vGrassWorldPos = gWp.xyz;`,
-          );
+      grassMat.positionNode = Fn(() => {
+        const tipWeight = clamp(positionGeometry.y.div(0.68), 0.0, 1.0);
+        const gWp = modelWorldMatrix.mul(vec4(positionLocal, 1.0)).xyz;
+        const swayPhase = gWp.x
+          .mul(0.23)
+          .add(gWp.z.mul(0.19))
+          .add(grassUniforms.uTime.mul(float(1.8).add(grassUniforms.uWindStrength.mul(1.6))));
+        const swayAmp = float(0.04)
+          .add(grassUniforms.uWindStrength.mul(0.14))
+          .mul(tipWeight)
+          .mul(tipWeight);
+        return positionLocal.add(
+          vec3(
+            sin(swayPhase).mul(swayAmp),
+            0.0,
+            cos(swayPhase.mul(0.83)).mul(swayAmp).mul(0.75),
+          ),
+        );
+      })();
 
-        shader.fragmentShader = shader.fragmentShader
-          .replace(
-            '#include <common>',
-            `#include <common>
-uniform vec3 uGrassSunDir;
-uniform vec3 uGrassSunColor;
-uniform float uGrassBacklit;
-varying vec3 vGrassWorldPos;
-varying float vGrassTip;`,
-          )
-          .replace(
-            '#include <fog_fragment>',
-            `{
-  vec3 gView = normalize(cameraPosition - vGrassWorldPos);
-  vec3 gSun = normalize(uGrassSunDir);
-  float gSunUp = smoothstep(-0.02, 0.06, gSun.y);
-  // Signature backlit rim translucency when looking across runway shoulder toward low sun
-  float gBacklit = pow(max(dot(gView, -gSun), 0.0), 2.6) * 0.65 + pow(max(dot(gView, -gSun), 0.0), 9.0) * 0.55;
-  float gTipMask = smoothstep(0.14, 0.95, vGrassTip);
-  vec3 gTransColor = mix(vec3(0.68, 0.70, 0.34), uGrassSunColor, 0.65);
-  // Subtle organic wrap-ambient prevents grass blades from reading as dark spots on sunlit turf
-  gl_FragColor.rgb += diffuseColor.rgb * 0.14 * (0.4 + 0.6 * gTipMask);
-  gl_FragColor.rgb += gTransColor * gBacklit * gTipMask * gSunUp * uGrassBacklit;
-}
-#include <fog_fragment>`,
-          );
-      });
-
-      if (aerialUniforms) {
-        applyAerialPerspective(grassMat, aerialUniforms);
-      }
+      // Low-sun backlit subsurface translucency + subtle wrap-ambient (evaluated before scene.fogNode)
+      grassMat.emissiveNode = Fn(() => {
+        const gView = normalize(cameraPosition.sub(positionWorld));
+        const gSun = normalize(grassUniforms.uSunDir);
+        const gSunUp = smoothstep(-0.02, 0.06, gSun.y);
+        const backDot = max(dot(gView, gSun.negate()), 0.0001);
+        const gBacklit = pow(backDot, 2.6).mul(0.65).add(pow(backDot, 9.0).mul(0.55));
+        const gTipMask = smoothstep(0.14, 0.95, vGrassTip);
+        const gTransColor = mix(vec3(0.68, 0.70, 0.34), grassUniforms.uSunColor, 0.65);
+        const wrapAmbient = diffuseColor.rgb.mul(0.14).mul(float(0.4).add(gTipMask.mul(0.6)));
+        const backlitContrib = gTransColor
+          .mul(gBacklit)
+          .mul(gTipMask)
+          .mul(gSunUp)
+          .mul(grassUniforms.uBacklitStrength);
+        return wrapAmbient.add(backlitContrib);
+      })();
 
       const grassInst = new THREE.InstancedMesh(tuftGeo, grassMat, grassCount);
       grassInst.receiveShadow = true;

@@ -1,8 +1,22 @@
-import * as THREE from 'three';
-import { Sky } from 'three/addons/objects/Sky.js';
+import * as THREE from 'three/webgpu';
+import { SkyMesh } from 'three/addons/objects/SkyMesh.js';
+import {
+  Fn,
+  uniform,
+  positionLocal,
+  normalize,
+  pow,
+  clamp,
+  mix,
+  max,
+  dot,
+  vec4,
+  float,
+  select,
+} from 'three/tsl';
 import { DEG2RAD } from './geo.js';
 import { VolumetricClouds } from './VolumetricClouds.js';
-import { createAerialPerspectiveUniforms } from '../rendering/AerialPerspective.js';
+import { createAerialPerspectiveFogNode } from '../rendering/AerialPerspective.js';
 
 /**
  * Manages time-of-day sky lighting (Dawn / Day / Dusk / Night),
@@ -28,12 +42,20 @@ export class EnvironmentManager {
     this.timeOfDay = 'day'; // 'dawn' | 'day' | 'dusk' | 'night'
     this.weather = 'clear'; // 'clear' | 'overcast' | 'rain' | 'snow' | 'wind'
 
-    // Shared directional aerial-perspective uniforms patched onto terrain, buildings & airport materials
-    this.aerialUniforms = createAerialPerspectiveUniforms();
+    // Global WebGPU / TSL directional aerial-perspective fog node (auto-applied to all materials with fog: true)
+    const { fogNode, uniforms: aerialUniforms } = createAerialPerspectiveFogNode();
+    this.aerialFogNode = fogNode;
+    this.aerialUniforms = aerialUniforms;
+    this.scene.fogNode = this.aerialFogNode;
+    this._initialized = false;
 
-    // Sky shader dome
-    this.sky = new Sky();
+    // Sky shader dome (WebGPU SkyMesh; disable depthTest/depthWrite so log-depth never clips scale 450k > far 320k)
+    this.sky = new SkyMesh();
     this.sky.scale.setScalar(450000);
+    this.sky.material.depthTest = false;
+    this.sky.material.depthWrite = false;
+    this.sky.renderOrder = -1000;
+    this.sky.frustumCulled = false;
     this.scene.add(this.sky);
     this.sunVec = new THREE.Vector3(0.3, 0.8, 0.5).normalize();
 
@@ -89,55 +111,37 @@ export class EnvironmentManager {
     // Strictly bounded radiance prevents raw Sky shader HDR blow-out on white aircraft paint while giving
     // crisp colored reflections on ClearCoat fuselages, terminal glass & wet rain runways.
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.pmrem.compileEquirectangularShader();
     this.envRenderTarget = null;
     this.aircraftEnvMap = null;
     this._envScene = new THREE.Scene();
     this._envUniforms = {
-      uZenithColor: { value: new THREE.Color('#3a6ea5') },
-      uHorizonColor: { value: new THREE.Color('#8cb4d8') },
-      uGroundColor: { value: new THREE.Color('#283038') },
-      uSunColor: { value: new THREE.Color('#fff2d6') },
-      uSunDir: { value: new THREE.Vector3(0.4, 0.7, 0.5).normalize() },
-      uSunGlowStrength: { value: 0.75 },
+      uZenithColor: uniform(new THREE.Color('#3a6ea5')),
+      uHorizonColor: uniform(new THREE.Color('#8cb4d8')),
+      uGroundColor: uniform(new THREE.Color('#283038')),
+      uSunColor: uniform(new THREE.Color('#fff2d6')),
+      uSunDir: uniform(new THREE.Vector3(0.4, 0.7, 0.5).normalize()),
+      uSunGlowStrength: uniform(0.75),
     };
-    const envDomeMat = new THREE.ShaderMaterial({
-      uniforms: this._envUniforms,
-      side: THREE.BackSide,
-      depthWrite: false,
-      vertexShader: `
-        varying vec3 vDir;
-        void main() {
-          vDir = normalize(position);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uZenithColor;
-        uniform vec3 uHorizonColor;
-        uniform vec3 uGroundColor;
-        uniform vec3 uSunColor;
-        uniform vec3 uSunDir;
-        uniform float uSunGlowStrength;
-        varying vec3 vDir;
-        void main() {
-          vec3 d = normalize(vDir);
-          vec3 col;
-          if (d.y >= 0.0) {
-            float t = pow(clamp(d.y, 0.0, 1.0), 0.55);
-            col = mix(uHorizonColor, uZenithColor, t);
-          } else {
-            float t = pow(clamp(-d.y, 0.0, 1.0), 0.45);
-            col = mix(uHorizonColor * 0.55, uGroundColor, t);
-          }
-          float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
-          float halo = pow(sunDot, 12.0) * 0.35 + pow(sunDot, 120.0) * 1.15;
-          col += uSunColor * halo * uSunGlowStrength;
-          gl_FragColor = vec4(col, 1.0);
-        }
-      `,
+    const envU = this._envUniforms;
+    const envDomeFragment = Fn(() => {
+      const d = normalize(positionLocal);
+      const skyT = pow(clamp(d.y, float(0.0), float(1.0)), float(0.55));
+      const skyCol = mix(envU.uHorizonColor, envU.uZenithColor, skyT);
+      const groundT = pow(clamp(d.y.negate(), float(0.0), float(1.0)), float(0.45));
+      const groundCol = mix(envU.uHorizonColor.mul(0.55), envU.uGroundColor, groundT);
+      const baseCol = select(d.y.greaterThanEqual(0.0), skyCol, groundCol);
+
+      const sunDot = max(dot(d, normalize(envU.uSunDir)), float(0.0));
+      const halo = pow(sunDot, float(12.0)).mul(0.35).add(pow(sunDot, float(120.0)).mul(1.15));
+      const col = baseCol.add(envU.uSunColor.mul(halo).mul(envU.uSunGlowStrength));
+      return vec4(col, 1.0);
     });
-    this._envScene.add(new THREE.Mesh(new THREE.SphereGeometry(200, 32, 20), envDomeMat));
+    const envDomeMat = new THREE.NodeMaterial();
+    envDomeMat.side = THREE.BackSide;
+    envDomeMat.depthWrite = false;
+    envDomeMat.fog = false;
+    envDomeMat.fragmentNode = envDomeFragment();
+    this._envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 20), envDomeMat));
 
     this.fog = new THREE.FogExp2(0xbfd9f2, 0.000014);
     this.scene.fog = this.fog;
@@ -185,13 +189,11 @@ export class EnvironmentManager {
     this.cloudGroup.visible = !useVolumetric;
 
     // Shadow resolution & dual-range cascade toggle
+    // Note: WebGPU ShadowNode automatically resizes its internal shadowMap via shadowMap.setSize()
+    // in renderShadow(); manually disposing shadow.map would destroy ShadowNode's active GPUTexture!
     const mapSize = qualityPreset.csmMapSize || 2048;
     if (this.sunLight.shadow.mapSize.width !== mapSize) {
       this.sunLight.shadow.mapSize.set(mapSize, mapSize);
-      if (this.sunLight.shadow.map) {
-        this.sunLight.shadow.map.dispose();
-        this.sunLight.shadow.map = null;
-      }
     }
     const useWide = Boolean(qualityPreset.enableCsm);
     this.wideShadowLight.visible = useWide;
@@ -233,6 +235,7 @@ export class EnvironmentManager {
     wispyTex.colorSpace = THREE.SRGBColorSpace;
 
     this._createCloudField(softTex, wispyTex);
+    this._initialized = true;
     this.applyAtmosphere();
   }
 
@@ -460,17 +463,16 @@ export class EnvironmentManager {
         break;
     }
 
-    // Apply Sky shader uniforms
-    const uniforms = this.sky.material.uniforms;
-    uniforms.turbidity.value = base.turbidity;
-    uniforms.rayleigh.value = base.rayleigh;
-    uniforms.mieCoefficient.value = base.mieCoefficient;
-    uniforms.mieDirectionalG.value = base.mieDirectionalG;
+    // Apply SkyMesh TSL uniforms
+    this.sky.turbidity.value = base.turbidity;
+    this.sky.rayleigh.value = base.rayleigh;
+    this.sky.mieCoefficient.value = base.mieCoefficient;
+    this.sky.mieDirectionalG.value = base.mieDirectionalG;
 
     const phi = THREE.MathUtils.degToRad(90 - base.sunElevationDeg);
     const theta = THREE.MathUtils.degToRad(base.sunAzimuthDeg);
     this.sunVec.setFromSphericalCoords(1, phi, theta);
-    uniforms.sunPosition.value.copy(this.sunVec);
+    this.sky.sunPosition.value.copy(this.sunVec);
 
     // Apply Lights & Fog (balanced natural exposure; avoid over-brightening ground or white paint)
     this.sunLight.color.set(base.sunColor);
@@ -507,8 +509,11 @@ export class EnvironmentManager {
     this.fog.density = base.fogDensity * fogMult;
     this.renderer.toneMappingExposure = base.exposure;
 
-    // Sync shared Directional Aerial Perspective uniforms for terrain, cities & airports
+    // Sync global Directional Aerial Perspective fogNode uniforms
+    this.aerialUniforms.uFogColor.value.copy(fogCol);
+    this.aerialUniforms.uFogDensity.value = base.fogDensity * fogMult;
     this.aerialUniforms.uSunDir.value.copy(this.sunVec).normalize();
+    this.aerialUniforms.uHeightFalloff.value = 0.00011;
     if (this.timeOfDay === 'dusk') {
       this.aerialUniforms.uSunScatterColor.value.set('#ffaa5e');
       this.aerialUniforms.uAerialStrength.value = this.weather === 'rain' ? 0.35 : 0.92;
@@ -591,6 +596,7 @@ export class EnvironmentManager {
   }
 
   _updateEnvironmentMap(base, sunMult) {
+    if (!this._initialized) return;
     const u = this._envUniforms;
     const isDim = this.weather === 'overcast' || this.weather === 'rain' || this.weather === 'snow';
     u.uSunDir.value.copy(this.sunVec).normalize();
@@ -630,10 +636,17 @@ export class EnvironmentManager {
       }
     }
 
-    const nextRT = this.pmrem.fromScene(this._envScene, 0.055);
-    if (this.envRenderTarget) this.envRenderTarget.dispose();
-    this.envRenderTarget = nextRT;
-    this.aircraftEnvMap = nextRT.texture;
+    // Reuse a single persistent PMREM RenderTarget in-place so the WebGPU GPUTexture ("PMREM.cubeUv")
+    // is never destroyed while cached bind groups / materials still reference it.
+    // sigmaRadians = 0.038 stays strictly within PMREMGenerator MAX_SAMPLES (20) with zero clipping warning.
+    this.envRenderTarget = this.pmrem.fromScene(
+      this._envScene,
+      0.038,
+      0.1,
+      200,
+      this.envRenderTarget,
+    );
+    this.aircraftEnvMap = this.envRenderTarget.texture;
 
     // Crucial: keep scene.environment NULL so matte terrain stays rich with ZERO glare!
     this.scene.environment = null;

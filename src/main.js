@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { FlightAudio } from '../audio/FlightAudio.js';
 import { CockpitVoice } from './audio/CockpitVoice.js';
 import { FlightHUD } from '../hud/FlightHUD.js';
@@ -73,7 +73,7 @@ class FlightSimulatorApp {
 
     this.quality = getQualityPreset(this.config.qualityPreset);
 
-    this.renderer = new THREE.WebGLRenderer({
+    this.renderer = new THREE.WebGPURenderer({
       antialias: true,
       logarithmicDepthBuffer: true,
       powerPreference: 'high-performance',
@@ -99,7 +99,6 @@ class FlightSimulatorApp {
       quality: this.quality,
       aerialUniforms,
     });
-    this.terrain.applyQuality(this.quality, this.renderer);
 
     this.waterLayer = new WaterLayer(this.scene);
     this.waterLayer.setEnabled(this.quality.enableWater);
@@ -472,6 +471,17 @@ class FlightSimulatorApp {
 
   async init() {
     try {
+      this._setLoading('正在初始化 WebGPU 渲染管线...');
+      await this.renderer.init();
+
+      const isWebGPU = Boolean(this.renderer.backend?.isWebGPUBackend);
+      const backendName = isWebGPU ? 'WebGPU' : 'WebGL2 (Fallback)';
+      console.info('[Renderer] Active backend:', backendName);
+      window.__RENDERER_INFO__ = { backend: backendName, isWebGPU };
+
+      this.postPipeline.init();
+      this.terrain.applyQuality(this.quality, this.renderer);
+
       this._setLoading('正在加载京津冀晋鲁机场、天空与机型参数...');
       const [airports, specs] = await Promise.all([
         loadBeijingHebeiAirports(),

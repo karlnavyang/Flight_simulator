@@ -1,19 +1,48 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  Fn,
+  uniform,
+  texture,
+  positionWorld,
+  cameraPosition,
+  screenCoordinate,
+  vec2,
+  vec3,
+  vec4,
+  float,
+  int,
+  bool,
+  clamp,
+  max,
+  min,
+  mix,
+  dot,
+  length,
+  normalize,
+  exp,
+  pow,
+  abs,
+  fract,
+  smoothstep,
+  If,
+  Loop,
+  Break,
+} from 'three/tsl';
 
 /**
- * GPU Raymarched Volumetric Cloud Layer for Three.js Flight Simulator.
+ * GPU Raymarched Volumetric Cloud Layer for Three.js WebGPU / TSL Flight Simulator.
  *
  * Features:
- * - Pre-baked tileable 256x256 RGBA FBM + cellular Worley cloud noise DataTexture (fast single-tap sampling)
+ * - Pre-baked tileable 256x256 RGBA FBM + cellular Worley cloud noise DataTexture (fast explicit-LOD sampling)
  * - Full altitude awareness:
  *     * Below cloud base  -> raymarches upward through puffy illuminated undersides & silver linings
  *     * Inside cloud slab -> immersive 360° volumetric cloud shroud
  *     * Above cloud tops  -> dramatic sea of clouds (云海) over terrain while keeping aircraft in front
  * - Dual-lobe Henyey-Greenstein phase function + Beer-Lambert optical depth & dark-base vertical gradient
- * - Full Three.js logarithmicDepthBuffer compatibility
+ * - Full Three.js WebGPU / TSL logarithmicDepthBuffer & HDR PostProcessing compatibility
  */
 
-function fract(x) {
+function fractJS(x) {
   return x - Math.floor(x);
 }
 
@@ -21,7 +50,7 @@ function hash2(ix, iy, period, seed) {
   const x = ((ix % period) + period) % period;
   const y = ((iy % period) + period) % period;
   const h = Math.sin(x * 127.1 + y * 311.7 + seed * 74.7) * 43758.5453123;
-  return fract(h);
+  return fractJS(h);
 }
 
 function valueNoise2D(u, v, freq, seed) {
@@ -105,223 +134,216 @@ function createCloudNoiseTexture(size = 256) {
   tex.wrapT = THREE.RepeatWrapping;
   tex.magFilter = THREE.LinearFilter;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.colorSpace = THREE.NoColorSpace;
   tex.generateMipmaps = true;
   tex.needsUpdate = true;
   return tex;
 }
 
-const VERTEX_SHADER = /* glsl */ `
-#include <common>
-#include <logdepthbuf_pars_vertex>
-
-varying vec3 vWorldPos;
-
-void main() {
-  vec4 wp = modelMatrix * vec4(position, 1.0);
-  vWorldPos = wp.xyz;
-  gl_Position = projectionMatrix * viewMatrix * wp;
-  #include <logdepthbuf_vertex>
-}
-`;
-
-const FRAGMENT_SHADER = /* glsl */ `
-#include <common>
-#include <logdepthbuf_pars_fragment>
-
-uniform sampler2D uNoiseTex;
-uniform vec3 uSunDir;
-uniform vec3 uSunColor;
-uniform vec3 uAmbientTop;
-uniform vec3 uAmbientBot;
-uniform vec3 uFogColor;
-uniform vec2 uWindOffset;
-uniform float uTime;
-uniform float uCloudBottom;
-uniform float uCloudTop;
-uniform float uCoverage;
-uniform float uDensityScale;
-uniform float uSilverIntensity;
-uniform float uCirrusOpacity;
-uniform float uSteps;
-
-varying vec3 vWorldPos;
-
 // Interleaved Gradient Noise to remove raymarch slicing bands
-float ign(vec2 p) {
-  vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
-  return fract(magic.z * fract(dot(p, magic.xy)));
+const ign = Fn(([p]) => {
+  const magic = vec3(0.06711056, 0.00583715, 52.9829189);
+  return fract(magic.z.mul(fract(dot(p, magic.xy))));
+});
+
+// Henyey-Greenstein phase function
+const hgPhase = Fn(([cosTheta, g]) => {
+  const g2 = g.mul(g);
+  const denom = max(float(1.0).add(g2).sub(float(2.0).mul(g).mul(cosTheta)), 0.05);
+  return float(1.0).sub(g2).div(float(4.0 * 3.14159265).mul(pow(denom, 1.5)));
+});
+
+function createCloudColorNode(noiseTex, u) {
+  const sampleCloudDensity = Fn(([p]) => {
+    const out = float(0.0).toVar();
+    const slabThickness = max(u.uCloudTop.sub(u.uCloudBottom), 1.0);
+    const h = clamp(p.y.sub(u.uCloudBottom).div(slabThickness), 0.0, 1.0).toVar();
+
+    If(h.greaterThan(0.0).and(h.lessThan(1.0)), () => {
+      // Rounded cumulus vertical profile (flat-ish base, dome top)
+      // Uses WGSL-safe ascending smoothstep edges: 1.0 - smoothstep(0.42, 1.0, h) === smoothstep(1.0, 0.42, h)
+      const heightProfile = smoothstep(0.0, 0.16, h).mul(float(1.0).sub(smoothstep(0.42, 1.0, h)));
+
+      const uvMacro = p.xz.mul(0.000018).add(u.uWindOffset.mul(0.000018));
+      const uvMid = p.xz
+        .mul(0.000062)
+        .add(u.uWindOffset.mul(0.000032))
+        .add(vec2(h.mul(0.14), h.mul(-0.09)));
+      const uvDet = p.xz
+        .mul(0.000185)
+        .sub(u.uWindOffset.mul(0.00005))
+        .add(vec2(h.mul(-0.22), h.mul(0.18)));
+
+      // Explicit LOD (.level(0)) required by WGSL inside non-uniform branches/loops
+      const nMacro = texture(noiseTex, uvMacro).level(0);
+      const nMid = texture(noiseTex, uvMid).level(0);
+
+      // Macro weather coverage + billowing mid structure
+      const baseShape = nMacro.r.mul(0.62).add(nMid.g.mul(0.38));
+      // Remap by coverage threshold
+      const cov = clamp(u.uCoverage, 0.05, 0.96).toVar();
+      const d = smoothstep(float(1.0).sub(cov), float(1.0).sub(cov.mul(0.18)), baseShape).toVar();
+
+      If(d.greaterThan(0.001), () => {
+        const nDet = texture(noiseTex, uvDet).level(0);
+        // Fine edge erosion (stronger near top & edges for crispy cumulus cauliflower look)
+        const erosion = mix(nDet.b, nMid.b, 0.35).mul(float(0.28).add(h.mul(0.25)));
+        const eroded = clamp(
+          d.sub(erosion.mul(float(1.0).sub(d.mul(0.55)))).mul(1.45),
+          0.0,
+          1.0,
+        );
+        out.assign(eroded.mul(heightProfile).mul(u.uDensityScale));
+      });
+    });
+
+    return out;
+  });
+
+  return Fn(() => {
+    const ro = cameraPosition;
+    const rd = normalize(positionWorld.sub(ro)).toVar();
+
+    // Subtle high-altitude cirrus veil above 7.2 km
+    const cirrusCol = vec3(0.0).toVar();
+    const cirrusAlpha = float(0.0).toVar();
+    const cirrusAlt = float(7600.0);
+
+    If(u.uCirrusOpacity.greaterThan(0.01).and(abs(rd.y).greaterThan(0.025)), () => {
+      const tCir = cirrusAlt.sub(ro.y).div(rd.y).toVar();
+      If(tCir.greaterThan(0.0).and(tCir.lessThan(170000.0)), () => {
+        const cp = ro.add(rd.mul(tCir));
+        const cuv1 = cp.xz.mul(0.000011).add(u.uWindOffset.mul(0.000012));
+        const cuv2 = cp.xz.mul(0.000027).add(u.uWindOffset.mul(0.00002));
+        const c1 = texture(noiseTex, cuv1).level(0).a;
+        const c2 = texture(noiseTex, cuv2).level(0).g;
+        const cMask = smoothstep(0.56, 0.88, c1.mul(0.68).add(c2.mul(0.32)));
+        const distFade = exp(tCir.mul(-0.000014));
+        cirrusAlpha.assign(
+          cMask.mul(u.uCirrusOpacity).mul(distFade).mul(smoothstep(0.025, 0.14, abs(rd.y))),
+        );
+        cirrusCol.assign(mix(u.uAmbientTop, u.uSunColor, 0.55).mul(1.08));
+      });
+    });
+
+    // Slab intersection with [uCloudBottom, uCloudTop]
+    const tEnter = float(0.0).toVar();
+    const tExit = float(0.0).toVar();
+    const hitSlab = bool(false).toVar();
+
+    If(ro.y.lessThan(u.uCloudBottom), () => {
+      If(rd.y.greaterThan(0.012), () => {
+        tEnter.assign(u.uCloudBottom.sub(ro.y).div(rd.y));
+        tExit.assign(u.uCloudTop.sub(ro.y).div(rd.y));
+        hitSlab.assign(true);
+      });
+    })
+      .ElseIf(ro.y.greaterThan(u.uCloudTop), () => {
+        If(rd.y.lessThan(-0.012), () => {
+          tEnter.assign(u.uCloudTop.sub(ro.y).div(rd.y));
+          tExit.assign(u.uCloudBottom.sub(ro.y).div(rd.y));
+          hitSlab.assign(true);
+        });
+      })
+      .Else(() => {
+        // Camera is inside the volumetric cloud layer!
+        tEnter.assign(25.0);
+        If(rd.y.greaterThan(0.01), () => {
+          tExit.assign(u.uCloudTop.sub(ro.y).div(rd.y));
+        })
+          .ElseIf(rd.y.lessThan(-0.01), () => {
+            tExit.assign(u.uCloudBottom.sub(ro.y).div(rd.y));
+          })
+          .Else(() => {
+            tExit.assign(26000.0);
+          });
+        hitSlab.assign(true);
+      });
+
+    const accumLight = vec3(0.0).toVar();
+    const transmittance = float(1.0).toVar();
+
+    If(hitSlab, () => {
+      const maxTraceDist = float(72000.0);
+      If(tEnter.lessThan(maxTraceDist), () => {
+        const tExitClamped = min(tExit, min(tEnter.add(28000.0), maxTraceDist));
+        const marchLen = max(0.0, tExitClamped.sub(tEnter)).toVar();
+
+        If(marchLen.greaterThan(20.0), () => {
+          const steps = int(clamp(u.uSteps, 12.0, 48.0)).toVar();
+          const stepLen = marchLen.div(float(steps)).toVar();
+          const jitter = ign(screenCoordinate.xy.add(fract(u.uTime).mul(37.0)));
+          const t = tEnter.add(stepLen.mul(jitter)).toVar();
+
+          const sunDir = normalize(u.uSunDir).toVar();
+          const cosTheta = dot(rd, sunDir).toVar();
+          // Dual-lobe Henyey-Greenstein: bright forward silver-lining + soft back-scatter
+          const phase = mix(hgPhase(cosTheta, float(-0.25)), hgPhase(cosTheta, float(0.72)), 0.75);
+          const phaseEnergy = float(0.52).add(phase.mul(1.45).mul(u.uSilverIntensity)).toVar();
+          const slabThickness = max(u.uCloudTop.sub(u.uCloudBottom), 1.0).toVar();
+
+          Loop(48, ({ i }) => {
+            If(i.greaterThanEqual(steps).or(transmittance.lessThan(0.03)), () => {
+              Break();
+            });
+
+            const pBase = ro.add(rd.mul(t));
+            // Gentle Earth curvature drop at long distance so clouds kiss the horizon naturally
+            const horizVec = pBase.xz.sub(ro.xz);
+            const horizDistSq = dot(horizVec, horizVec);
+            const p = vec3(pBase.x, pBase.y.add(horizDistSq.mul(0.000000045)), pBase.z).toVar();
+
+            const dens = sampleCloudDensity(p).toVar();
+            If(dens.greaterThan(0.004), () => {
+              // 2-tap sun-direction optical depth march (fast self-shadowing & sunlit top ridges)
+              const dSun1 = sampleCloudDensity(p.add(sunDir.mul(240.0)));
+              const dSun2 = sampleCloudDensity(p.add(sunDir.mul(680.0)));
+              const sunOptDepth = dSun1.mul(240.0).add(dSun2.mul(440.0)).mul(0.0028).toVar();
+
+              // Powder effect + Beer-Lambert multi-scattering approximation
+              const beer = exp(sunOptDepth.mul(-1.85));
+              const multiScatter = exp(sunOptDepth.mul(-0.42)).mul(0.55);
+              const lightTrans = mix(beer, multiScatter, 0.38);
+
+              const hNorm = clamp(p.y.sub(u.uCloudBottom).div(slabThickness), 0.0, 1.0);
+              const ambient = mix(u.uAmbientBot, u.uAmbientTop, smoothstep(0.0, 0.85, hNorm));
+              const direct = u.uSunColor.mul(lightTrans).mul(phaseEnergy);
+
+              const rawSampleColor = ambient.add(direct);
+              const stepTrans = exp(dens.mul(stepLen).mul(-0.00225)).toVar();
+              // Distance aerial haze blend into horizon fog
+              const fogFade = float(1.0).sub(exp(t.mul(-0.000018)));
+              const sampleColor = mix(rawSampleColor, u.uFogColor, fogFade.mul(0.68));
+
+              accumLight.addAssign(transmittance.mul(sampleColor).mul(float(1.0).sub(stepTrans)));
+              transmittance.mulAssign(stepTrans);
+            });
+
+            t.addAssign(stepLen);
+          });
+        });
+      });
+    });
+
+    const cloudAlpha = float(1.0).sub(transmittance).toVar();
+
+    // Horizon distance smoothing so slab edge never shows a hard geometric line
+    const elevMask = smoothstep(0.012, 0.095, abs(rd.y)).toVar();
+    If(ro.y.greaterThanEqual(u.uCloudBottom).and(ro.y.lessThanEqual(u.uCloudTop)), () => {
+      elevMask.assign(1.0);
+    });
+    cloudAlpha.mulAssign(elevMask);
+    accumLight.mulAssign(elevMask);
+
+    // Composite high cirrus behind low cumulus (or in front if flying above cirrus)
+    const invCloudAlpha = float(1.0).sub(cloudAlpha);
+    const finalRgb = accumLight.add(invCloudAlpha.mul(cirrusCol).mul(cirrusAlpha));
+    const finalAlpha = clamp(cloudAlpha.add(invCloudAlpha.mul(cirrusAlpha)), 0.0, 0.98).toVar();
+
+    // Straight-alpha output (alphaTest: 0.004 on MeshBasicNodeMaterial discards transparent pixels)
+    return vec4(finalRgb.div(max(finalAlpha, 0.001)), finalAlpha);
+  })();
 }
-
-float hgPhase(float cosTheta, float g) {
-  float g2 = g * g;
-  float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 0.05);
-  return (1.0 - g2) / (4.0 * 3.14159265 * pow(denom, 1.5));
-}
-
-float sampleCloudDensity(vec3 p) {
-  float h = clamp((p.y - uCloudBottom) / max(uCloudTop - uCloudBottom, 1.0), 0.0, 1.0);
-  if (h <= 0.0 || h >= 1.0) return 0.0;
-
-  // Rounded cumulus vertical profile (flat-ish base, dome top)
-  float heightProfile = smoothstep(0.0, 0.16, h) * smoothstep(1.0, 0.42, h);
-
-  vec2 uvMacro = p.xz * 0.000018 + uWindOffset * 0.000018;
-  vec2 uvMid   = p.xz * 0.000062 + uWindOffset * 0.000032 + vec2(h * 0.14, -h * 0.09);
-  vec2 uvDet   = p.xz * 0.000185 - uWindOffset * 0.000050 + vec2(-h * 0.22, h * 0.18);
-
-  vec4 nMacro = texture2D(uNoiseTex, uvMacro);
-  vec4 nMid   = texture2D(uNoiseTex, uvMid);
-  vec4 nDet   = texture2D(uNoiseTex, uvDet);
-
-  // Macro weather coverage + billowing mid structure
-  float baseShape = nMacro.r * 0.62 + nMid.g * 0.38;
-  // Remap by coverage threshold
-  float cov = clamp(uCoverage, 0.05, 0.96);
-  float d = smoothstep(1.0 - cov, 1.0 - cov * 0.18, baseShape);
-  if (d <= 0.001) return 0.0;
-
-  // Fine edge erosion (stronger near top & edges for crispy cumulus cauliflower look)
-  float erosion = mix(nDet.b, nMid.b, 0.35) * (0.28 + 0.25 * h);
-  d = clamp((d - erosion * (1.0 - d * 0.55)) * 1.45, 0.0, 1.0);
-
-  return d * heightProfile * uDensityScale;
-}
-
-void main() {
-  #include <logdepthbuf_fragment>
-
-  vec3 ro = cameraPosition;
-  vec3 rd = normalize(vWorldPos - ro);
-
-  // Subtle high-altitude cirrus veil above 7.2 km
-  vec3 cirrusCol = vec3(0.0);
-  float cirrusAlpha = 0.0;
-  float cirrusAlt = 7600.0;
-  if (uCirrusOpacity > 0.01 && abs(rd.y) > 0.025) {
-    float tCir = (cirrusAlt - ro.y) / rd.y;
-    if (tCir > 0.0 && tCir < 170000.0) {
-      vec3 cp = ro + rd * tCir;
-      vec2 cuv1 = cp.xz * 0.000011 + uWindOffset * 0.000012;
-      vec2 cuv2 = cp.xz * 0.000027 + uWindOffset * 0.000020;
-      float c1 = texture2D(uNoiseTex, cuv1).a;
-      float c2 = texture2D(uNoiseTex, cuv2).g;
-      float cMask = smoothstep(0.56, 0.88, c1 * 0.68 + c2 * 0.32);
-      float distFade = exp(-tCir * 0.000014);
-      cirrusAlpha = cMask * uCirrusOpacity * distFade * smoothstep(0.025, 0.14, abs(rd.y));
-      cirrusCol = mix(uAmbientTop, uSunColor, 0.55) * 1.08;
-    }
-  }
-
-  // Earth-curvature drop approximation keeps distant clouds curving smoothly toward the horizon
-  // Slab intersection with [uCloudBottom, uCloudTop]
-  float tEnter = 0.0;
-  float tExit = 0.0;
-  bool hitSlab = false;
-
-  if (ro.y < uCloudBottom) {
-    if (rd.y > 0.012) {
-      tEnter = (uCloudBottom - ro.y) / rd.y;
-      tExit  = (uCloudTop - ro.y) / rd.y;
-      hitSlab = true;
-    }
-  } else if (ro.y > uCloudTop) {
-    if (rd.y < -0.012) {
-      tEnter = (uCloudTop - ro.y) / rd.y;
-      tExit  = (uCloudBottom - ro.y) / rd.y;
-      hitSlab = true;
-    }
-  } else {
-    // Camera is inside the volumetric cloud layer!
-    tEnter = 25.0;
-    if (rd.y > 0.01) {
-      tExit = (uCloudTop - ro.y) / rd.y;
-    } else if (rd.y < -0.01) {
-      tExit = (uCloudBottom - ro.y) / rd.y;
-    } else {
-      tExit = 26000.0;
-    }
-    hitSlab = true;
-  }
-
-  vec3 accumLight = vec3(0.0);
-  float transmittance = 1.0;
-
-  if (hitSlab) {
-    float maxTraceDist = 72000.0;
-    if (tEnter < maxTraceDist) {
-      tExit = min(tExit, min(tEnter + 28000.0, maxTraceDist));
-      float marchLen = max(0.0, tExit - tEnter);
-
-      if (marchLen > 20.0) {
-        int steps = int(clamp(uSteps, 12.0, 48.0));
-        float stepLen = marchLen / float(steps);
-        float jitter = ign(gl_FragCoord.xy + fract(uTime) * 37.0);
-        float t = tEnter + stepLen * jitter;
-
-        vec3 sunDir = normalize(uSunDir);
-        float cosTheta = dot(rd, sunDir);
-        // Dual-lobe Henyey-Greenstein: bright forward silver-lining + soft back-scatter
-        float phase = mix(hgPhase(cosTheta, -0.25), hgPhase(cosTheta, 0.72), 0.75);
-        float phaseEnergy = 0.52 + phase * 1.45 * uSilverIntensity;
-
-        for (int i = 0; i < 48; i++) {
-          if (i >= steps || transmittance < 0.03) break;
-          vec3 p = ro + rd * t;
-          // Gentle Earth curvature drop at long distance so clouds kiss the horizon naturally
-          float horizDist = length(p.xz - ro.xz);
-          p.y += (horizDist * horizDist) * 0.000000045;
-
-          float dens = sampleCloudDensity(p);
-          if (dens > 0.004) {
-            // 2-tap sun-direction optical depth march (fast self-shadowing & sunlit top ridges)
-            float dSun1 = sampleCloudDensity(p + sunDir * 240.0);
-            float dSun2 = sampleCloudDensity(p + sunDir * 680.0);
-            float sunOptDepth = (dSun1 * 240.0 + dSun2 * 440.0) * 0.0028;
-
-            // Powder effect + Beer-Lambert multi-scattering approximation
-            float beer = exp(-sunOptDepth * 1.85);
-            float multiScatter = exp(-sunOptDepth * 0.42) * 0.55;
-            float lightTrans = mix(beer, multiScatter, 0.38);
-
-            float hNorm = clamp((p.y - uCloudBottom) / max(uCloudTop - uCloudBottom, 1.0), 0.0, 1.0);
-            vec3 ambient = mix(uAmbientBot, uAmbientTop, smoothstep(0.0, 0.85, hNorm));
-            vec3 direct  = uSunColor * lightTrans * phaseEnergy;
-
-            // Slight warm-dark extinction inside thick rain clouds
-            vec3 sampleColor = ambient + direct;
-
-            float stepTrans = exp(-dens * stepLen * 0.00225);
-            // Distance aerial haze blend into horizon fog
-            float fogFade = 1.0 - exp(-t * 0.000018);
-            sampleColor = mix(sampleColor, uFogColor, fogFade * 0.68);
-
-            accumLight += transmittance * sampleColor * (1.0 - stepTrans);
-            transmittance *= stepTrans;
-          }
-          t += stepLen;
-        }
-      }
-    }
-  }
-
-  float cloudAlpha = 1.0 - transmittance;
-
-  // Horizon distance smoothing so slab edge never shows a hard geometric line
-  float elevMask = smoothstep(0.012, 0.095, abs(rd.y));
-  if (ro.y >= uCloudBottom && ro.y <= uCloudTop) {
-    elevMask = 1.0;
-  }
-  cloudAlpha *= elevMask;
-  accumLight *= elevMask;
-
-  // Composite high cirrus behind low cumulus (or in front if flying above cirrus)
-  vec3 finalRgb = accumLight + (1.0 - cloudAlpha) * cirrusCol * cirrusAlpha;
-  float finalAlpha = clamp(cloudAlpha + (1.0 - cloudAlpha) * cirrusAlpha, 0.0, 0.98);
-
-  if (finalAlpha < 0.004) discard;
-  gl_FragColor = vec4(finalRgb / max(finalAlpha, 0.001), finalAlpha);
-}
-`;
 
 export class VolumetricClouds {
   constructor(scene) {
@@ -333,34 +355,36 @@ export class VolumetricClouds {
 
     this.noiseTex = createCloudNoiseTexture(256);
 
+    // 15 shared uniforms (14 TSL uniform nodes + noiseTex reference) shared by canopyMesh & domeMesh
     this.uniforms = {
       uNoiseTex: { value: this.noiseTex },
-      uSunDir: { value: new THREE.Vector3(0.4, 0.7, 0.5).normalize() },
-      uSunColor: { value: new THREE.Color(0xfff5e4) },
-      uAmbientTop: { value: new THREE.Color(0xdbeafe) },
-      uAmbientBot: { value: new THREE.Color(0x6c7c93) },
-      uFogColor: { value: new THREE.Color(0xbfd9f2) },
-      uWindOffset: { value: new THREE.Vector2(0, 0) },
-      uTime: { value: 0 },
-      uCloudBottom: { value: 1650 },
-      uCloudTop: { value: 3250 },
-      uCoverage: { value: 0.46 },
-      uDensityScale: { value: 0.95 },
-      uSilverIntensity: { value: 1.0 },
-      uCirrusOpacity: { value: 0.34 },
-      uSteps: { value: 32 },
+      uSunDir: uniform(new THREE.Vector3(0.4, 0.7, 0.5).normalize()),
+      uSunColor: uniform(new THREE.Color(0xfff5e4)),
+      uAmbientTop: uniform(new THREE.Color(0xdbeafe)),
+      uAmbientBot: uniform(new THREE.Color(0x6c7c93)),
+      uFogColor: uniform(new THREE.Color(0xbfd9f2)),
+      uWindOffset: uniform(new THREE.Vector2(0, 0)),
+      uTime: uniform(0),
+      uCloudBottom: uniform(1650),
+      uCloudTop: uniform(3250),
+      uCoverage: uniform(0.46),
+      uDensityScale: uniform(0.95),
+      uSilverIntensity: uniform(1.0),
+      uCirrusOpacity: uniform(0.34),
+      uSteps: uniform(32),
     };
 
-    this.material = new THREE.ShaderMaterial({
-      vertexShader: VERTEX_SHADER,
-      fragmentShader: FRAGMENT_SHADER,
-      uniforms: this.uniforms,
+    const sharedCloudColorNode = createCloudColorNode(this.noiseTex, this.uniforms);
+
+    this.material = new THREE.MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       depthTest: true,
       side: THREE.DoubleSide,
       fog: false,
+      alphaTest: 0.004,
     });
+    this.material.colorNode = sharedCloudColorNode;
 
     // 1. Horizontal slab canopy (used when camera is cleanly below or above the cloud layer,
     //    so aircraft & tall peaks sort with physically accurate depth against the cloud deck!)
@@ -373,9 +397,16 @@ export class VolumetricClouds {
 
     // 2. Full 360° sky dome (activated smoothly when camera flies INSIDE the cloud layer)
     const domeGeo = new THREE.SphereGeometry(160000, 24, 16);
-    this.domeMat = this.material.clone();
-    this.domeMat.uniforms = this.uniforms;
-    this.domeMat.side = THREE.BackSide;
+    this.domeMat = new THREE.MeshBasicNodeMaterial({
+      transparent: true,
+      depthWrite: false,
+      depthTest: true,
+      side: THREE.BackSide,
+      fog: false,
+      alphaTest: 0.004,
+    });
+    this.domeMat.colorNode = sharedCloudColorNode;
+
     this.domeMesh = new THREE.Mesh(domeGeo, this.domeMat);
     this.domeMesh.frustumCulled = false;
     this.domeMesh.renderOrder = -1;
@@ -477,7 +508,7 @@ export class VolumetricClouds {
         coverage = 0.68;
         density = 1.28;
         cirrus = 0.52;
-        sunCol.multiplyScalar(0.90);
+        sunCol.multiplyScalar(0.9);
         break;
     }
 
