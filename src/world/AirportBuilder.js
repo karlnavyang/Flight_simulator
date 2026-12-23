@@ -1,6 +1,8 @@
 import * as THREE from 'three';
-import { createRunwayCanvasTexture } from '../../environment/runwayTextureGenerator.js';
+import { createRunwayCanvasTexture, createRunwayPbrCanvases } from '../../environment/runwayTextureGenerator.js';
 import { DEG2RAD } from './geo.js';
+import { applyAerialPerspective, chainOnBeforeCompile } from '../rendering/AerialPerspective.js';
+import { buildNearRunwayProps, updateNearRunwayProps } from './AirportPropsBuilder.js';
 
 /**
  * Returns local-XZ rectangular exclusion / terrain-flattening zones for the active
@@ -321,16 +323,137 @@ export class AirportBuilder {
 
     this.asphaltImg = null;
     this.textures = null;
+    this.runwayPbrMaps = null;
     this.papiLights = [];
     this.nightLights = [];
     this.nightWindowMats = [];
+    this.reflectiveMats = [];
+    this.runwayMaterials = [];
     this.radarDish = null;
     this.towerViewPos = new THREE.Vector3(300, 80, 0);
+
+    this._envMap = null;
+    this._weather = 'clear';
+    this._timeOfDay = 'day';
+    this._aerialUniforms = null;
+    this._highResRunway = true;
+    this._maxAnisotropy = 8;
+    this._qualityId = 'high';
+    this._nearRunwayProps = [];
+    this._elapsed = 0;
+    this._lastAtmosphere = null;
+
+    // Shared grazing-angle runway sun-sheen uniforms (creates shimmering low-sun reflection ribbon down the tarmac)
+    this._runwaySheenUniforms = {
+      uSunDir: { value: new THREE.Vector3(0.4, 0.7, 0.5).normalize() },
+      uSunColor: { value: new THREE.Color('#fff5e0') },
+      uSheenStrength: { value: 0.48 },
+      uWetFactor: { value: 0.0 },
+    };
+  }
+
+  setAerialUniforms(uniforms) {
+    this._aerialUniforms = uniforms;
+  }
+
+  applyQuality(qualityPreset) {
+    if (!qualityPreset) return;
+    this._highResRunway = Boolean(qualityPreset.runwayHighRes);
+    this._maxAnisotropy = qualityPreset.maxAnisotropy || 8;
+    this._qualityId = qualityPreset.id || 'high';
+  }
+
+  setAtmosphere(atmosphere) {
+    if (!atmosphere) return;
+    this._lastAtmosphere = atmosphere;
+    this._timeOfDay = atmosphere.timeOfDay || 'day';
+    if (atmosphere.sunVec) {
+      this._runwaySheenUniforms.uSunDir.value.copy(atmosphere.sunVec).normalize();
+    }
+    if (atmosphere.sunColor) {
+      this._runwaySheenUniforms.uSunColor.value.copy(atmosphere.sunColor);
+    }
+    this.setWeather(atmosphere.weather || this._weather);
+  }
+
+  setEnvironmentMap(envMap) {
+    this._envMap = envMap;
+    for (const mat of this.reflectiveMats) {
+      mat.envMap = envMap;
+      mat.needsUpdate = true;
+    }
+    for (const mat of this.runwayMaterials) {
+      mat.envMap = envMap;
+      mat.needsUpdate = true;
+    }
+  }
+
+  setWeather(weather) {
+    this._weather = weather || 'clear';
+    const isRain = this._weather === 'rain';
+    const isSnow = this._weather === 'snow';
+    const isOvercast = this._weather === 'overcast';
+    const isGolden = this._timeOfDay === 'dusk' || this._timeOfDay === 'dawn';
+    const isNight = this._timeOfDay === 'night';
+
+    // Sync grazing-angle sun sheen strength with time-of-day & precipitation
+    this._runwaySheenUniforms.uWetFactor.value = isRain ? 1.0 : 0.0;
+    this._runwaySheenUniforms.uSheenStrength.value = isNight
+      ? 0.0
+      : isRain
+        ? 0.92
+        : isSnow || isOvercast
+          ? 0.14
+          : isGolden
+            ? 0.88
+            : 0.46;
+
+    for (const mat of this.runwayMaterials) {
+      const baseRough = mat.userData?.baseRoughness ?? 0.82;
+      if (isRain) {
+        // Wet grooved runway with patchy mirror puddles reflecting sky & approach lights!
+        mat.roughness = 0.26;
+        mat.metalness = 0.16;
+        mat.envMapIntensity = 1.30;
+        mat.color.setHex(0xb4beca);
+      } else if (isSnow) {
+        mat.roughness = 0.94;
+        mat.metalness = 0.02;
+        mat.envMapIntensity = 0.14;
+        mat.color.setHex(0xe8eff6);
+      } else {
+        // Crisp dry runway with subtle grazing sky reflection (stronger golden glint at dawn/dusk)
+        mat.roughness = baseRough;
+        mat.metalness = 0.04;
+        mat.envMapIntensity = isGolden ? 0.36 : 0.24;
+        mat.color.setHex(0xffffff);
+      }
+      mat.needsUpdate = true;
+    }
   }
 
   async loadBaseTextures() {
     if (!this.textures) {
       this.textures = createAirportTexturePack();
+    }
+    if (!this.runwayPbrMaps) {
+      const makePack = (surface) => {
+        const { normalCanvas, roughnessCanvas } = createRunwayPbrCanvases(surface, 256);
+        const normalMap = new THREE.CanvasTexture(normalCanvas);
+        normalMap.wrapS = THREE.RepeatWrapping;
+        normalMap.wrapT = THREE.RepeatWrapping;
+        normalMap.anisotropy = 8;
+
+        const roughnessMap = new THREE.CanvasTexture(roughnessCanvas);
+        roughnessMap.wrapS = THREE.RepeatWrapping;
+        roughnessMap.wrapT = THREE.RepeatWrapping;
+        roughnessMap.anisotropy = 8;
+        return { normalMap, roughnessMap };
+      };
+      this.runwayPbrMaps = {
+        CON: makePack('CON'),
+        ASP: makePack('ASP'),
+      };
     }
     if (this.asphaltImg) return;
     this.asphaltImg = await new Promise((resolve) => {
@@ -343,6 +466,12 @@ export class AirportBuilder {
 
   clear() {
     const sharedTexSet = new Set(this.textures ? Object.values(this.textures) : []);
+    if (this.runwayPbrMaps) {
+      sharedTexSet.add(this.runwayPbrMaps.CON.normalMap);
+      sharedTexSet.add(this.runwayPbrMaps.CON.roughnessMap);
+      sharedTexSet.add(this.runwayPbrMaps.ASP.normalMap);
+      sharedTexSet.add(this.runwayPbrMaps.ASP.roughnessMap);
+    }
     while (this.group.children.length > 0) {
       const child = this.group.children[0];
       this.group.remove(child);
@@ -352,6 +481,8 @@ export class AirportBuilder {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
           mats.forEach((m) => {
             if (m.map && !sharedTexSet.has(m.map)) m.map.dispose();
+            if (m.normalMap && !sharedTexSet.has(m.normalMap)) m.normalMap.dispose();
+            if (m.roughnessMap && !sharedTexSet.has(m.roughnessMap)) m.roughnessMap.dispose();
             m.dispose();
           });
         }
@@ -360,6 +491,9 @@ export class AirportBuilder {
     this.papiLights = [];
     this.nightLights = [];
     this.nightWindowMats = [];
+    this.reflectiveMats = [];
+    this.runwayMaterials = [];
+    this._nearRunwayProps = [];
     this.radarDish = null;
   }
 
@@ -374,12 +508,22 @@ export class AirportBuilder {
     const rwyY = elevM + 0.35; // Slightly above flattened terrain to prevent z-fighting
     const terminalSide = airport.terminalSide ?? 1;
 
-    // 1. Build every runway with accurate concrete/asphalt surface & upright ICAO markings
+    // 1. Build every runway with accurate concrete/asphalt surface, upright ICAO markings & near-runway 3D props
     for (let i = 0; i < runwaysLocal.length; i++) {
       const rwy = runwaysLocal[i];
       const buildTaxiway = i === 0 && airport.archStyle !== 'zbaa_hub' && airport.archStyle !== 'zbad_hub';
       this._buildRunwayMesh(rwy, rwyY, buildTaxiway, terminalSide);
       this._buildRunwayLighting(rwy, rwyY + 0.15, i === 0);
+      const propEntry = buildNearRunwayProps({
+        parentGroup: this.group,
+        rwy,
+        rwyY,
+        isPrimary: i === 0,
+        terminalSide,
+        qualityId: this._qualityId,
+        aerialUniforms: this._aerialUniforms,
+      });
+      this._nearRunwayProps.push(propEntry);
     }
 
     // 2. Build real-world-aligned terminal architecture, aprons, taxiways & ATC tower
@@ -392,6 +536,28 @@ export class AirportBuilder {
     } else {
       this._buildRegionalComplex(airport, primaryRwy, elevM, terminalSide);
     }
+
+    // Apply current sky PMREM, wet/snow weather state & aerial perspective to newly built meshes
+    if (this._aerialUniforms) {
+      this.group.traverse((obj) => {
+        if (!obj.isMesh || !obj.material) return;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial || m.isMeshLambertMaterial) {
+            applyAerialPerspective(m, this._aerialUniforms);
+            if (m.metalness >= 0.35 && !this.reflectiveMats.includes(m)) {
+              this.reflectiveMats.push(m);
+              m.envMap = this._envMap;
+              if (m.envMapIntensity == null || m.envMapIntensity === 1) {
+                m.envMapIntensity = 0.65;
+              }
+            }
+          }
+        }
+      });
+    }
+    if (this._envMap) this.setEnvironmentMap(this._envMap);
+    this.setWeather(this._weather);
   }
 
   clearDestination() {
@@ -491,25 +657,50 @@ export class AirportBuilder {
       widthMeters: rwy.widthM,
       surface: rwy.surface || 'CON',
       asphaltImage: this.asphaltImg,
+      highRes: this._highResRunway,
     });
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = 8;
+    tex.anisotropy = this._maxAnisotropy;
 
     const geo = new THREE.PlaneGeometry(rwy.widthM, rwy.lengthM);
     geo.rotateX(-Math.PI / 2);
 
     const isConcrete = (rwy.surface || 'CON') === 'CON';
+    const pbrKey = isConcrete ? 'CON' : 'ASP';
+    const pbrSrc = this.runwayPbrMaps?.[pbrKey];
+    let rwyNormal = null;
+    let rwyRough = null;
+    if (pbrSrc) {
+      rwyNormal = pbrSrc.normalMap.clone();
+      rwyNormal.needsUpdate = true;
+      rwyNormal.repeat.set(Math.max(2, Math.round(rwy.widthM / 14)), Math.max(16, Math.round(rwy.lengthM / 18)));
+      rwyNormal.anisotropy = this._maxAnisotropy;
+
+      rwyRough = pbrSrc.roughnessMap.clone();
+      rwyRough.needsUpdate = true;
+      rwyRough.repeat.set(Math.max(2, Math.round(rwy.widthM / 22)), Math.max(12, Math.round(rwy.lengthM / 34)));
+      rwyRough.anisotropy = this._maxAnisotropy;
+    }
+
+    const baseRoughness = isConcrete ? 0.84 : 0.78;
     const mat = new THREE.MeshStandardMaterial({
       map: tex,
-      roughness: isConcrete ? 0.92 : 0.88,
-      metalness: 0.02,
-      envMapIntensity: 0.08,
+      normalMap: rwyNormal,
+      normalScale: new THREE.Vector2(0.58, 0.58),
+      roughnessMap: rwyRough,
+      roughness: baseRoughness,
+      metalness: 0.04,
+      envMap: this._envMap,
+      envMapIntensity: 0.24,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2,
     });
+    mat.userData.baseRoughness = baseRoughness;
+    this._patchRunwayGrazingSheen(mat);
+    this.runwayMaterials.push(mat);
 
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set(rwy.centerX, y, rwy.centerZ);
@@ -591,21 +782,22 @@ export class AirportBuilder {
 
     const edgeStep = rwy.lengthM < 1200 ? 50 : 75;
     const countPerSide = Math.floor(rwy.lengthM / edgeStep) + 1;
-    const bulbGeo = new THREE.SphereGeometry(0.85, 6, 6);
-    const whiteMat = new THREE.MeshBasicMaterial({ color: 0xfff6d6 });
-    const greenMat = new THREE.MeshBasicMaterial({ color: 0x22ff77 });
-    const redMat = new THREE.MeshBasicMaterial({ color: 0xff3344 });
-    const appMat = new THREE.MeshBasicMaterial({ color: 0xfff2cc });
+    const bulbGeo = new THREE.SphereGeometry(0.46, 8, 8);
+    // HDR color multipliers (> 1.0) trigger selective UnrealBloomPass for authentic aviation light halos
+    const whiteMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.0, 1.85, 1.45), toneMapped: false });
+    const greenMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 2.35, 1.05), toneMapped: false });
+    const redMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.45, 0.35, 0.45), toneMapped: false });
+    const appMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.25, 2.05, 1.65), toneMapped: false });
 
     const edgeInst = new THREE.InstancedMesh(bulbGeo, whiteMat, countPerSide * 2);
     const dummy = new THREE.Object3D();
     let idx = 0;
     for (let i = 0; i < countPerSide; i++) {
       const z = -halfL + i * edgeStep;
-      dummy.position.set(-halfW, 0.6, z);
+      dummy.position.set(-halfW, 0.66, z);
       dummy.updateMatrix();
       edgeInst.setMatrixAt(idx++, dummy.matrix);
-      dummy.position.set(halfW, 0.6, z);
+      dummy.position.set(halfW, 0.66, z);
       dummy.updateMatrix();
       edgeInst.setMatrixAt(idx++, dummy.matrix);
     }
@@ -652,7 +844,7 @@ export class AirportBuilder {
       const papiZ = halfL - papiDist;
       const papiGeo = new THREE.SphereGeometry(1.5, 8, 8);
       for (let i = 0; i < 4; i++) {
-        const pMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+        const pMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.3, 2.25, 2.15), toneMapped: false });
         const pMesh = new THREE.Mesh(papiGeo, pMat);
         pMesh.position.set(-halfW - 14 - i * 8, 1.6, papiZ);
         lightGroup.add(pMesh);
@@ -670,20 +862,25 @@ export class AirportBuilder {
     this.group.add(lightGroup);
   }
 
-  /** Helper: creates a reusable glass curtain-wall material tracked for night-time emissive glow. */
+  /** Helper: creates a reusable glass curtain-wall material tracked for sky reflections & night glow. */
   _makeGlassMat(tintHex = 0x7cb2dc, repeatX = 6, repeatY = 1) {
     const tex = this.textures.glassCurtain.clone();
     tex.needsUpdate = true;
     tex.repeat.set(repeatX, repeatY);
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = new THREE.MeshPhysicalMaterial({
       map: tex,
       color: tintHex,
-      roughness: 0.16,
-      metalness: 0.72,
-      emissive: 0x3b638a,
+      roughness: 0.14,
+      metalness: 0.65,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.08,
+      envMap: this._envMap,
+      envMapIntensity: 0.95,
+      emissive: 0x4b77a8,
       emissiveIntensity: 0.18,
     });
     this.nightWindowMats.push(mat);
+    this.reflectiveMats.push(mat);
     return mat;
   }
 
@@ -1246,33 +1443,117 @@ export class AirportBuilder {
     this.towerViewPos.copy(towerWorld);
   }
 
-  /** Update rotating radar, PAPI red/white glide-slope indication, and dusk/night architectural lighting. */
-  update(dt, playerPos, isNightOrDusk) {
+  /**
+   * Patches runway material with grazing-angle Fresnel micro-facet sun sheen so looking down a
+   * dry or dusk runway toward a low sun creates a realistic shimmering golden specular path.
+   */
+  _patchRunwayGrazingSheen(mat) {
+    const u = this._runwaySheenUniforms;
+    chainOnBeforeCompile(mat, 'runway_grazing_sheen_v1', (shader) => {
+      shader.uniforms.uRwySunDir = u.uSunDir;
+      shader.uniforms.uRwySunColor = u.uSunColor;
+      shader.uniforms.uRwySheenStrength = u.uSheenStrength;
+      shader.uniforms.uRwyWetFactor = u.uWetFactor;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vWorldPosRwy;`,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vWorldPosRwy = (modelMatrix * vec4(transformed, 1.0)).xyz;`,
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform vec3 uRwySunDir;
+uniform vec3 uRwySunColor;
+uniform float uRwySheenStrength;
+uniform float uRwyWetFactor;
+varying vec3 vWorldPosRwy;`,
+        )
+        .replace(
+          '#include <fog_fragment>',
+          `{
+  vec3 rwyView = normalize(cameraPosition - vWorldPosRwy);
+  vec3 rwySun = normalize(uRwySunDir);
+  float rwySunUp = smoothstep(-0.02, 0.06, rwySun.y);
+  if (rwySunUp > 0.001 && uRwySheenStrength > 0.001) {
+    float rwyNdotV = clamp(rwyView.y, 0.0, 1.0);
+    float rwyFresnel = pow(1.0 - rwyNdotV, 3.4);
+    vec3 rwyHalf = normalize(rwyView + rwySun);
+    float rwyNdotH = clamp(rwyHalf.y, 0.0, 1.0);
+    float rwyRough = clamp(roughnessFactor, 0.12, 0.96);
+    float rwyExp = mix(140.0, 16.0, rwyRough * rwyRough);
+    float rwySpec = pow(rwyNdotH, rwyExp) * (0.55 + 0.85 * uRwyWetFactor);
+    float rwyBroad = pow(rwyNdotH, 9.0) * 0.24;
+    float rwyLowSun = mix(1.55, 0.82, smoothstep(0.06, 0.55, rwySun.y));
+    // Subtle organic pavement roughness sparkle breakup
+    float rwyMicro = 0.82 + 0.18 * sin(vWorldPosRwy.x * 1.35 + vWorldPosRwy.z * 0.37);
+    float rwySheen = (rwySpec + rwyBroad) * rwyFresnel * rwySunUp * rwyLowSun * uRwySheenStrength * rwyMicro;
+    gl_FragColor.rgb += uRwySunColor * rwySheen;
+  }
+  // Wet-weather patchy puddle grazing sky reflection (even perpendicular to sun or at rainy dusk/night)
+  if (uRwyWetFactor > 0.01) {
+    float rwyWetNdotV = clamp(rwyView.y, 0.0, 1.0);
+    float rwyWetFres = pow(1.0 - rwyWetNdotV, 3.0);
+    float rwyPuddleMask = smoothstep(0.68, 0.24, roughnessFactor);
+    vec3 rwySkyReflect = mix(vec3(0.14, 0.20, 0.32), uRwySunColor * 0.55 + vec3(0.12, 0.16, 0.24), clamp(rwySunUp, 0.0, 1.0));
+    gl_FragColor.rgb += rwySkyReflect * rwyWetFres * rwyPuddleMask * uRwyWetFactor * 0.52;
+  }
+}
+#include <fog_fragment>`,
+        );
+    });
+  }
+
+  /** Update rotating radar, windsock, backlit shoulder grass, PAPI glide lights, and dusk/night lighting. */
+  update(dt, playerPos, isNightOrDusk, wind = null) {
+    this._elapsed += dt;
     if (this.radarDish) {
       this.radarDish.rotation.y += dt * 1.4;
     }
 
+    updateNearRunwayProps(
+      this._nearRunwayProps,
+      dt,
+      wind,
+      this._elapsed,
+      isNightOrDusk,
+      this._lastAtmosphere,
+    );
+
     // Brighten terminal curtain-wall & ATC cab warm glow at dusk/night
-    const targetEmissive = isNightOrDusk ? 0.62 : 0.16;
+    const targetEmissive = isNightOrDusk ? 0.92 : 0.16;
     for (const mat of this.nightWindowMats) {
       mat.emissiveIntensity = targetEmissive;
     }
 
     for (const l of this.nightLights) {
       l.visible = true;
-      l.scale.setScalar(isNightOrDusk ? 1.25 : 0.85);
+      l.scale.setScalar(isNightOrDusk ? 1.28 : 0.78);
     }
 
-    // Update PAPI 4-light glide slope indicator relative to player position
+    // Update PAPI 4-light glide slope indicator relative to player position (HDR colors for Bloom)
     if (this.papiLights.length > 0 && playerPos) {
+      const papiGain = isNightOrDusk ? 2.4 : 1.5;
       for (const p of this.papiLights) {
         const dx = playerPos.x - p.touchdownX;
         const dz = playerPos.z - p.touchdownZ;
         const dist = Math.max(10, Math.hypot(dx, dz));
         const dy = Math.max(0, playerPos.y - p.touchdownY);
         const angleDeg = (Math.atan2(dy, dist) * 180) / Math.PI;
-        // Above glide angle -> WHITE, below glide angle -> RED
-        p.mat.color.setHex(angleDeg >= p.angleDeg ? 0xffffff : 0xff2a3c);
+        // Above glide angle -> HDR WHITE, below glide angle -> HDR RED
+        if (angleDeg >= p.angleDeg) {
+          p.mat.color.setRGB(papiGain, papiGain * 0.98, papiGain * 0.92);
+        } else {
+          p.mat.color.setRGB(papiGain * 1.15, 0.18, 0.22);
+        }
       }
     }
   }

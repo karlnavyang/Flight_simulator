@@ -49,6 +49,7 @@ export class MenuUI {
       timeOfDay: 'day',
       weather: 'clear',
       cameraMode: 'chase',
+      qualityPreset: 'high',
       provinceFilter: 'all', // 'all' | '北京' | '天津' | '河北' | '山西' | '山东'
     };
 
@@ -197,6 +198,15 @@ export class MenuUI {
         this.state.cameraMode = btn.dataset.camera;
         this._syncButtonSelections();
         this.callbacks.onCameraChange(this.state.cameraMode);
+      });
+    });
+
+    // Graphics quality preset (instant live switch!)
+    document.querySelectorAll('[data-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.state.qualityPreset = btn.dataset.quality;
+        this._syncButtonSelections();
+        this.callbacks.onQualityChange?.(this.state.qualityPreset);
       });
     });
 
@@ -378,6 +388,9 @@ export class MenuUI {
     );
     document.querySelectorAll('[data-camera]').forEach((b) =>
       b.classList.toggle('active', b.dataset.camera === this.state.cameraMode),
+    );
+    document.querySelectorAll('[data-quality]').forEach((b) =>
+      b.classList.toggle('active', b.dataset.quality === this.state.qualityPreset),
     );
     document.querySelectorAll('[data-livery]').forEach((b) =>
       b.classList.toggle('active', (b.dataset.livery === 'nologo') === Boolean(this.state.useNoLogo)),

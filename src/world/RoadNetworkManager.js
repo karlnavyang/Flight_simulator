@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { DEG2RAD, clamp } from './geo.js';
+import { applyAerialPerspective } from '../rendering/AerialPerspective.js';
 
 /**
  * Real-world Beijing–Hebei expressways, ring roads, airport connectors, and urban arterials (WGS84).
@@ -452,6 +453,12 @@ export class RoadNetworkManager {
     this.group.visible = this.enabled;
   }
 
+  setAerialUniforms(aerialUniforms) {
+    if (!aerialUniforms || !this.materials) return;
+    if (this.materials.expressway) applyAerialPerspective(this.materials.expressway, aerialUniforms);
+    if (this.materials.arterial) applyAerialPerspective(this.materials.arterial, aerialUniforms);
+  }
+
   /** Fast check used by CityBuildingsManager so buildings never spawn on top of 3D highways. */
   isOnRoad(wx, wz, padM = 8) {
     for (const pl of this.polylines) {
@@ -853,7 +860,11 @@ export class RoadNetworkManager {
     const poleGeo = new THREE.CylinderGeometry(0.18, 0.28, 9.0, 5);
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x8e99a6, roughness: 0.6, metalness: 0.4 });
     const bulbGeo = new THREE.SphereGeometry(1.15, 6, 6);
-    const bulbMat = new THREE.MeshBasicMaterial({ color: 0xffd28a });
+    // HDR warm-sodium highway streetlight color triggers soft Bloom at dusk/night
+    const bulbMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.1, 1.62, 0.85),
+      toneMapped: false,
+    });
 
     const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, count);
     const bulbInst = new THREE.InstancedMesh(bulbGeo, bulbMat, count);
@@ -928,8 +939,15 @@ export class RoadNetworkManager {
     carInst.frustumCulled = false;
 
     const glowGeo = new THREE.BoxGeometry(1, 1, 1);
-    const headMat = new THREE.MeshBasicMaterial({ color: 0xfff7e0 });
-    const tailMat = new THREE.MeshBasicMaterial({ color: 0xff2233 });
+    // HDR vehicle headlights & ruby taillights create realistic nighttime highway light streams
+    const headMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.2, 2.08, 1.78),
+      toneMapped: false,
+    });
+    const tailMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(2.45, 0.22, 0.28),
+      toneMapped: false,
+    });
     const headInst = new THREE.InstancedMesh(glowGeo, headMat, total);
     const tailInst = new THREE.InstancedMesh(glowGeo, tailMat, total);
     headInst.frustumCulled = false;

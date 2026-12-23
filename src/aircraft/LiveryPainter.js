@@ -101,28 +101,83 @@ async function getProcessedEmblem(cacheKey, url, mode, tintRgb = null) {
   return c;
 }
 
-function createHiResCanvas(baseImage = null) {
+function createHiResCanvas(baseImage = null, size = TEX_SIZE) {
   const canvas = document.createElement('canvas');
-  canvas.width = TEX_SIZE;
-  canvas.height = TEX_SIZE;
+  canvas.width = size;
+  canvas.height = size;
   const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   if (baseImage) {
-    ctx.drawImage(baseImage, 0, 0, TEX_SIZE, TEX_SIZE);
+    ctx.drawImage(baseImage, 0, 0, size, size);
   }
-  ctx.scale(SCALE, SCALE); // All drawing coordinates use exact 0..1024 UV space
-  return { canvas, ctx };
+  const s = size / LOGICAL;
+  ctx.scale(s, s); // All drawing coordinates use exact 0..1024 UV space
+  return { canvas, ctx, scale: s };
 }
 
-function makeCanvasTexture(canvas) {
+function makeCanvasTexture(canvas, { linear = false, anisotropy = 12 } = {}) {
   const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.colorSpace = linear ? THREE.NoColorSpace : THREE.SRGBColorSpace;
   tex.flipY = false; // glTF UV convention
-  tex.anisotropy = 8;
+  tex.anisotropy = anisotropy;
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * Converts a grayscale heightmap canvas into a tangent-space PBR Normal Map canvas
+ * using a 3x3 Sobel gradient operator for crisp riveted seams, door gaskets & recessed windows.
+ */
+function bakeNormalCanvasFromHeight(heightCanvas, strength = 1.65) {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const hCtx = heightCanvas.getContext('2d', { willReadFrequently: true });
+  const src = hCtx.getImageData(0, 0, w, h).data;
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = w;
+  outCanvas.height = h;
+  const oCtx = outCanvas.getContext('2d');
+  const outImg = oCtx.createImageData(w, h);
+  const dst = outImg.data;
+
+  const sample = (x, y) => {
+    const cx = x < 0 ? 0 : x >= w ? w - 1 : x;
+    const cy = y < 0 ? 0 : y >= h ? h - 1 : y;
+    return src[(cy * w + cx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      const dX = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dY = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+
+      const nx = -dX;
+      const ny = -dY;
+      const nz = 1.0;
+      const inv = 1.0 / Math.hypot(nx, ny, nz);
+      const idx = (y * w + x) * 4;
+      dst[idx] = Math.round((nx * inv * 0.5 + 0.5) * 255);
+      dst[idx + 1] = Math.round((ny * inv * 0.5 + 0.5) * 255);
+      dst[idx + 2] = Math.round((nz * inv * 0.5 + 0.5) * 255);
+      dst[idx + 3] = 255;
+    }
+  }
+  oCtx.putImageData(outImg, 0, 0);
+  return outCanvas;
 }
 
 /**
@@ -1127,48 +1182,365 @@ function drawKapokStamp(ctx, kapokImg, cx, cy, w, h = w, rotRad = 0) {
  * Composites ONLY dark cockpit glass / A350 black raccoon mask pixels from baseImage
  * onto the freshly painted nose so the red cheatline & blue belly are never chopped off by a white box!
  */
-function compositeDarkMaskRegion(ctx, baseImage, x0, y0, w, h, lumaThresh = 165) {
+/**
+ * Clean-processes the China Southern Kapok emblem into a crisp high-res canvas:
+ * - Removes faint bitmap edge halo speckles
+ * - Locks red petals to vivid official CSN Crimson (#ed1b2f)
+ * - Adds a crisp pure-white separation border (authentic to China Southern's tail fin!)
+ */
+function getRefinedKapokCanvas(kapokImg) {
+  if (!kapokImg) return null;
+  const cacheKey = 'csn_kapok_refined_v2';
+  if (emblemCache.has(cacheKey)) return emblemCache.get(cacheKey);
+
+  const outSize = 512;
+  const pad = 28;
+  // Step 1: Extract clean red-only silhouette mask from source bitmap
+  const maskCanvas = document.createElement('canvas');
+  maskCanvas.width = outSize;
+  maskCanvas.height = outSize;
+  const mCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
+  mCtx.imageSmoothingEnabled = true;
+  mCtx.imageSmoothingQuality = 'high';
+  mCtx.drawImage(kapokImg, pad, pad, outSize - pad * 2, outSize - pad * 2);
+
+  const imgData = mCtx.getImageData(0, 0, outSize, outSize);
+  const d = imgData.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], g = d[i + 1], b = d[i + 2], a = d[i + 3];
+    // Official red petals have strong R dominance over G/B; discard white interior & faint blue fringe
+    const redness = r - (g + b) * 0.5;
+    if (a < 20 || redness < 42) {
+      d[i + 3] = 0;
+    } else {
+      const alpha = Math.max(0, Math.min(1, (redness - 42) / 58)) * (a / 255);
+      d[i] = 237;   // #ed
+      d[i + 1] = 27; // #1b
+      d[i + 2] = 47; // #2f (Official China Southern Crimson)
+      d[i + 3] = Math.round(alpha * 255);
+    }
+  }
+  mCtx.putImageData(imgData, 0, 0);
+
+  // Step 2: Build pure-white outline stamp (16-angle radial dilation for razor-sharp smooth border)
+  const whiteCanvas = document.createElement('canvas');
+  whiteCanvas.width = outSize;
+  whiteCanvas.height = outSize;
+  const wCtx = whiteCanvas.getContext('2d');
+  wCtx.drawImage(maskCanvas, 0, 0);
+  wCtx.globalCompositeOperation = 'source-in';
+  wCtx.fillStyle = '#ffffff';
+  wCtx.fillRect(0, 0, outSize, outSize);
+
+  const finalCanvas = document.createElement('canvas');
+  finalCanvas.width = outSize;
+  finalCanvas.height = outSize;
+  const fCtx = finalCanvas.getContext('2d');
+  const outlineR = 7.5;
+  const dirs = 20;
+  for (let k = 0; k < dirs; k++) {
+    const ang = (k / dirs) * Math.PI * 2;
+    fCtx.drawImage(whiteCanvas, Math.cos(ang) * outlineR, Math.sin(ang) * outlineR);
+  }
+  fCtx.drawImage(maskCanvas, 0, 0);
+
+  emblemCache.set(cacheKey, finalCanvas);
+  return finalCanvas;
+}
+
+/**
+ * Composites the exact A350 black cockpit "Raccoon Mask" frame pixels from baseImage
+ * as crisp matte-satin jet black without touching glass panes.
+ */
+function compositeA350CockpitFrame(ctx, rCtx, baseImage, x0, y0, w, h, scale = SCALE) {
   if (!baseImage) return;
   const tmp = document.createElement('canvas');
-  const pw = Math.round(w * SCALE);
-  const ph = Math.round(h * SCALE);
+  const pw = Math.round(w * scale);
+  const ph = Math.round(h * scale);
   tmp.width = pw;
   tmp.height = ph;
   const tctx = tmp.getContext('2d', { willReadFrequently: true });
+  tctx.imageSmoothingEnabled = true;
+  tctx.imageSmoothingQuality = 'high';
   tctx.drawImage(baseImage, x0, y0, w, h, 0, 0, pw, ph);
+
   const imgData = tctx.getImageData(0, 0, pw, ph);
   const d = imgData.data;
   for (let i = 0; i < d.length; i += 4) {
     const r = d[i], g = d[i + 1], b = d[i + 2];
     const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-    // Also exclude flat medium-blue belly paint from original livery (keep neutral dark grey/black cockpit mask)
     const blueExcess = b - r;
-    if (luma >= lumaThresh || (blueExcess > 24 && luma > 85)) {
+    // Keep strictly the neutral dark black raccoon-mask frame (luma < 145)
+    if (luma >= 145 || blueExcess > 28) {
       d[i + 3] = 0;
     } else {
-      const alpha = Math.max(0, Math.min(1, (lumaThresh - luma) / 38));
+      const alpha = Math.max(0, Math.min(1, (145 - luma) / 48));
+      d[i] = 14;
+      d[i + 1] = 18;
+      d[i + 2] = 24;
       d[i + 3] = Math.round(alpha * 255);
     }
   }
   tctx.putImageData(imgData, 0, 0);
   ctx.drawImage(tmp, 0, 0, pw, ph, x0, y0, w, h);
+
+  if (rCtx) {
+    // Slightly satin-gloss black raccoon mask finish
+    const rTmp = document.createElement('canvas');
+    rTmp.width = pw;
+    rTmp.height = ph;
+    const rt = rTmp.getContext('2d');
+    rt.drawImage(tmp, 0, 0);
+    rt.globalCompositeOperation = 'source-in';
+    rt.fillStyle = '#383838'; // roughness ~0.22
+    rt.fillRect(0, 0, pw, ph);
+    rCtx.drawImage(rTmp, 0, 0, pw, ph, x0, y0, w, h);
+  }
 }
 
-function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
-  const { canvas, ctx } = createHiResCanvas(baseImage);
+/**
+ * Composites BOTH A350 3-pane cockpit windshield glass UV islands cleanly from baseImage's exact UV mask,
+ * replacing the low-res cyan texture with deep, unbroken, mirror-glossy tinted aviation cockpit glass
+ * (zero holes, zero belly-blue bleed!).
+ */
+function compositeA350CockpitGlass(ctx, rCtx, mCtx, baseImage, x0, y0, w, h, scale = SCALE, invertY = false) {
+  if (!baseImage) return;
+  const tmp = document.createElement('canvas');
+  const pw = Math.round(w * scale);
+  const ph = Math.round(h * scale);
+  tmp.width = pw;
+  tmp.height = ph;
+  const tctx = tmp.getContext('2d', { willReadFrequently: true });
+  tctx.imageSmoothingEnabled = true;
+  tctx.imageSmoothingQuality = 'high';
+  tctx.drawImage(baseImage, x0, y0, w, h, 0, 0, pw, ph);
 
-  // Exact official China Southern Airlines corporate colors (from official CSN emblem/wordmark)
-  const WHITE = '#f9fbfd';
+  const imgData = tctx.getImageData(0, 0, pw, ph);
+  const d = imgData.data;
+
+  // Build unbroken solid glass alpha mask (every non-white pixel in the cockpit glass UV island is glass!)
+  for (let py = 0; py < ph; py++) {
+    const vNorm = invertY ? 1.0 - py / Math.max(1, ph - 1) : py / Math.max(1, ph - 1);
+    for (let px = 0; px < pw; px++) {
+      const idx = (py * pw + px) * 4;
+      const r = d[idx], g = d[idx + 1], b = d[idx + 2];
+      const maxCh = Math.max(r, g, b);
+      const minCh = Math.min(r, g, b);
+      // White background has R,G,B all > 238; all cockpit glass & mullion pixels are darker or colored!
+      const isBg = minCh > 232 && maxCh - minCh < 14;
+      if (isBg) {
+        d[idx + 3] = 0;
+        continue;
+      }
+      const alpha = Math.max(0, Math.min(1, (242 - minCh) / 28));
+
+      // Sleek multi-tone obsidian-sapphire tinted aviation windshield gradient (top darker -> subtle sky band -> deep bottom)
+      const skySheen = Math.exp(-Math.pow((vNorm - 0.32) / 0.24, 2));
+      const baseR = 9 + skySheen * 24;
+      const baseG = 20 + skySheen * 46;
+      const baseB = 36 + skySheen * 72;
+
+      // Preserve subtle dark window mullion dividers where original image is very dark
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+      const mullionWeight = luma < 45 ? Math.max(0, Math.min(1, (45 - luma) / 25)) : 0;
+
+      d[idx] = Math.round(baseR * (1 - mullionWeight) + 10 * mullionWeight);
+      d[idx + 1] = Math.round(baseG * (1 - mullionWeight) + 13 * mullionWeight);
+      d[idx + 2] = Math.round(baseB * (1 - mullionWeight) + 18 * mullionWeight);
+      d[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+  tctx.putImageData(imgData, 0, 0);
+  ctx.drawImage(tmp, 0, 0, pw, ph, x0, y0, w, h);
+
+  // Ultra-glossy glass roughness & subtle specular metalness strictly over the glass silhouette
+  if (rCtx) {
+    const rTmp = document.createElement('canvas');
+    rTmp.width = pw;
+    rTmp.height = ph;
+    const rt = rTmp.getContext('2d');
+    rt.drawImage(tmp, 0, 0);
+    rt.globalCompositeOperation = 'source-in';
+    rt.fillStyle = '#101010'; // roughness ~0.06 mirror-gloss cockpit glass
+    rt.fillRect(0, 0, pw, ph);
+    rCtx.drawImage(rTmp, 0, 0, pw, ph, x0, y0, w, h);
+  }
+  if (mCtx) {
+    const mTmp = document.createElement('canvas');
+    mTmp.width = pw;
+    mTmp.height = ph;
+    const mt = mTmp.getContext('2d');
+    mt.drawImage(tmp, 0, 0);
+    mt.globalCompositeOperation = 'source-in';
+    mt.fillStyle = '#383838'; // subtle dielectric glass reflection boost
+    mt.fillRect(0, 0, pw, ph);
+    mCtx.drawImage(mTmp, 0, 0, pw, ph, x0, y0, w, h);
+  }
+}
+
+/**
+ * Draws a high-craft 4K Airbus A350 oval cabin window with beveled aluminum frame,
+ * recessed dark multi-tone glass, sky reflection glint & realistic randomized cabin shades.
+ */
+function drawA350HiResWindow(ctx, hCtx, rCtx, cx, cy, rx = 3.1, ry = 4.5, idxSeed = 0) {
+  // Subtle recessed dark bezel shadow
+  ctx.save();
+  ctx.fillStyle = 'rgba(130, 145, 162, 0.85)';
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx + 0.75, ry + 0.75, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Deep reflective tinted cabin glass
+  const g = ctx.createLinearGradient(cx, cy - ry, cx, cy + ry);
+  g.addColorStop(0.0, '#0a1424');
+  g.addColorStop(0.42, '#172d4a');
+  g.addColorStop(0.75, '#0c192b');
+  g.addColorStop(1.0, '#060c16');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Occasional partially drawn ivory cabin window shade for real-world airliner variety
+  const hash = Math.sin(idxSeed * 127.1 + cx * 3.7) * 43758.5453;
+  const frac = hash - Math.floor(hash);
+  if (frac > 0.76) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(cx, cy, rx - 0.25, ry - 0.25, 0, 0, Math.PI * 2);
+    ctx.clip();
+    const shadeH = frac > 0.91 ? ry * 1.45 : ry * 0.85;
+    ctx.fillStyle = 'rgba(218, 224, 232, 0.72)';
+    ctx.fillRect(cx - rx, cy - ry, rx * 2, shadeH);
+    ctx.restore();
+  }
+
+  // Crisp upper diagonal glass highlight
+  ctx.fillStyle = 'rgba(198, 226, 255, 0.34)';
+  ctx.beginPath();
+  ctx.ellipse(cx - rx * 0.28, cy - ry * 0.34, rx * 0.42, ry * 0.24, -0.35, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // Paired heightmap (raised bezel, recessed glass) & roughness map (glossy glass!)
+  if (hCtx) {
+    hCtx.fillStyle = '#9a9a9a';
+    hCtx.beginPath();
+    hCtx.ellipse(cx, cy, rx + 0.75, ry + 0.75, 0, 0, Math.PI * 2);
+    hCtx.fill();
+    hCtx.fillStyle = '#565656';
+    hCtx.beginPath();
+    hCtx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+    hCtx.fill();
+  }
+  if (rCtx) {
+    rCtx.fillStyle = '#141414'; // roughness ~0.08 ultra-glossy cabin glass
+    rCtx.beginPath();
+    rCtx.ellipse(cx, cy, rx + 0.2, ry + 0.2, 0, 0, Math.PI * 2);
+    rCtx.fill();
+  }
+}
+
+/**
+ * Draws a high-craft Airbus A350 passenger entry door with rounded recessed rubber seal,
+ * porthole window, metallic handle plate, warning strap & subtle airflow streak.
+ */
+function drawA350HiResDoor(ctx, hCtx, rCtx, cx, cy, w, h, inverted = false) {
+  const x = cx - w * 0.5;
+  const y = cy - h * 0.5;
+  const rad = 4.6;
+  const traceRoundRect = (c) => {
+    c.beginPath();
+    c.moveTo(x + rad, y);
+    c.lineTo(x + w - rad, y);
+    c.quadraticCurveTo(x + w, y, x + w, y + rad);
+    c.lineTo(x + w, y + h - rad);
+    c.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    c.lineTo(x + rad, y + h);
+    c.quadraticCurveTo(x, y + h, x, y + h - rad);
+    c.lineTo(x, y + rad);
+    c.quadraticCurveTo(x, y, x + rad, y);
+    c.closePath();
+  };
+
+  ctx.save();
+  // Clean rubber door gasket (zero messy smudging streaks)
+  traceRoundRect(ctx);
+  ctx.strokeStyle = 'rgba(46, 56, 70, 0.72)';
+  ctx.lineWidth = 1.25;
+  ctx.stroke();
+
+  // Subtle metallic handle recess & red slide-armed bar
+  const handleY = inverted ? cy + h * 0.08 : cy - h * 0.08;
+  ctx.fillStyle = 'rgba(136, 148, 164, 0.65)';
+  ctx.fillRect(cx - 3.4, handleY - 1.1, 6.8, 2.2);
+
+  // Door porthole window
+  const portY = inverted ? cy + h * 0.24 : cy - h * 0.24;
+  ctx.fillStyle = '#0c1b30';
+  ctx.beginPath();
+  ctx.ellipse(cx, portY, 2.4, 3.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(186, 200, 216, 0.8)';
+  ctx.lineWidth = 0.55;
+  ctx.stroke();
+
+  // Small red Airbus safety arrow stencil
+  const arrowY = inverted ? y + h - 3.8 : y + 3.8;
+  ctx.fillStyle = 'rgba(220, 38, 38, 0.80)';
+  ctx.fillRect(cx - 2.0, arrowY - 0.65, 4.0, 1.3);
+  ctx.restore();
+
+  if (hCtx) {
+    hCtx.save();
+    traceRoundRect(hCtx);
+    hCtx.strokeStyle = '#565656';
+    hCtx.lineWidth = 1.3;
+    hCtx.stroke();
+    hCtx.restore();
+  }
+  if (rCtx) {
+    rCtx.save();
+    traceRoundRect(rCtx);
+    rCtx.strokeStyle = '#b4b4b4';
+    rCtx.lineWidth = 1.6;
+    rCtx.stroke();
+    rCtx.restore();
+  }
+}
+
+/**
+ * Generates a full 4K Albedo + 2K Normal + 2K Roughness + 2K Metalness PBR texture suite
+ * for the China Southern Airlines Airbus A350-900 (B-309W).
+ */
+function paintChinaSouthernA350PBRPack(baseImage, kapokImg, wordmarkImg) {
+  const ALBEDO_SIZE = 4096;
+  const PBR_SIZE = 2048;
+
+  const { canvas: albedoCanvas, ctx, scale: albedoScale } = createHiResCanvas(baseImage, ALBEDO_SIZE);
+  const { canvas: heightCanvas, ctx: hCtx } = createHiResCanvas(null, PBR_SIZE);
+  const { canvas: roughCanvas, ctx: rCtx } = createHiResCanvas(null, PBR_SIZE);
+  const { canvas: metalCanvas, ctx: mCtx } = createHiResCanvas(null, PBR_SIZE);
+
+  // Initialize PBR base maps (neutral height 0.5, satin paint roughness ~0.40, subtle paint metalness ~0.09)
+  hCtx.fillStyle = '#808080';
+  hCtx.fillRect(0, 0, LOGICAL, LOGICAL);
+  rCtx.fillStyle = '#686868'; // ~0.41 balanced satin enamel
+  rCtx.fillRect(0, 0, LOGICAL, LOGICAL);
+  mCtx.fillStyle = '#181818'; // ~0.09 subtle pearl aviation paint
+  mCtx.fillRect(0, 0, LOGICAL, LOGICAL);
+
+  // Exact official China Southern Airlines corporate colors (calibrated for realistic sunlit PBR exposure)
+  const WHITE = '#f3f6fa';
   const CSN_BLUE_TOP = '#009be0';
   const CSN_BLUE = '#0093d0';
-  const CSN_BLUE_DEEP = '#0075b0';
+  const CSN_BLUE_DEEP = '#0072ad';
   const CSN_RED = '#ed1b2f';
   const CSN_NAVY = '#002052';
-  const AIRBUS_GREY = '#d5dce4';
+  const AIRBUS_GREY = '#ced6df';
+  const AIRBUS_COROGUARD = '#9aa4b0';
 
   // Exact 3D-to-UV seam offsets extracted directly from model/A350.glb vertex pairs:
-  //   Port (X-): v_aft = v_fwd + 617.15
-  //   Starboard (X+, inverted Y): v_stbd_fwd = 381.17 - v_port_fwd, v_stbd_aft = v_stbd_fwd + 614.68
   const PORT_SEAM_DV = 617.15;
   const STBD_MIRROR_SUM = 381.17;
   const STBD_SEAM_DV = 614.68;
@@ -1181,7 +1553,7 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
   const RED_BOT_P = 306.5;
   const BLUE_START_P = 309.8; // crisp 3.3px white separation pinstripe [306.5..309.8]
 
-  // 1. Repaint Forward & Aft Fuselage in Glossy Pure Aviation White
+  // 1. Repaint Forward & Aft Fuselage in Calibrated Satin Aviation White
   ctx.fillStyle = WHITE;
   ctx.fillRect(0, 0, 742, 435);
   ctx.fillRect(0, 520, 868, 504);
@@ -1199,7 +1571,6 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
   // Port & Starboard Forward belly (curves gracefully forward to the white radome tip around x=42)
   fillBlueBelly(44, BLUE_START_P, 742 - 44, 435 - BLUE_START_P, true);
   fillBlueBelly(44, 0, 742 - 44, toStbdFwd(BLUE_START_P), false);
-  // Smooth curved transition at nose radome lower chin (no harsh vertical chop!)
   ctx.fillStyle = CSN_BLUE;
   ctx.beginPath();
   ctx.moveTo(44, BLUE_START_P);
@@ -1219,7 +1590,7 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
   fillBlueBelly(0, toPortAft(BLUE_START_P), 868, 1024 - toPortAft(BLUE_START_P), true);
   fillBlueBelly(0, 520, 868, toStbdAft(BLUE_START_P) - 520, false);
 
-  // Graceful upward sky-blue sweep toward rear tailcone (stopping strictly ahead of metallic APU exhaust!)
+  // Graceful upward sky-blue sweep toward rear tailcone (stopping ahead of metallic APU exhaust)
   ctx.fillStyle = CSN_BLUE;
   ctx.beginPath();
   ctx.moveTo(620, toPortAft(BLUE_START_P));
@@ -1237,9 +1608,42 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
   ctx.closePath();
   ctx.fill();
 
-  // Subtle fuselage skin panel seams
-  drawFuselagePanelSeams(ctx, 130, 725, 18, 410, 58, 0.06);
-  drawFuselagePanelSeams(ctx, 24, 720, 550, 995, 58, 0.06);
+  // 2b. Authentic Smooth Carbon-Fiber Composite A350 Fuselage (NO ugly grid/plaid stripes!)
+  //     Only subtle real-world radome ring seam + starboard lower cargo doors!
+  ctx.save();
+  ctx.strokeStyle = 'rgba(42, 55, 70, 0.16)';
+  ctx.lineWidth = 0.75;
+  ctx.beginPath();
+  ctx.moveTo(54, 48);
+  ctx.lineTo(54, 336);
+  ctx.stroke();
+  hCtx.strokeStyle = '#6a6a6a';
+  hCtx.lineWidth = 0.9;
+  hCtx.beginPath();
+  hCtx.moveTo(54, 48);
+  hCtx.lineTo(54, 336);
+  hCtx.stroke();
+  ctx.restore();
+
+  // Starboard FWD & AFT Lower-Deck Cargo Bay Doors (subtle authentic A350-900 detail)
+  const drawCargoDoor = (x, y, w, h) => {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(12, 34, 62, 0.30)';
+    ctx.lineWidth = 0.85;
+    ctx.strokeRect(x, y, w, h);
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.45)';
+    for (let i = 1; i <= 4; i++) {
+      ctx.fillRect(x + (w * i) / 5 - 1.0, y + h * 0.5 - 0.6, 2.0, 1.2);
+    }
+    ctx.restore();
+
+    hCtx.strokeStyle = '#626262';
+    hCtx.lineWidth = 0.9;
+    hCtx.strokeRect(x, y, w, h);
+  };
+  drawCargoDoor(268, toStbdFwd(BLUE_START_P) - 34, 42, 24);
+  drawCargoDoor(218, toStbdAft(BLUE_START_P) - 32, 38, 22);
+  drawCargoDoor(332, toStbdAft(BLUE_START_P) - 28, 20, 18);
 
   // 3. Iconic China Southern Crimson Red Cheatline + Crisp White Separation Pinstripe
   const drawRedStripe = (x0, x1, yTop, yBot, taperNose = false, invertY = false) => {
@@ -1264,21 +1668,33 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
     ctx.restore();
   };
 
-  // Port FWD & AFT red cheatline (sweeps cleanly all the way forward under the cockpit to nose radome!)
   drawRedStripe(44, 742, RED_TOP_P, RED_BOT_P, true, false);
   drawRedStripe(0, 745, toPortAft(RED_TOP_P), toPortAft(RED_BOT_P), false, false);
-  // Starboard FWD & AFT red cheatline
   drawRedStripe(44, 742, toStbdFwd(RED_BOT_P), toStbdFwd(RED_TOP_P), true, true);
   drawRedStripe(0, 745, toStbdAft(RED_BOT_P), toStbdAft(RED_TOP_P), false, true);
 
-  // 4. Composite ONLY the iconic A350 Black Cockpit "Raccoon Mask" & APU Exhaust Cones (never chopping belly/red stripe!)
+  // 4. Composite ALL FOUR A350 Cockpit UV Islands (unbroken glossy 6-pane glass + crisp black Zorro raccoon mask!)
+  //    Exact verified A350.glb UV islands:
+  //      Stbd frame: (45,124)-(108,156), Stbd glass: (0,202)-(84,249)
+  //      Port frame: (35,230)-(114,290), Port glass: (0,367)-(86,400)
   if (baseImage) {
-    compositeDarkMaskRegion(ctx, baseImage, 0, 95, 125, 225, 165);
+    compositeA350CockpitFrame(ctx, rCtx, baseImage, 40, 118, 76, 44, albedoScale);
+    compositeA350CockpitFrame(ctx, rCtx, baseImage, 32, 226, 88, 68, albedoScale);
+    compositeA350CockpitGlass(ctx, rCtx, mCtx, baseImage, 0, 198, 90, 56, albedoScale, true);
+    compositeA350CockpitGlass(ctx, rCtx, mCtx, baseImage, 0, 362, 92, 44, albedoScale, false);
+
+    // Metallic APU exhaust cones
     ctx.drawImage(baseImage, 725, 690, 72, 42, 725, 690, 72, 42);
     ctx.drawImage(baseImage, 725, 858, 72, 42, 725, 858, 72, 42);
+    mCtx.fillStyle = '#d4d4d4';
+    mCtx.fillRect(725, 690, 72, 42);
+    mCtx.fillRect(725, 858, 72, 42);
+    rCtx.fillStyle = '#3c3c3c';
+    rCtx.fillRect(725, 690, 72, 42);
+    rCtx.fillRect(725, 858, 72, 42);
   }
 
-  // 5. Crisp Airbus A350-900 Large Oval Cabin Windows & Doors (100% 3D seam-matched!)
+  // 5. Crisp 4K Airbus A350-900 Large Oval Cabin Windows & Detailed Doors
   const fwdWinXs = [];
   for (let i = 0; i < 12; i++) fwdWinXs.push(226 + i * 13.4);
   for (let i = 0; i < 13; i++) fwdWinXs.push(450 + i * 12.6);
@@ -1290,25 +1706,24 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
   for (let i = 0; i < 6; i++) aftWinXs.push(373 + i * 11.4);
 
   // Port Forward windows & L1/L2 doors
-  for (const wx of fwdWinXs) drawOvalWindow(ctx, wx, WIN_P, 3.0, 4.4);
-  drawDoor(ctx, 180, WIN_P + 4, 23, 49, 'rgba(84, 96, 112, 0.78)', false);
-  drawDoor(ctx, 417, WIN_P + 4, 23, 49, 'rgba(84, 96, 112, 0.78)', false);
+  fwdWinXs.forEach((wx, i) => drawA350HiResWindow(ctx, hCtx, rCtx, wx, WIN_P, 3.1, 4.5, i + 1));
+  drawA350HiResDoor(ctx, hCtx, rCtx, 180, WIN_P + 4, 23, 49, false);
+  drawA350HiResDoor(ctx, hCtx, rCtx, 417, WIN_P + 4, 23, 49, false);
 
   // Starboard Forward windows & R1/R2 doors
-  for (const wx of fwdWinXs) drawOvalWindow(ctx, wx, toStbdFwd(WIN_P), 3.0, 4.4);
-  drawDoor(ctx, 180, toStbdFwd(WIN_P + 4), 23, 49, 'rgba(84, 96, 112, 0.78)', true);
-  drawDoor(ctx, 417, toStbdFwd(WIN_P + 4), 23, 49, 'rgba(84, 96, 112, 0.78)', true);
+  fwdWinXs.forEach((wx, i) => drawA350HiResWindow(ctx, hCtx, rCtx, wx, toStbdFwd(WIN_P), 3.1, 4.5, i + 41));
+  drawA350HiResDoor(ctx, hCtx, rCtx, 180, toStbdFwd(WIN_P + 4), 23, 49, true);
+  drawA350HiResDoor(ctx, hCtx, rCtx, 417, toStbdFwd(WIN_P + 4), 23, 49, true);
 
   // Port Aft windows & L3 door
-  for (const wx of aftWinXs) drawOvalWindow(ctx, wx, toPortAft(WIN_P), 3.0, 4.4);
-  drawDoor(ctx, 444, toPortAft(WIN_P + 4), 22, 48, 'rgba(84, 96, 112, 0.78)', false);
+  aftWinXs.forEach((wx, i) => drawA350HiResWindow(ctx, hCtx, rCtx, wx, toPortAft(WIN_P), 3.1, 4.5, i + 81));
+  drawA350HiResDoor(ctx, hCtx, rCtx, 444, toPortAft(WIN_P + 4), 22, 48, false);
 
   // Starboard Aft windows & R3 door
-  for (const wx of aftWinXs) drawOvalWindow(ctx, wx, toStbdAft(WIN_P), 3.0, 4.4);
-  drawDoor(ctx, 444, toStbdAft(WIN_P + 4), 22, 48, 'rgba(84, 96, 112, 0.78)', true);
+  aftWinXs.forEach((wx, i) => drawA350HiResWindow(ctx, hCtx, rCtx, wx, toStbdAft(WIN_P), 3.1, 4.5, i + 121));
+  drawA350HiResDoor(ctx, hCtx, rCtx, 444, toStbdAft(WIN_P + 4), 22, 48, true);
 
   // 6. Authentic Official China Southern A350-900 Forward Titles ("中国南方航空" + "CHINA SOUTHERN" + 五星红旗)
-  // Port Forward branding (between L1=180 & L2=417; flag behind L2=417) + crisp nose type stencil
   if (wordmarkImg) {
     ctx.drawImage(wordmarkImg, 212, 234, 186, 44);
   }
@@ -1320,7 +1735,6 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
   ctx.textAlign = 'left';
   ctx.fillText('AIRBUS A350-900', 112, 294);
 
-  // Starboard Forward branding: rotate wordmark & flag around their OWN X centers so both sit in exact R1..R2 & post-R2 bays!
   if (wordmarkImg) {
     ctx.save();
     ctx.translate(305, STBD_MIRROR_SUM * 0.5);
@@ -1336,7 +1750,6 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
   drawChinaFlag(ctx, 448, 253, 33, 22);
   ctx.restore();
 
-  // Starboard nose type stencil
   ctx.save();
   ctx.translate(142, toStbdFwd(294));
   ctx.rotate(Math.PI);
@@ -1347,7 +1760,7 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
   ctx.fillText('AIRBUS A350-900', 0, 0);
   ctx.restore();
 
-  // Aft registration "B-309W" (authentic China Southern standard-livery A350-900!)
+  // Aft registration "B-309W"
   ctx.font = '700 13.5px "Segoe UI", Arial, sans-serif';
   ctx.fillStyle = CSN_NAVY;
   ctx.textBaseline = 'middle';
@@ -1364,17 +1777,24 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
   ctx.fillText('B-309W', 0, 0);
   ctx.restore();
 
-  // 7. Vertical Stabilizer (FIN_L Port & FIN_R Starboard: U=682..1024, V=410..598 — full root coverage, zero black gap!)
-  //    Vibrant Official China Southern Sky Blue (#0093d0) with centered Official Red Kapok Flower (with crisp white outline)!
+  // 7. Vertical Stabilizer (FIN_L Port & FIN_R Starboard: U=682..1024, V=410..598)
+  //    Silky-smooth vibrant China Southern Azure Blue (ZERO horizontal stripes!) +
+  //    Refined high-res Kapok Blossom with crisp pure-white border + metallic leading-edge strip!
   ctx.save();
-  const finGrad = ctx.createLinearGradient(740, 415, 1020, 595);
-  finGrad.addColorStop(0.0, CSN_BLUE_TOP);
-  finGrad.addColorStop(0.55, CSN_BLUE);
-  finGrad.addColorStop(1.0, CSN_BLUE_DEEP);
+  const finGrad = ctx.createLinearGradient(760, 415, 1005, 590);
+  finGrad.addColorStop(0.0, '#00a3e8');
+  finGrad.addColorStop(0.50, '#0090d2');
+  finGrad.addColorStop(1.0, '#006ca6');
   ctx.fillStyle = finGrad;
   ctx.fillRect(682, 410, 342, 188);
 
-  // Port Tail Fin (FIN_L exact trapezoid: (771,555)-(865,553)-(911,431)-(872,436), optical center -> (844, 508))
+  // Glossy painted finish on tail fin
+  rCtx.fillStyle = '#5c5c5c'; // ~0.36 sleek gloss azure lacquer
+  rCtx.fillRect(682, 410, 342, 188);
+
+  const refinedKapok = getRefinedKapokCanvas(kapokImg) || kapokImg;
+
+  // Port Tail Fin Kapok Emblem (larger, bolder, crisp white contour on clean azure blue!)
   ctx.save();
   ctx.beginPath();
   ctx.moveTo(768, 576);
@@ -1383,10 +1803,10 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
   ctx.lineTo(868, 433);
   ctx.closePath();
   ctx.clip();
-  drawKapokStamp(ctx, kapokImg, 844, 508, 68, 69, 0);
+  drawKapokStamp(ctx, refinedKapok, 843, 504, 82, 83, 0);
   ctx.restore();
 
-  // Starboard Tail Fin (FIN_R exact trapezoid: (876,571)-(970,567)-(1015,444)-(975,450), optical center -> (948, 523))
+  // Starboard Tail Fin Kapok Emblem
   ctx.save();
   ctx.beginPath();
   ctx.moveTo(873, 592);
@@ -1395,23 +1815,50 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
   ctx.lineTo(971, 447);
   ctx.closePath();
   ctx.clip();
-  drawKapokStamp(ctx, kapokImg, 948, 523, 68, 69, 0);
+  drawKapokStamp(ctx, refinedKapok, 947, 519, 82, 83, 0);
   ctx.restore();
 
-  // Subtle rudder hinge seam lines strictly along real rudder hinge (~72% chord on each fin)
-  ctx.strokeStyle = 'rgba(0, 48, 86, 0.30)';
-  ctx.lineWidth = 0.75;
+  // Sleek metallic silver-aluminum anti-erosion leading edge strip along both fin leading edges
+  ctx.save();
+  ctx.strokeStyle = 'rgba(226, 234, 242, 0.85)';
+  ctx.lineWidth = 2.2;
+  ctx.beginPath();
+  ctx.moveTo(771, 558);
+  ctx.lineTo(872, 434);
+  ctx.moveTo(876, 574);
+  ctx.lineTo(975, 448);
+  ctx.stroke();
+  mCtx.strokeStyle = '#cccccc';
+  mCtx.lineWidth = 2.6;
+  mCtx.beginPath();
+  mCtx.moveTo(771, 558);
+  mCtx.lineTo(872, 434);
+  mCtx.moveTo(876, 574);
+  mCtx.lineTo(975, 448);
+  mCtx.stroke();
+  ctx.restore();
+
+  // Single clean rudder hinge seam line (subtle Albedo + clean Normal groove)
+  ctx.strokeStyle = 'rgba(0, 36, 70, 0.34)';
+  ctx.lineWidth = 0.85;
   ctx.beginPath();
   ctx.moveTo(840, 554);
   ctx.lineTo(899, 432);
   ctx.moveTo(944, 568);
   ctx.lineTo(1003, 445);
   ctx.stroke();
+
+  hCtx.strokeStyle = '#505050';
+  hCtx.lineWidth = 1.1;
+  hCtx.beginPath();
+  hCtx.moveTo(840, 554);
+  hCtx.lineTo(899, 432);
+  hCtx.moveTo(944, 568);
+  hCtx.lineTo(1003, 445);
+  hCtx.stroke();
   ctx.restore();
 
-  // 8. A350 Curved Blended Winglets (Sharklets):
-  //    Inner sharklet blade UV island (U=856..1016, V=718..770) painted authentic vibrant China Southern Sky Blue!
-  //    Outer tip edge (U=737..826, V=0..115) kept crisp Airbus Light Grey/White so zero bleed hits the wing!
+  // 8. A350 Curved Blended Winglets (Sharklets)
   ctx.fillStyle = AIRBUS_GREY;
   ctx.fillRect(737, 0, 90, 115);
 
@@ -1421,13 +1868,13 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
   ctx.fillStyle = wlInGrad;
   ctx.fillRect(856, 718, 160, 52);
 
-  // 9. Rolls-Royce Trent XWB Engine Cowlings (U=712..810, V=138..318) -> Glossy Pure White preserving burnt exhaust!
+  // 9. Rolls-Royce Trent XWB Engine Cowlings (U=712..810, V=138..318) -> Satin White + Cowling Latches & Warning Triangles
   ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0); // work in raw 2048px canvas space
-  const ex0 = Math.round(712 * SCALE);
-  const ey0 = Math.round(138 * SCALE);
-  const ew = Math.round(98 * SCALE);
-  const eh = Math.round(180 * SCALE);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const ex0 = Math.round(712 * albedoScale);
+  const ey0 = Math.round(138 * albedoScale);
+  const ew = Math.round(98 * albedoScale);
+  const eh = Math.round(180 * albedoScale);
   const engData = ctx.getImageData(ex0, ey0, ew, eh);
   const ed = engData.data;
   for (let py = 0; py < eh; py++) {
@@ -1437,21 +1884,91 @@ function paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg) {
       const isSlateBlue = b > r + 18 && b > 80 && b < 155 && r > 35 && r < 95 && g > 55 && g < 120;
       if (isSlateBlue) {
         const t = px / ew;
-        const shade = Math.round(240 + Math.sin(t * Math.PI) * 13);
+        const shade = Math.round(234 + Math.sin(t * Math.PI) * 12);
         ed[idx] = shade;
-        ed[idx + 1] = Math.min(255, shade + 2);
-        ed[idx + 2] = Math.min(255, shade + 4);
+        ed[idx + 1] = Math.min(250, shade + 2);
+        ed[idx + 2] = Math.min(252, shade + 4);
       }
     }
   }
   ctx.putImageData(engData, ex0, ey0);
   ctx.restore();
 
-  // 10. Horizontal Stabilizers (strictly V >= 785: U=905..1024, V=785..1024) -> Clean Airbus Light Metallic Grey
+  // Add realistic Trent XWB cowl access seams + red intake warning chevron
+  ctx.save();
+  ctx.strokeStyle = 'rgba(42, 54, 68, 0.28)';
+  ctx.lineWidth = 0.8;
+  ctx.beginPath();
+  ctx.moveTo(726, 154);
+  ctx.lineTo(726, 304);
+  ctx.moveTo(758, 154);
+  ctx.lineTo(758, 304);
+  ctx.stroke();
+  hCtx.strokeStyle = '#505050';
+  hCtx.lineWidth = 1.1;
+  hCtx.beginPath();
+  hCtx.moveTo(726, 154);
+  hCtx.lineTo(726, 304);
+  hCtx.moveTo(758, 154);
+  hCtx.lineTo(758, 304);
+  hCtx.stroke();
+
+  // Red "JET INTAKE" warning triangles on both sides of Trent XWB nacelle
+  ctx.fillStyle = '#dc2626';
+  for (const wy of [195, 268]) {
+    ctx.beginPath();
+    ctx.moveTo(736, wy);
+    ctx.lineTo(745, wy - 3.2);
+    ctx.lineTo(745, wy + 3.2);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // 10. Horizontal Stabilizers (strictly V >= 785: U=905..1024, V=785..1024)
+  //     Clean Airbus Light Metallic Grey + darker Coroguard box + panel seams & elevator hinge
+  ctx.save();
   ctx.fillStyle = AIRBUS_GREY;
   ctx.fillRect(905, 785, 119, 239);
+  ctx.fillStyle = AIRBUS_COROGUARD;
+  ctx.globalAlpha = 0.42;
+  ctx.fillRect(932, 810, 44, 190);
+  ctx.globalAlpha = 1.0;
 
-  return canvas;
+  // Metallic silver leading-edge strip on horizontal stabilizers
+  ctx.fillStyle = '#dde5ee';
+  ctx.fillRect(905, 785, 12, 239);
+  mCtx.fillStyle = '#c8c8c8';
+  mCtx.fillRect(905, 785, 12, 239);
+  rCtx.fillStyle = '#383838';
+  rCtx.fillRect(905, 785, 12, 239);
+
+  // Panel lines & elevator hinge seam
+  ctx.strokeStyle = 'rgba(42, 54, 68, 0.24)';
+  ctx.lineWidth = 0.75;
+  ctx.beginPath();
+  ctx.moveTo(980, 785);
+  ctx.lineTo(980, 1024);
+  for (let hy = 820; hy < 1015; hy += 32) {
+    ctx.moveTo(905, hy);
+    ctx.lineTo(1024, hy);
+  }
+  ctx.stroke();
+
+  hCtx.strokeStyle = '#505050';
+  hCtx.lineWidth = 1.1;
+  hCtx.beginPath();
+  hCtx.moveTo(980, 785);
+  hCtx.lineTo(980, 1024);
+  hCtx.stroke();
+
+  // Matte-satin composite roughness on horizontal stabilizers
+  rCtx.fillStyle = '#8a8a8a';
+  rCtx.fillRect(917, 785, 107, 239);
+  ctx.restore();
+
+  const normalCanvas = bakeNormalCanvasFromHeight(heightCanvas, 1.15);
+  return { albedoCanvas, normalCanvas, roughCanvas, metalCanvas };
 }
 
 // ============================================================================
@@ -1508,10 +2025,10 @@ export async function applyAirlineLivery(wrapper, aircraftId, size, { useNoLogo 
     for (const mesh of meshes) {
       const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
       mat.map = portTex;
-      mat.roughness = 0.30;
-      mat.metalness = 0.30;
+      mat.roughness = 0.34;
+      mat.metalness = 0.26;
       mat.envMap = envMap;
-      mat.envMapIntensity = 0.78;
+      mat.envMapIntensity = 0.48;
       mat.needsUpdate = true;
 
       if (!stbdMat) {
@@ -1538,10 +2055,10 @@ export async function applyAirlineLivery(wrapper, aircraftId, size, { useNoLogo 
     for (const mesh of meshes) {
       const mat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
       mat.map = portTex;
-      mat.roughness = 0.34;
+      mat.roughness = 0.38;
       mat.metalness = 0.14;
       mat.envMap = envMap;
-      mat.envMapIntensity = 0.62;
+      mat.envMapIntensity = 0.42;
       mat.needsUpdate = true;
 
       if (!stbdMat) {
@@ -1562,10 +2079,10 @@ export async function applyAirlineLivery(wrapper, aircraftId, size, { useNoLogo 
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const m of mats) {
         m.map = liveryTex;
-        m.roughness = 0.34;
+        m.roughness = 0.38;
         m.metalness = 0.10;
         m.envMap = envMap;
-        m.envMapIntensity = 0.58;
+        m.envMapIntensity = 0.42;
         m.needsUpdate = true;
       }
     }
@@ -1574,17 +2091,32 @@ export async function applyAirlineLivery(wrapper, aircraftId, size, { useNoLogo 
       loadImage(chinaSouthernKapokUrl),
       loadImage(chinaSouthernWordmarkUrl),
     ]);
-    const liveryCanvas = paintChinaSouthernA350Canvas(baseImage, kapokImg, wordmarkImg);
-    const liveryTex = makeCanvasTexture(liveryCanvas);
+    const { albedoCanvas, normalCanvas, roughCanvas, metalCanvas } = paintChinaSouthernA350PBRPack(
+      baseImage,
+      kapokImg,
+      wordmarkImg,
+    );
+    const liveryTex = makeCanvasTexture(albedoCanvas, { linear: false, anisotropy: 16 });
+    const normalTex = makeCanvasTexture(normalCanvas, { linear: true, anisotropy: 8 });
+    const roughTex = makeCanvasTexture(roughCanvas, { linear: true, anisotropy: 8 });
+    const metalTex = makeCanvasTexture(metalCanvas, { linear: true, anisotropy: 8 });
 
     for (const mesh of meshes) {
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (const m of mats) {
         m.map = liveryTex;
-        m.roughness = 0.32;
-        m.metalness = 0.12;
+        m.normalMap = normalTex;
+        m.normalScale = new THREE.Vector2(0.28, 0.28);
+        m.roughnessMap = roughTex;
+        m.roughness = 1.0; // modulated cleanly by roughTex (0.08 glass .. 0.41 paint .. 0.54 wing)
+        m.metalnessMap = metalTex;
+        m.metalness = 1.0; // modulated cleanly by metalTex (0.09 paint .. 0.82 bare metal)
         m.envMap = envMap;
-        m.envMapIntensity = 0.62;
+        m.envMapIntensity = 0.44;
+        if (m.isMeshPhysicalMaterial) {
+          m.clearcoat = 0.34;
+          m.clearcoatRoughness = 0.22;
+        }
         m.needsUpdate = true;
       }
     }

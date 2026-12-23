@@ -1,71 +1,143 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { DEG2RAD } from './geo.js';
+import { VolumetricClouds } from './VolumetricClouds.js';
+import { createAerialPerspectiveUniforms } from '../rendering/AerialPerspective.js';
 
 /**
  * Manages time-of-day sky lighting (Dawn / Day / Dusk / Night),
  * weather simulation (Clear / Overcast / Rain / Snow / High Wind),
- * volumetric billboard clouds, precipitation particles, stars, and wind vectors.
+ * GPU raymarched volumetric clouds (with sprite fallback on low preset),
+ * dual-range texel-snapped shadows, real-sky PMREM reflections,
+ * directional Rayleigh/Mie aerial perspective haze, precipitation particles, stars, and wind vectors.
  */
 export class EnvironmentManager {
-  constructor(scene, renderer) {
+  constructor(scene, renderer, qualityPreset = null) {
     this.scene = scene;
     this.renderer = renderer;
     this.skyPresets = null;
+    this.quality = qualityPreset || {
+      id: 'high',
+      enableCsm: true,
+      csmMapSize: 2048,
+      csmMaxFar: 3200,
+      cloudMode: 'volumetric',
+      cloudSteps: 32,
+    };
 
     this.timeOfDay = 'day'; // 'dawn' | 'day' | 'dusk' | 'night'
     this.weather = 'clear'; // 'clear' | 'overcast' | 'rain' | 'snow' | 'wind'
+
+    // Shared directional aerial-perspective uniforms patched onto terrain, buildings & airport materials
+    this.aerialUniforms = createAerialPerspectiveUniforms();
 
     // Sky shader dome
     this.sky = new Sky();
     this.sky.scale.setScalar(450000);
     this.scene.add(this.sky);
-    this.sunVec = new THREE.Vector3();
+    this.sunVec = new THREE.Vector3(0.3, 0.8, 0.5).normalize();
 
-    // Lighting
+    // Primary sharp near-field sun shadow (texel-snapped around player aircraft)
     this.sunLight = new THREE.DirectionalLight(0xffffff, 3.0);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
-    // Tight shadow frustum centered on player aircraft (700m along sun ray) for sharp, acne-free fuselage/runway shadows
-    this.sunLight.shadow.camera.near = 180;
-    this.sunLight.shadow.camera.far = 1500;
-    const d = 200;
+    this.sunLight.shadow.camera.near = 120;
+    this.sunLight.shadow.camera.far = 1800;
+    const d = 220;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.00025;
+    this.sunLight.shadow.bias = -0.00022;
     this.sunLight.shadow.normalBias = 0.22;
     this.sunLight.shadow.radius = 2.0;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
+    // Secondary wide-field architectural/landscape shadow (covers airport terminals & nearby skyline)
+    this.wideShadowLight = new THREE.DirectionalLight(0xffffff, 0.9);
+    this.wideShadowLight.castShadow = true;
+    this.wideShadowLight.shadow.mapSize.set(2048, 2048);
+    this.wideShadowLight.shadow.camera.near = 200;
+    this.wideShadowLight.shadow.camera.far = 6500;
+    const wd = 1650;
+    this.wideShadowLight.shadow.camera.left = -wd;
+    this.wideShadowLight.shadow.camera.right = wd;
+    this.wideShadowLight.shadow.camera.top = wd;
+    this.wideShadowLight.shadow.camera.bottom = -wd;
+    this.wideShadowLight.shadow.bias = -0.00045;
+    this.wideShadowLight.shadow.normalBias = 0.85;
+    this.wideShadowLight.shadow.radius = 2.5;
+    this.scene.add(this.wideShadowLight);
+    this.scene.add(this.wideShadowLight.target);
+
+    this._baseSunIntensity = 3.0;
+    this._shadowRight = new THREE.Vector3();
+    this._shadowUp = new THREE.Vector3();
+    this._worldUp = new THREE.Vector3(0, 1, 0);
+    this._tmpVec = new THREE.Vector3();
+
     this.hemiLight = new THREE.HemisphereLight(0x8ec5fc, 0x4c5448, 0.9);
     this.scene.add(this.hemiLight);
 
-    // Very subtle opposite-side fill light so shaded fuselage details stay readable without brightening ground
+    // Subtle opposite-side fill light so shaded fuselage details stay readable without brightening ground
     this.fillLight = new THREE.DirectionalLight(0xb8d4f0, 0.18);
     this.fillLight.position.set(-300, 180, -300);
     this.scene.add(this.fillLight);
 
-    // Controlled LDR sky-gradient PMREM environment map used ONLY on aircraft materials (never on terrain/ground!)
+    // Controlled atmospheric sky-gradient PMREM environment map (zenith -> horizon -> sun glow -> ground bounce)
+    // Strictly bounded radiance prevents raw Sky shader HDR blow-out on white aircraft paint while giving
+    // crisp colored reflections on ClearCoat fuselages, terminal glass & wet rain runways.
     this.pmrem = new THREE.PMREMGenerator(this.renderer);
     this.pmrem.compileEquirectangularShader();
     this.envRenderTarget = null;
     this.aircraftEnvMap = null;
     this._envScene = new THREE.Scene();
-    const envTopGeo = new THREE.SphereGeometry(200, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.52);
-    this._envSkyMat = new THREE.MeshBasicMaterial({ color: 0x6286ad, side: THREE.BackSide });
-    this._envScene.add(new THREE.Mesh(envTopGeo, this._envSkyMat));
-    const envBotGeo = new THREE.SphereGeometry(200, 24, 16, 0, Math.PI * 2, Math.PI * 0.48, Math.PI * 0.52);
-    this._envBounceMat = new THREE.MeshBasicMaterial({ color: 0x303842, side: THREE.BackSide });
-    this._envScene.add(new THREE.Mesh(envBotGeo, this._envBounceMat));
-    // Soft sun highlight disc inside LDR env sphere for gentle curved fuselage highlight
-    this._envSunDisc = new THREE.Mesh(
-      new THREE.SphereGeometry(18, 12, 12),
-      new THREE.MeshBasicMaterial({ color: 0xcfdbe6 }),
-    );
-    this._envScene.add(this._envSunDisc);
+    this._envUniforms = {
+      uZenithColor: { value: new THREE.Color('#3a6ea5') },
+      uHorizonColor: { value: new THREE.Color('#8cb4d8') },
+      uGroundColor: { value: new THREE.Color('#283038') },
+      uSunColor: { value: new THREE.Color('#fff2d6') },
+      uSunDir: { value: new THREE.Vector3(0.4, 0.7, 0.5).normalize() },
+      uSunGlowStrength: { value: 0.75 },
+    };
+    const envDomeMat = new THREE.ShaderMaterial({
+      uniforms: this._envUniforms,
+      side: THREE.BackSide,
+      depthWrite: false,
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uZenithColor;
+        uniform vec3 uHorizonColor;
+        uniform vec3 uGroundColor;
+        uniform vec3 uSunColor;
+        uniform vec3 uSunDir;
+        uniform float uSunGlowStrength;
+        varying vec3 vDir;
+        void main() {
+          vec3 d = normalize(vDir);
+          vec3 col;
+          if (d.y >= 0.0) {
+            float t = pow(clamp(d.y, 0.0, 1.0), 0.55);
+            col = mix(uHorizonColor, uZenithColor, t);
+          } else {
+            float t = pow(clamp(-d.y, 0.0, 1.0), 0.45);
+            col = mix(uHorizonColor * 0.55, uGroundColor, t);
+          }
+          float sunDot = max(dot(d, normalize(uSunDir)), 0.0);
+          float halo = pow(sunDot, 12.0) * 0.35 + pow(sunDot, 120.0) * 1.15;
+          col += uSunColor * halo * uSunGlowStrength;
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    this._envScene.add(new THREE.Mesh(new THREE.SphereGeometry(200, 32, 20), envDomeMat));
 
     this.fog = new THREE.FogExp2(0xbfd9f2, 0.000014);
     this.scene.fog = this.fog;
@@ -73,7 +145,10 @@ export class EnvironmentManager {
     // Night stars
     this._createStarfield();
 
-    // Cloud & precipitation systems
+    // GPU Raymarched Volumetric Clouds (primary on medium/high/ultra)
+    this.volumetricClouds = new VolumetricClouds(this.scene);
+
+    // Legacy sprite cloud field (kept as zero-cost fallback for 'low' quality preset)
     this.cloudGroup = new THREE.Group();
     this.scene.add(this.cloudGroup);
     this.clouds = [];
@@ -91,6 +166,57 @@ export class EnvironmentManager {
     this.turbulenceLevel = 0.08;
     this.windOverride = null; // Optional { fromDeg, speedMs, turbulence } for crosswind training
     this.elapsed = 0;
+
+    // Optional hooks
+    this.onEnvMapUpdated = null;
+    this.onTailLightingUpdated = null;
+    this.onAtmosphereChanged = null;
+
+    this.applyQuality(this.quality);
+  }
+
+  applyQuality(qualityPreset) {
+    if (!qualityPreset) return;
+    this.quality = qualityPreset;
+
+    const useVolumetric = qualityPreset.cloudMode !== 'sprites';
+    this.volumetricClouds.setEnabled(useVolumetric);
+    this.volumetricClouds.setSteps(qualityPreset.cloudSteps || 32);
+    this.cloudGroup.visible = !useVolumetric;
+
+    // Shadow resolution & dual-range cascade toggle
+    const mapSize = qualityPreset.csmMapSize || 2048;
+    if (this.sunLight.shadow.mapSize.width !== mapSize) {
+      this.sunLight.shadow.mapSize.set(mapSize, mapSize);
+      if (this.sunLight.shadow.map) {
+        this.sunLight.shadow.map.dispose();
+        this.sunLight.shadow.map = null;
+      }
+    }
+    const useWide = Boolean(qualityPreset.enableCsm);
+    this.wideShadowLight.visible = useWide;
+    this.wideShadowLight.castShadow = useWide;
+    const wideHalf = Math.max(900, Math.min(2400, (qualityPreset.csmMaxFar || 3200) * 0.52));
+    this.wideShadowLight.shadow.camera.left = -wideHalf;
+    this.wideShadowLight.shadow.camera.right = wideHalf;
+    this.wideShadowLight.shadow.camera.top = wideHalf;
+    this.wideShadowLight.shadow.camera.bottom = -wideHalf;
+    this.wideShadowLight.shadow.camera.updateProjectionMatrix();
+
+    this._syncSunLightSplit();
+  }
+
+  _syncSunLightSplit() {
+    const total = this._baseSunIntensity;
+    if (this.wideShadowLight.visible && this.timeOfDay !== 'night') {
+      // Split 68% near sharp shadow + 32% wide architectural/city shadow (100% total illumination)
+      this.sunLight.intensity = total * 0.68;
+      this.wideShadowLight.intensity = total * 0.32;
+      this.wideShadowLight.color.copy(this.sunLight.color);
+    } else {
+      this.sunLight.intensity = total;
+      this.wideShadowLight.intensity = 0;
+    }
   }
 
   async init() {
@@ -257,15 +383,18 @@ export class EnvironmentManager {
     };
     const base = { ...(presetMap[this.timeOfDay] || this.skyPresets.noon) };
 
-    // Fine-tune Dawn so it feels distinct from Day (warm golden-rose low sun)
+    // Fine-tune Dawn so it feels distinct from Day (warm golden-apricot low sun vs crisp cool morning sky shadows)
     if (this.timeOfDay === 'dawn') {
-      base.sunElevationDeg = 7.5;
+      base.sunElevationDeg = 7.2;
       base.sunAzimuthDeg = 92;
-      base.turbidity = 6.2;
-      base.rayleigh = 2.4;
-      base.sunColor = '#ffd8a8';
-      base.hemiSkyColor = '#93c5fd';
-      base.fogColor = '#d8c9d4';
+      base.turbidity = 4.4;
+      base.rayleigh = 2.2;
+      base.mieCoefficient = 0.0055;
+      base.mieDirectionalG = 0.90;
+      base.sunColor = '#ffc884';
+      base.hemiSkyColor = '#6da5ea';
+      base.hemiGroundColor = '#283447';
+      base.fogColor = '#b4cce8';
     }
 
     // Weather modifiers on top of Time of Day
@@ -345,21 +474,32 @@ export class EnvironmentManager {
 
     // Apply Lights & Fog (balanced natural exposure; avoid over-brightening ground or white paint)
     this.sunLight.color.set(base.sunColor);
-    this.sunLight.intensity = base.sunIntensity * sunMult;
+    this._baseSunIntensity = base.sunIntensity * sunMult;
+    this._syncSunLightSplit();
     this.hemiLight.color.set(base.hemiSkyColor);
     this.hemiLight.groundColor.set(base.hemiGroundColor);
-    this.hemiLight.intensity = base.hemiIntensity * (this.weather === 'rain' ? 0.82 : 1.0);
+    // Gentle sky-dome ambient lift at twilight keeps PBR normal-mapped terrain readable without brightening daytime white paint
+    const hemiBoost = this.timeOfDay === 'dusk' || this.timeOfDay === 'dawn' ? 1.24 : this.timeOfDay === 'night' ? 1.12 : 1.0;
+    this.hemiLight.intensity = base.hemiIntensity * hemiBoost * (this.weather === 'rain' ? 0.85 : 1.0);
 
-    // Very subtle fill light opposite sun azimuth
+    // Cool sky-bounce fill light opposite sun azimuth creates photographic warm-vs-cool contrast & airiness
     const fillDir = this.sunVec.clone().normalize();
     this.fillLight.position.set(-fillDir.x * 400, Math.max(140, fillDir.y * 260), -fillDir.z * 400);
-    this.fillLight.color.set(this.timeOfDay === 'dusk' ? '#e8b694' : this.timeOfDay === 'night' ? '#2c4474' : '#b8d4ee');
+    this.fillLight.color.set(
+      this.timeOfDay === 'dusk'
+        ? '#6c92d0'
+        : this.timeOfDay === 'dawn'
+          ? '#7cb0ec'
+          : this.timeOfDay === 'night'
+            ? '#2a457a'
+            : '#8ec0f6',
+    );
     this.fillLight.intensity =
-      this.timeOfDay === 'night' ? 0.08 : (this.weather === 'rain' ? 0.12 : 0.16);
+      this.timeOfDay === 'night' ? 0.09 : (this.weather === 'rain' ? 0.14 : 0.22);
 
     const fogCol = new THREE.Color(base.fogColor);
     if (this.weather === 'overcast' || this.weather === 'rain') {
-      fogCol.lerp(new THREE.Color(this.timeOfDay === 'night' ? 0x101828 : 0x8e9eab), 0.55);
+      fogCol.lerp(new THREE.Color(this.timeOfDay === 'night' ? 0x101828 : 0x8a9cad), 0.55);
     } else if (this.weather === 'snow') {
       fogCol.lerp(new THREE.Color(this.timeOfDay === 'night' ? 0x1a2438 : 0xd5e1ed), 0.6);
     }
@@ -367,7 +507,24 @@ export class EnvironmentManager {
     this.fog.density = base.fogDensity * fogMult;
     this.renderer.toneMappingExposure = base.exposure;
 
-    // Generate soft controlled LDR environment map for aircraft ONLY (keep scene.environment = null so terrain has zero glare!)
+    // Sync shared Directional Aerial Perspective uniforms for terrain, cities & airports
+    this.aerialUniforms.uSunDir.value.copy(this.sunVec).normalize();
+    if (this.timeOfDay === 'dusk') {
+      this.aerialUniforms.uSunScatterColor.value.set('#ffaa5e');
+      this.aerialUniforms.uAerialStrength.value = this.weather === 'rain' ? 0.35 : 0.92;
+    } else if (this.timeOfDay === 'dawn') {
+      this.aerialUniforms.uSunScatterColor.value.set('#ffd29b');
+      this.aerialUniforms.uAerialStrength.value = this.weather === 'rain' ? 0.35 : 0.78;
+    } else if (this.timeOfDay === 'night') {
+      this.aerialUniforms.uSunScatterColor.value.set('#223456');
+      this.aerialUniforms.uAerialStrength.value = 0.25;
+    } else {
+      this.aerialUniforms.uSunScatterColor.value.set('#fff1d6');
+      this.aerialUniforms.uAerialStrength.value =
+        this.weather === 'overcast' || this.weather === 'rain' ? 0.22 : 0.58;
+    }
+
+    // Generate atmospheric gradient PMREM environment map for aircraft, glass & wet runways
     this._updateEnvironmentMap(base, sunMult);
 
     // Sync subtle vertical-stabilizer sky-bounce / night logo-light illumination with atmosphere
@@ -400,47 +557,85 @@ export class EnvironmentManager {
             ? 0.12
             : 0;
 
-    // Clouds appearance
-    this.cloudMaterials[0].opacity = cloudOpacity;
-    this.cloudMaterials[0].color.copy(cloudTint);
-    this.cloudMaterials[1].opacity = cloudOpacity * 0.55;
-    this.cloudMaterials[1].color.copy(cloudTint);
-    for (const sp of this.clouds) {
-      sp.position.y = Math.max(650, sp.userData.baseAlt + cloudAltOffset);
+    // Volumetric clouds + legacy sprite fallback appearance
+    this.volumetricClouds.applyAtmosphere({
+      timeOfDay: this.timeOfDay,
+      weather: this.weather,
+      sunVec: this.sunVec,
+      fogColor: fogCol,
+    });
+    if (this.cloudMaterials.length >= 2) {
+      this.cloudMaterials[0].opacity = cloudOpacity;
+      this.cloudMaterials[0].color.copy(cloudTint);
+      this.cloudMaterials[1].opacity = cloudOpacity * 0.55;
+      this.cloudMaterials[1].color.copy(cloudTint);
+      for (const sp of this.clouds) {
+        sp.position.y = Math.max(650, sp.userData.baseAlt + cloudAltOffset);
+      }
     }
 
     // Precipitation visibility
     this.rainSystem.visible = this.weather === 'rain';
     this.snowSystem.visible = this.weather === 'snow';
+
+    if (this.onAtmosphereChanged) {
+      this.onAtmosphereChanged({
+        timeOfDay: this.timeOfDay,
+        weather: this.weather,
+        sunVec: this.sunVec,
+        sunColor: this.sunLight.color,
+        fogColor: fogCol,
+        isNightOrDusk: this.isNightOrDusk(),
+      });
+    }
   }
 
   _updateEnvironmentMap(base, sunMult) {
-    if (this.timeOfDay === 'night') {
-      this._envSkyMat.color.set('#142038');
-      this._envBounceMat.color.set('#0c121e');
-      this._envSunDisc.material.color.set('#334a70');
-    } else if (this.timeOfDay === 'dusk') {
-      this._envSkyMat.color.set('#8c6858');
-      this._envBounceMat.color.set('#2c2420');
-      this._envSunDisc.material.color.set('#d49068');
-    } else if (this.timeOfDay === 'dawn') {
-      this._envSkyMat.color.set('#748ca8');
-      this._envBounceMat.color.set('#2e343c');
-      this._envSunDisc.material.color.set('#d8c0a0');
-    } else {
-      const k = 0.65 + 0.35 * sunMult;
-      this._envSkyMat.color.setRGB(0.36 * k, 0.50 * k, 0.66 * k);
-      this._envBounceMat.color.set('#2b323b');
-      this._envSunDisc.material.color.setRGB(0.76 * k, 0.80 * k, 0.84 * k);
-    }
-    this._envSunDisc.position.copy(this.sunVec).normalize().multiplyScalar(150);
+    const u = this._envUniforms;
+    const isDim = this.weather === 'overcast' || this.weather === 'rain' || this.weather === 'snow';
+    u.uSunDir.value.copy(this.sunVec).normalize();
 
-    const nextRT = this.pmrem.fromScene(this._envScene, 0.06);
+    if (this.timeOfDay === 'night') {
+      u.uZenithColor.value.set('#0c172e');
+      u.uHorizonColor.value.set('#1a2b4a');
+      u.uGroundColor.value.set('#090e18');
+      u.uSunColor.value.set('#4c6a9c');
+      u.uSunGlowStrength.value = 0.22;
+    } else if (this.timeOfDay === 'dusk') {
+      u.uZenithColor.value.set('#1e3463');
+      u.uHorizonColor.value.set('#c47448');
+      u.uGroundColor.value.set('#1c2230');
+      u.uSunColor.value.set('#ffaa58');
+      u.uSunGlowStrength.value = isDim ? 0.25 : 0.82;
+    } else if (this.timeOfDay === 'dawn') {
+      u.uZenithColor.value.set('#284c82');
+      u.uHorizonColor.value.set('#b89b8e');
+      u.uGroundColor.value.set('#202836');
+      u.uSunColor.value.set('#ffd29c');
+      u.uSunGlowStrength.value = isDim ? 0.25 : 0.68;
+    } else {
+      const k = 0.62 + 0.38 * sunMult;
+      if (isDim) {
+        u.uZenithColor.value.setRGB(0.36 * k, 0.42 * k, 0.48 * k);
+        u.uHorizonColor.value.setRGB(0.50 * k, 0.55 * k, 0.60 * k);
+        u.uGroundColor.value.set('#272d34');
+        u.uSunColor.value.set('#cfd8e2');
+        u.uSunGlowStrength.value = 0.18;
+      } else {
+        u.uZenithColor.value.setRGB(0.15 * k, 0.38 * k, 0.70 * k);
+        u.uHorizonColor.value.setRGB(0.46 * k, 0.64 * k, 0.82 * k);
+        u.uGroundColor.value.set('#222b36');
+        u.uSunColor.value.set('#fff4dc');
+        u.uSunGlowStrength.value = 0.62;
+      }
+    }
+
+    const nextRT = this.pmrem.fromScene(this._envScene, 0.055);
     if (this.envRenderTarget) this.envRenderTarget.dispose();
     this.envRenderTarget = nextRT;
     this.aircraftEnvMap = nextRT.texture;
 
-    // Crucial: keep scene.environment NULL so terrain & runway stay rich matte with ZERO glare!
+    // Crucial: keep scene.environment NULL so matte terrain stays rich with ZERO glare!
     this.scene.environment = null;
     if (this.onEnvMapUpdated) {
       this.onEnvMapUpdated(this.aircraftEnvMap);
@@ -471,57 +666,108 @@ export class EnvironmentManager {
     };
   }
 
-  update(dt, playerPos, cameraPos) {
-    this.elapsed += dt;
+  /** Snaps a directional shadow frustum center to shadow-map texel grid in light space to eliminate shimmer. */
+  _positionSnappedShadowLight(light, centerPos, sunDir, distAlongSun, frustumHalfWidth) {
+    const mapW = Math.max(256, light.shadow.mapSize.width || 2048);
+    const texelWorldSize = (frustumHalfWidth * 2) / mapW;
 
-    // Keep shadow frustum centered near player
+    this._shadowRight.crossVectors(this._worldUp, sunDir);
+    if (this._shadowRight.lengthSq() < 1e-5) {
+      this._shadowRight.set(1, 0, 0);
+    } else {
+      this._shadowRight.normalize();
+    }
+    this._shadowUp.crossVectors(sunDir, this._shadowRight).normalize();
+
+    const u = Math.round(centerPos.dot(this._shadowRight) / texelWorldSize) * texelWorldSize;
+    const v = Math.round(centerPos.dot(this._shadowUp) / texelWorldSize) * texelWorldSize;
+    const w = centerPos.dot(sunDir);
+
+    this._tmpVec
+      .set(0, 0, 0)
+      .addScaledVector(this._shadowRight, u)
+      .addScaledVector(this._shadowUp, v)
+      .addScaledVector(sunDir, w);
+
+    light.target.position.copy(this._tmpVec);
+    light.position.copy(this._tmpVec).addScaledVector(sunDir, distAlongSun);
+    light.target.updateMatrixWorld();
+  }
+
+  update(dt, playerPos, cameraPos, airspeedMs = 0) {
+    this.elapsed += dt;
+    const wind = this.getWind(2000);
+
+    // Keep dual-range shadow frustums texel-snapped around player
     if (playerPos) {
       const sunDir = this.sunVec.clone().normalize();
-      if (sunDir.y < 0.15) sunDir.y = 0.25; // moon/ambient shadow angle at night
-      this.sunLight.position.copy(playerPos).addScaledVector(sunDir, 700);
-      this.sunLight.target.position.copy(playerPos);
-      this.sunLight.target.updateMatrixWorld();
+      if (sunDir.y < 0.16) {
+        sunDir.y = 0.24;
+        sunDir.normalize();
+      }
 
-      // Drift clouds slowly around player
-      const wind = this.getWind(2000);
-      for (const sp of this.clouds) {
-        sp.userData.ox += wind.vx * dt * 1.4;
-        sp.userData.oz += wind.vz * dt * 1.4;
-        // Wrap within 50km box around player
-        let dx = sp.userData.ox - playerPos.x;
-        let dz = sp.userData.oz - playerPos.z;
-        const wrap = 50000;
-        if (dx > wrap) sp.userData.ox -= wrap * 2;
-        if (dx < -wrap) sp.userData.ox += wrap * 2;
-        if (dz > wrap) sp.userData.oz -= wrap * 2;
-        if (dz < -wrap) sp.userData.oz += wrap * 2;
-        sp.position.x = sp.userData.ox;
-        sp.position.z = sp.userData.oz;
+      // Near sharp shadow: tight ±220m near ground, smoothly widening up to ±460m at high altitude
+      const nearHalf = Math.min(460, 220 + Math.max(0, playerPos.y - 80) * 0.08);
+      if (Math.abs(this.sunLight.shadow.camera.right - nearHalf) > 8) {
+        this.sunLight.shadow.camera.left = -nearHalf;
+        this.sunLight.shadow.camera.right = nearHalf;
+        this.sunLight.shadow.camera.top = nearHalf;
+        this.sunLight.shadow.camera.bottom = -nearHalf;
+        this.sunLight.shadow.camera.updateProjectionMatrix();
+      }
+      this._positionSnappedShadowLight(this.sunLight, playerPos, sunDir, 760, nearHalf);
+
+      if (this.wideShadowLight.visible) {
+        const wideHalf = this.wideShadowLight.shadow.camera.right || 1650;
+        this._positionSnappedShadowLight(this.wideShadowLight, playerPos, sunDir, 2400, wideHalf);
+      }
+
+      // Drift legacy sprite clouds only when active (low preset)
+      if (this.cloudGroup.visible) {
+        for (const sp of this.clouds) {
+          sp.userData.ox += wind.vx * dt * 1.4;
+          sp.userData.oz += wind.vz * dt * 1.4;
+          let dx = sp.userData.ox - playerPos.x;
+          let dz = sp.userData.oz - playerPos.z;
+          const wrap = 50000;
+          if (dx > wrap) sp.userData.ox -= wrap * 2;
+          if (dx < -wrap) sp.userData.ox += wrap * 2;
+          if (dz > wrap) sp.userData.oz -= wrap * 2;
+          if (dz < -wrap) sp.userData.oz += wrap * 2;
+          sp.position.x = sp.userData.ox;
+          sp.position.z = sp.userData.oz;
+        }
       }
 
       this.stars.position.copy(playerPos);
     }
 
-    // Animate rain / snow particles around active camera
+    // Update GPU Raymarched Volumetric Clouds
+    this.volumetricClouds.update(dt, cameraPos || playerPos, wind);
+
+    // Animate rain / snow particles around active camera (speed-responsive streak length)
     if (cameraPos) {
       this.precipGroup.position.copy(cameraPos);
 
       if (this.rainSystem.visible) {
         const attr = this.rainSystem.geometry.attributes.position;
         const arr = attr.array;
-        const fall = 95 * dt;
-        const driftX = -14 * dt;
+        const speedStretch = 1.0 + Math.min(airspeedMs / 95, 2.2);
+        const fall = 95 * dt * (0.85 + 0.25 * speedStretch);
+        const driftX = -16 * dt * speedStretch;
+        const streakX = -0.55 * speedStretch;
+        const streakY = -4.8 * (0.85 + 0.35 * speedStretch);
         for (let i = 0; i < arr.length; i += 6) {
           arr[i] += driftX;
           arr[i + 1] -= fall;
-          arr[i + 3] = arr[i] - 0.5;
-          arr[i + 4] = arr[i + 1] - 4.8;
+          arr[i + 3] = arr[i] + streakX;
+          arr[i + 4] = arr[i + 1] + streakY;
           if (arr[i + 1] < -55) {
             arr[i] = (Math.random() - 0.5) * 160;
             arr[i + 1] = 55;
             arr[i + 2] = (Math.random() - 0.5) * 160;
-            arr[i + 3] = arr[i] - 0.5;
-            arr[i + 4] = arr[i + 1] - 4.8;
+            arr[i + 3] = arr[i] + streakX;
+            arr[i + 4] = arr[i + 1] + streakY;
             arr[i + 5] = arr[i + 2];
           }
         }

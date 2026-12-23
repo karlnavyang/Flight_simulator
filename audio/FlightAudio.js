@@ -14,6 +14,8 @@ export class FlightAudio {
     this.masterGain = null;
     this.ambientGain = null;
     this.engineGain = null;
+    this.engineFilter = null;
+    this.engineShelf = null;
     this.windGain = null;
     this.engineSource = null;
     this.windSource = null;
@@ -101,59 +103,154 @@ export class FlightAudio {
     return out;
   }
 
+  _makeWarmSaturationCurve(drive = 1.6) {
+    const n = 512;
+    const curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const x = (i * 2) / (n - 1) - 1;
+      curve[i] = Math.tanh(x * drive);
+    }
+    return curve;
+  }
+
   _stopCoreLayer() {
     if (!this.coreNodes) return;
     try {
-      this.coreNodes.osc1?.stop();
-      this.coreNodes.osc2?.stop();
-      this.coreNodes.gain?.disconnect();
+      for (const osc of this.coreNodes.oscs || []) {
+        osc?.stop();
+        osc?.disconnect();
+      }
+      this.coreNodes.out?.disconnect();
     } catch (_) {}
     this.coreNodes = null;
   }
 
   /**
-   * Adds a subtle, 100% continuous non-looping turbine/rotor harmonic core that tracks throttle
-   * smoothly, enriching the jet N1 spool whine and masking any residual texture periodicity.
+   * Real-time multi-layer turbofan / rotor harmonic synthesizer routed into ambientGain:
+   * - Jet profile: twin-engine slightly detuned buzzsaw growl (soft-saturated + warm LP so zero harshness),
+   *   deep sub-mechanical turbine rumble, and silky N1/N2 spool whine tracking actual engine N1 RPM.
+   * - Rotor profile: smooth low-frequency blade-pass fundamental + 2nd harmonic.
    */
   _startCoreLayer(profile) {
     this._stopCoreLayer();
 
-    const gain = this.ctx.createGain();
-    gain.gain.value = 0.0;
-
-    const filter = this.ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = profile === 'rotor' ? 240 : 620;
-    filter.Q.value = 1.1;
-
-    const osc1 = this.ctx.createOscillator();
-    const osc2 = this.ctx.createOscillator();
-    const osc2Gain = this.ctx.createGain();
+    const out = this.ctx.createGain();
+    out.gain.value = 1.0;
+    out.connect(this.ambientGain || this.masterGain);
 
     if (profile === 'rotor') {
-      // Continuous soft rotor fundamental + 2nd harmonic
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0.0;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 240;
+      filter.Q.value = 1.1;
+
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const osc2Gain = this.ctx.createGain();
+
       osc1.type = 'triangle';
       osc1.frequency.value = 54;
       osc2.type = 'sine';
       osc2.frequency.value = 108;
       osc2Gain.gain.value = 0.45;
-    } else {
-      // High-bypass turbofan: deep core rumble + smooth N1 fan whine harmonic
-      osc1.type = 'sawtooth';
-      osc1.frequency.value = 68;
-      osc2.type = 'sine';
-      osc2.frequency.value = 260;
-      osc2Gain.gain.value = 0.24;
+
+      osc1.connect(filter);
+      osc2.connect(osc2Gain).connect(filter);
+      filter.connect(gain).connect(out);
+
+      osc1.start();
+      osc2.start();
+
+      this.coreNodes = { profile, oscs: [osc1, osc2], osc1, osc2, filter, gain, out };
+      return;
     }
 
-    osc1.connect(filter);
-    osc2.connect(osc2Gain).connect(filter);
-    filter.connect(gain).connect(this.ambientGain || this.masterGain);
+    // 1. Twin-engine detuned turbofan buzzsaw growl (50-120 Hz fundamental, warm LP rolls off synthetic highs)
+    const buzz1 = this.ctx.createOscillator();
+    const buzz2 = this.ctx.createOscillator();
+    buzz1.type = 'sawtooth';
+    buzz2.type = 'sawtooth';
+    buzz1.frequency.value = 52;
+    buzz2.frequency.value = 52.5;
 
-    osc1.start();
-    osc2.start();
+    const buzzMix = this.ctx.createGain();
+    buzzMix.gain.value = 0.55;
 
-    this.coreNodes = { profile, osc1, osc2, filter, gain };
+    const shaper = this.ctx.createWaveShaper();
+    shaper.curve = this._makeWarmSaturationCurve(1.65);
+    shaper.oversample = '2x';
+
+    const buzzLp1 = this.ctx.createBiquadFilter();
+    buzzLp1.type = 'lowpass';
+    buzzLp1.frequency.value = 220;
+    buzzLp1.Q.value = 1.45;
+
+    const buzzLp2 = this.ctx.createBiquadFilter();
+    buzzLp2.type = 'lowpass';
+    buzzLp2.frequency.value = 340;
+    buzzLp2.Q.value = 0.8;
+
+    const buzzGain = this.ctx.createGain();
+    buzzGain.gain.value = 0.0;
+
+    buzz1.connect(buzzMix);
+    buzz2.connect(buzzMix);
+    buzzMix.connect(shaper).connect(buzzLp1).connect(buzzLp2).connect(buzzGain).connect(out);
+
+    // 2. Deep mechanical sub-rumble (38-76 Hz chest-felt engine weight)
+    const subOsc = this.ctx.createOscillator();
+    subOsc.type = 'triangle';
+    subOsc.frequency.value = 42;
+    const subLp = this.ctx.createBiquadFilter();
+    subLp.type = 'lowpass';
+    subLp.frequency.value = 145;
+    const subGain = this.ctx.createGain();
+    subGain.gain.value = 0.0;
+    subOsc.connect(subLp).connect(subGain).connect(out);
+
+    // 3. Silky N1 fan & N2 compressor spool whine (tracks N1 RPM cleanly on spool-up / spool-down)
+    const whine1 = this.ctx.createOscillator();
+    const whine2 = this.ctx.createOscillator();
+    whine1.type = 'sine';
+    whine2.type = 'sine';
+    whine1.frequency.value = 220;
+    whine2.frequency.value = 440;
+    const whine2Gain = this.ctx.createGain();
+    whine2Gain.gain.value = 0.24;
+    const whineLp = this.ctx.createBiquadFilter();
+    whineLp.type = 'lowpass';
+    whineLp.frequency.value = 1550;
+    const whineGain = this.ctx.createGain();
+    whineGain.gain.value = 0.0;
+
+    whine1.connect(whineLp);
+    whine2.connect(whine2Gain).connect(whineLp);
+    whineLp.connect(whineGain).connect(out);
+
+    buzz1.start();
+    buzz2.start();
+    subOsc.start();
+    whine1.start();
+    whine2.start();
+
+    this.coreNodes = {
+      profile,
+      oscs: [buzz1, buzz2, subOsc, whine1, whine2],
+      buzz1,
+      buzz2,
+      buzzLp1,
+      buzzLp2,
+      buzzGain,
+      subOsc,
+      subGain,
+      whine1,
+      whine2,
+      whineGain,
+      out,
+    };
   }
 
   async init(audioProfile = 'jet') {
@@ -185,7 +282,7 @@ export class FlightAudio {
     await Promise.all(
       files.map(async (f) => {
         if (this.buffers.has(f)) return;
-        const res = await fetch(`${this.basePath}/${f}`);
+        const res = await fetch(`${this.basePath}/${f}?v=3`);
         const arr = await res.arrayBuffer();
         const decoded = await this.ctx.decodeAudioData(arr);
         this.buffers.set(f, decoded);
@@ -207,6 +304,18 @@ export class FlightAudio {
       } catch (_) {}
       this.engineSource = null;
     }
+    if (this.engineFilter) {
+      try {
+        this.engineFilter.disconnect();
+      } catch (_) {}
+      this.engineFilter = null;
+    }
+    if (this.engineShelf) {
+      try {
+        this.engineShelf.disconnect();
+      } catch (_) {}
+      this.engineShelf = null;
+    }
     if (this.engineGain) {
       try {
         this.engineGain.disconnect();
@@ -226,6 +335,16 @@ export class FlightAudio {
     }
 
     const engineFile = profile === 'rotor' ? 'prop_rotor_loop.wav' : 'jet_engine_loop.wav';
+    this.engineFilter = this.ctx.createBiquadFilter();
+    this.engineFilter.type = 'lowpass';
+    this.engineFilter.frequency.value = profile === 'rotor' ? 520 : 380;
+    this.engineFilter.Q.value = 0.75;
+
+    this.engineShelf = this.ctx.createBiquadFilter();
+    this.engineShelf.type = 'lowshelf';
+    this.engineShelf.frequency.value = 155;
+    this.engineShelf.gain.value = profile === 'rotor' ? 2.0 : 4.5;
+
     this.engineGain = this.ctx.createGain();
     this.engineGain.gain.value = 0.1;
     this.engineGain.connect(this.ambientGain || this.masterGain);
@@ -233,7 +352,7 @@ export class FlightAudio {
     this.engineSource = this.ctx.createBufferSource();
     this.engineSource.buffer = this.seamlessBuffers.get(engineFile) || this.buffers.get(engineFile);
     this.engineSource.loop = true;
-    this.engineSource.connect(this.engineGain);
+    this.engineSource.connect(this.engineFilter).connect(this.engineShelf).connect(this.engineGain);
     this.engineSource.start();
 
     this._startCoreLayer(profile);
@@ -277,29 +396,46 @@ export class FlightAudio {
     const now = this.ctx.currentTime;
     const thr = Math.max(0, Math.min(1, throttle));
 
-    // Strong, full-bodied engine presence while still yielding cleanly to voice ducking & softer cabin wind
-    const engVol = 0.12 + thr * 0.34;
-    const engPitch = 0.78 + thr * 0.58;
+    // Deep combustion roar base loop shaped by dynamic throttle-tracking lowpass (zero airy hiss at idle!)
+    const engVol = 0.13 + thr * 0.37;
+    const engPitch = this.activeProfile === 'rotor' ? 0.78 + thr * 0.56 : 0.76 + thr * 0.48;
     this.engineGain.gain.setTargetAtTime(engVol, now, 0.08);
     this.engineSource.playbackRate.setTargetAtTime(engPitch, now, 0.08);
+    if (this.engineFilter) {
+      const lpFreq = this.activeProfile === 'rotor' ? 420 + thr * 880 : 320 + thr * 720;
+      this.engineFilter.frequency.setTargetAtTime(lpFreq, now, 0.1);
+    }
 
-    // Modulate continuous non-looping core harmonic layer
+    // Modulate continuous real-time turbofan growl / rumble / turbine whine layer
     if (this.coreNodes) {
       if (this.coreNodes.profile === 'rotor') {
         this.coreNodes.osc1.frequency.setTargetAtTime(46 + thr * 34, now, 0.08);
         this.coreNodes.osc2.frequency.setTargetAtTime(92 + thr * 68, now, 0.08);
         this.coreNodes.filter.frequency.setTargetAtTime(180 + thr * 220, now, 0.1);
-        this.coreNodes.gain.gain.setTargetAtTime(0.022 + thr * 0.04, now, 0.1);
+        this.coreNodes.gain.gain.setTargetAtTime(0.024 + thr * 0.044, now, 0.1);
       } else {
-        this.coreNodes.osc1.frequency.setTargetAtTime(58 + thr * 48, now, 0.1);
-        this.coreNodes.osc2.frequency.setTargetAtTime(220 + thr * 360, now, 0.1);
-        this.coreNodes.filter.frequency.setTargetAtTime(340 + thr * 680, now, 0.1);
-        this.coreNodes.gain.gain.setTargetAtTime(0.02 + thr * 0.046, now, 0.1);
+        // Iconic high-bypass turbofan twin-engine buzzsaw growl (detuned 0.9% for natural twin-engine throb)
+        const buzzF0 = 48 + thr * 68;
+        this.coreNodes.buzz1.frequency.setTargetAtTime(buzzF0, now, 0.1);
+        this.coreNodes.buzz2.frequency.setTargetAtTime(buzzF0 * 1.009, now, 0.1);
+        const buzzCutoff = 165 + Math.pow(thr, 1.3) * 355;
+        this.coreNodes.buzzLp1.frequency.setTargetAtTime(buzzCutoff, now, 0.1);
+        this.coreNodes.buzzLp2.frequency.setTargetAtTime(buzzCutoff * 1.45, now, 0.1);
+        this.coreNodes.buzzGain.gain.setTargetAtTime(0.025 + Math.pow(thr, 1.35) * 0.165, now, 0.1);
+
+        // Chest-felt deep sub-mechanical turbine rumble
+        this.coreNodes.subOsc.frequency.setTargetAtTime(38 + thr * 36, now, 0.1);
+        this.coreNodes.subGain.gain.setTargetAtTime(0.03 + thr * 0.085, now, 0.1);
+
+        // Silky N1 fan & N2 core spool whine
+        this.coreNodes.whine1.frequency.setTargetAtTime(220 + thr * 420, now, 0.1);
+        this.coreNodes.whine2.frequency.setTargetAtTime(440 + thr * 860, now, 0.1);
+        this.coreNodes.whineGain.gain.setTargetAtTime(0.012 + Math.pow(thr, 1.1) * 0.042, now, 0.1);
       }
     }
 
     const windNorm = Math.max(0, Math.min(1, airspeedMs / 260));
-    this.windGain.gain.setTargetAtTime(Math.pow(windNorm, 1.25) * 0.11, now, 0.1);
+    this.windGain.gain.setTargetAtTime(Math.pow(windNorm, 1.35) * 0.095, now, 0.1);
     this.windSource.playbackRate.setTargetAtTime(0.82 + windNorm * 0.46, now, 0.1);
 
     if (!suppressLegacyWarnings && (stall || terrainWarning) && performance.now() - this._lastWarnAt > 1200) {
@@ -308,20 +444,26 @@ export class FlightAudio {
     }
   }
 
-  playTouchdown() {
-    this.playOneShot('touchdown.wav', 0.8);
+  playTouchdown(impactFpm = -240) {
+    const absFpm = Math.abs(Number.isFinite(impactFpm) ? impactFpm : 240);
+    // Scale tire scrub loudness & pitch naturally by touchdown firmness (butter vs firm vs heavy)
+    const intensity = Math.max(0, Math.min(1, (absFpm - 80) / 480));
+    const vol = 0.65 + intensity * 0.4;
+    const rate = 1.06 - intensity * 0.14;
+    this.playOneShot('touchdown.wav', vol, rate);
   }
 
   playGearTransit() {
     this.playOneShot('gear_transit.wav', 0.5);
   }
 
-  playOneShot(file, volume = 0.7) {
+  playOneShot(file, volume = 0.7, playbackRate = 1.0) {
     if (!this.started || !this.ctx || !this.buffers.has(file)) return;
     const src = this.ctx.createBufferSource();
     const g = this.ctx.createGain();
     g.gain.value = volume;
     src.buffer = this.buffers.get(file);
+    src.playbackRate.value = playbackRate;
     src.connect(g).connect(this.masterGain);
     src.start();
   }

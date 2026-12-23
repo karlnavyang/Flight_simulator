@@ -17,13 +17,16 @@ export function createRunwayCanvasTexture({
   widthMeters = 60,
   surface = 'CON',
   asphaltImage = null,
+  highRes = false,
 } = {}) {
+  const scale = highRes ? 2 : 1;
   const width = 512;
   const height = 2048;
   const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = width * scale;
+  canvas.height = height * scale;
   const ctx = canvas.getContext('2d');
+  if (scale !== 1) ctx.scale(scale, scale);
 
   const isConcrete = String(surface || 'CON').toUpperCase() === 'CON';
 
@@ -242,4 +245,102 @@ export function createRunwayCanvasTexture({
   drawEnd(heIdent, true);
 
   return canvas;
+}
+
+/**
+ * Generates paired procedural PBR normal & puddle-roughness canvases for runway surfaces.
+ * - Normal map encodes micro-aggregate grit + ICAO transverse drainage grooves + slab joints.
+ * - Roughness map encodes organic variation so wet-weather rain produces patchy mirror puddles
+ *   rather than uniform plastic shine.
+ */
+export function createRunwayPbrCanvases(surface = 'CON', size = 256) {
+  const isConcrete = String(surface || 'CON').toUpperCase() === 'CON';
+
+  const hash = (x, y, p, s) => {
+    const ix = ((x % p) + p) % p;
+    const iy = ((y % p) + p) % p;
+    const h = Math.sin(ix * 127.1 + iy * 311.7 + s * 74.7) * 43758.5453;
+    return h - Math.floor(h);
+  };
+  const vnoise = (u, v, freq, seed) => {
+    const x = u * freq;
+    const y = v * freq;
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = x - ix;
+    const fy = y - iy;
+    const sx = fx * fx * (3 - 2 * fx);
+    const sy = fy * fy * (3 - 2 * fy);
+    const a = hash(ix, iy, freq, seed);
+    const b = hash(ix + 1, iy, freq, seed);
+    const c = hash(ix, iy + 1, freq, seed);
+    const d = hash(ix + 1, iy + 1, freq, seed);
+    return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+  };
+
+  // 1. Height buffer -> tangent-space Normal canvas
+  const heights = new Float32Array(size * size);
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const rCtx = roughCanvas.getContext('2d');
+  const rImg = rCtx.createImageData(size, size);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    // Transverse anti-hydroplaning grooves every 4px
+    const groove = (y % 4 === 0) ? -0.22 : 0.0;
+    const slabSeamY = isConcrete && (y % 64 === 0) ? -0.45 : 0.0;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const slabSeamX = isConcrete && (x % 64 === 0) ? -0.45 : 0.0;
+      const grain = (hash(x, y, size, 13.7) - 0.5) * (isConcrete ? 0.24 : 0.42);
+      const med = (vnoise(u, v, 16, 3.1) - 0.5) * 0.25;
+      heights[y * size + x] = grain + med + groove + slabSeamX + slabSeamY;
+
+      // Patchy puddle roughness mask (darker = smoother puddle in rain; lighter = rougher aggregate)
+      const p1 = vnoise(u, v, 4, 21.0);
+      const p2 = vnoise(u, v, 8, 47.0);
+      const p3 = vnoise(u, v, 24, 89.0);
+      const puddleNoise = p1 * 0.52 + p2 * 0.30 + p3 * 0.18;
+      // Keep values in [0.45..1.0] so dry roughness (~0.9) stays matte while wet roughness (~0.32) shows distinct puddles
+      const rVal = Math.round(Math.max(0.32, Math.min(1.0, 0.34 + puddleNoise * 0.66)) * 255);
+      const o = (y * size + x) * 4;
+      rImg.data[o] = rVal;
+      rImg.data[o + 1] = rVal;
+      rImg.data[o + 2] = rVal;
+      rImg.data[o + 3] = 255;
+    }
+  }
+  rCtx.putImageData(rImg, 0, 0);
+
+  const normCanvas = document.createElement('canvas');
+  normCanvas.width = size;
+  normCanvas.height = size;
+  const nCtx = normCanvas.getContext('2d');
+  const nImg = nCtx.createImageData(size, size);
+  const bumpStrength = isConcrete ? 1.15 : 1.55;
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size;
+    const yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size;
+      const xp = (x + 1) % size;
+      const dx = (heights[y * size + xp] - heights[y * size + xm]) * bumpStrength;
+      const dy = (heights[yp * size + x] - heights[ym * size + x]) * bumpStrength;
+      const nx = -dx;
+      const ny = -dy;
+      const nz = 1.0;
+      const inv = 1.0 / Math.hypot(nx, ny, nz);
+      const o = (y * size + x) * 4;
+      nImg.data[o] = Math.round((nx * inv * 0.5 + 0.5) * 255);
+      nImg.data[o + 1] = Math.round((ny * inv * 0.5 + 0.5) * 255);
+      nImg.data[o + 2] = Math.round((nz * inv * 0.5 + 0.5) * 255);
+      nImg.data[o + 3] = 255;
+    }
+  }
+  nCtx.putImageData(nImg, 0, 0);
+
+  return { normalCanvas: normCanvas, roughnessCanvas: roughCanvas };
 }

@@ -9,6 +9,9 @@ import { CityBuildingsManager } from './world/CityBuildingsManager.js';
 import { RoadNetworkManager } from './world/RoadNetworkManager.js';
 import { AirportBuilder, getAirportFacilityZones } from './world/AirportBuilder.js';
 import { EnvironmentManager } from './world/EnvironmentManager.js';
+import { WaterLayer } from './world/WaterLayer.js';
+import { PostProcessingPipeline } from './rendering/PostProcessingPipeline.js';
+import { getQualityPreset, loadSavedQualityId, saveQualityId } from './rendering/QualitySettings.js';
 import { AircraftModelLoader } from './aircraft/ModelLoader.js';
 import { FlightPhysics, computeISA } from './aircraft/FlightPhysics.js';
 import { NpcTrafficManager } from './traffic/NpcTrafficManager.js';
@@ -44,6 +47,7 @@ class FlightSimulatorApp {
       timeOfDay: 'day',
       weather: 'clear',
       cameraMode: 'chase',
+      qualityPreset: loadSavedQualityId(),
     };
 
     // Keyboard state
@@ -67,12 +71,14 @@ class FlightSimulatorApp {
       320000,
     );
 
+    this.quality = getQualityPreset(this.config.qualityPreset);
+
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       logarithmicDepthBuffer: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality.pixelRatioCap || 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -80,13 +86,29 @@ class FlightSimulatorApp {
     this.renderer.toneMappingExposure = 0.6;
     this.container.appendChild(this.renderer.domElement);
 
+    this.postPipeline = new PostProcessingPipeline(this.renderer, this.scene, this.camera, this.quality);
+
     this.hud = new FlightHUD(this.hudCanvas);
     this.hud.resize(window.innerWidth, window.innerHeight);
 
+    this.environment = new EnvironmentManager(this.scene, this.renderer, this.quality);
+    const aerialUniforms = this.environment.aerialUniforms;
+
     this.projection = new LocalProjection();
-    this.terrain = new TerrainManager(this.scene, this.projection);
+    this.terrain = new TerrainManager(this.scene, this.projection, {
+      quality: this.quality,
+      aerialUniforms,
+    });
+    this.terrain.applyQuality(this.quality, this.renderer);
+
+    this.waterLayer = new WaterLayer(this.scene);
+    this.waterLayer.setEnabled(this.quality.enableWater);
+
     this.roadNetwork = new RoadNetworkManager(this.scene, this.projection);
+    this.roadNetwork.setAerialUniforms(aerialUniforms);
+
     this.cityBuildings = new CityBuildingsManager(this.scene, this.projection);
+    this.cityBuildings.setAerialUniforms(aerialUniforms);
     this.cityBuildings.roadExclusionFn = (wx, wz) => this.roadNetwork.isOnRoad(wx, wz, 10);
     this.terrain.onTileLoaded = (entry, satImage, isFinest) => {
       this.cityBuildings.buildForTile(entry, satImage, isFinest);
@@ -98,7 +120,8 @@ class FlightSimulatorApp {
       this.cityBuildings.clearTiles();
     };
     this.airportBuilder = new AirportBuilder(this.scene);
-    this.environment = new EnvironmentManager(this.scene, this.renderer);
+    this.airportBuilder.setAerialUniforms(aerialUniforms);
+    this.airportBuilder.applyQuality(this.quality);
     this.modelLoader = new AircraftModelLoader();
     this.npcTraffic = new NpcTrafficManager(this.scene, this.modelLoader);
     this.damageEffects = new DamageEffectsManager(this.scene);
@@ -112,9 +135,16 @@ class FlightSimulatorApp {
     this.environment.onEnvMapUpdated = (envMap) => {
       this.modelLoader.setEnvironmentMap(envMap, [this.playerMesh, this.npcTraffic.group]);
       this.cityBuildings.setEnvironmentMap(envMap);
+      this.airportBuilder.setEnvironmentMap(envMap);
     };
     this.environment.onTailLightingUpdated = (color, strength) => {
       this.modelLoader.setTailLighting(color, strength);
+    };
+    this.environment.onAtmosphereChanged = (atmosphere) => {
+      const { timeOfDay, weather } = atmosphere;
+      this.postPipeline.setAtmosphere(timeOfDay, weather);
+      this.waterLayer.syncAtmosphere(this.environment);
+      this.airportBuilder.setAtmosphere(atmosphere);
     };
     this.cameraCtrl = new CameraController(this.camera, this.renderer.domElement);
 
@@ -267,6 +297,9 @@ class FlightSimulatorApp {
       onCameraChange: (cam) => {
         this.config.cameraMode = cam;
         this.cameraCtrl.setMode(cam);
+      },
+      onQualityChange: (qualityId) => {
+        this.setQualityPreset(qualityId);
       },
       onAircraftChange: async (aircraftId, useNoLogo) => {
         this.config.aircraftId = aircraftId;
@@ -456,7 +489,9 @@ class FlightSimulatorApp {
       // Initialize physics with default aircraft
       this.physics = new FlightPhysics(this.modelLoader.getSpec(this.config.aircraftId));
       this.physics.onTouchdown = (fpm) => {
-        this.audio.playTouchdown();
+        this.audio.playTouchdown(fpm);
+        const windNow = this.environment.getWind(this.physics.altitudeM);
+        this.damageEffects.emitTouchdownSmoke(this.playerMesh, windNow, fpm);
         const absFpm = Math.abs(fpm);
         const grade = absFpm < 180 ? '轻柔接地 (Butter!)' : absFpm < 400 ? '标准接地' : '重着陆注意';
         this.instrumentsUI.showToast(`主轮接地 · 下降率 ${fpm} fpm · ${grade}`, 4000);
@@ -470,7 +505,7 @@ class FlightSimulatorApp {
           this.damageEffects.emitSparks(this.physics.position, this.physics.velocity, severity === 'heavy' ? 18 : 8);
         }
         if (severity === 'heavy' && this.audioInitialized) {
-          this.audio.playTouchdown();
+          this.audio.playTouchdown(this.physics.lastTouchdownFpm ?? -650);
         }
         const now = performance.now();
         if (message && (!this._lastDmgToast || now - this._lastDmgToast > 1800)) {
@@ -1263,6 +1298,23 @@ class FlightSimulatorApp {
     }
   }
 
+  setQualityPreset(qualityId) {
+    const preset = getQualityPreset(qualityId);
+    this.config.qualityPreset = preset.id;
+    this.quality = preset;
+    saveQualityId(preset.id);
+
+    this.postPipeline.applyQuality(preset);
+    this.postPipeline.setAtmosphere(this.config.timeOfDay, this.config.weather);
+    this.environment.applyQuality(preset);
+    this.terrain.applyQuality(preset, this.renderer);
+    this.waterLayer.setEnabled(preset.enableWater);
+    this.waterLayer.syncAtmosphere(this.environment);
+    this.airportBuilder.applyQuality(preset);
+
+    this.instrumentsUI.showToast(`渲染画质已切换：${preset.label}（${preset.description}）`, 3200);
+  }
+
   cycleCamera() {
     const next = this.cameraCtrl.cycleMode();
     this.config.cameraMode = next;
@@ -1275,7 +1327,7 @@ class FlightSimulatorApp {
     window.addEventListener('resize', () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
-      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.postPipeline.resize(window.innerWidth, window.innerHeight);
       this.hud.resize(window.innerWidth, window.innerHeight);
     });
 
@@ -1439,21 +1491,25 @@ class FlightSimulatorApp {
         ctrlRoll: this.physics.ctrlRoll,
         ctrlYaw: this.physics.ctrlYaw,
         reversePos: this.physics.reversePos,
+        aglM: this.physics.aglM,
+        enableLandingSpot: this.quality?.enableLandingSpots ?? true,
+        n1Pct: this.physics.n1Pct,
       });
 
       // Stream offline terrain LOD tiles, 3D highways/traffic & 3D map-driven buildings as aircraft moves
       this.terrain.update(this.physics.position.x, this.physics.position.z);
+      this.waterLayer.update(dt, this.physics.position);
       this.roadNetwork.update(dt, this.physics.position, this.environment.timeOfDay, this.terrain);
       this.cityBuildings.update(dt, this.physics.position, this.environment.timeOfDay, this.terrain);
 
-      // Update airport radar & PAPI glide lights
-      this.airportBuilder.update(dt, this.physics.position, this.environment.isNightOrDusk());
+      // Update airport radar, windsock, backlit shoulder grass & PAPI glide lights
+      this.airportBuilder.update(dt, this.physics.position, this.environment.isNightOrDusk(), wind);
 
       // Update NPC air traffic (takeoffs, landings, circuits, enroute)
       this.npcTraffic.update(dt, this.environment.isNightOrDusk());
 
-      // Update sky, clouds, rain/snow particles
-      this.environment.update(dt, this.physics.position, this.camera.position);
+      // Update sky, volumetric clouds, rain/snow particles
+      this.environment.update(dt, this.physics.position, this.camera.position, this.physics.airspeedMs);
 
       // Record full lossless flight track trail (heading-adaptive spacing, never evicts old points)
       const px = this.physics.position.x;
@@ -1494,9 +1550,12 @@ class FlightSimulatorApp {
         }
       }
 
-      // Update Web Audio mixer
+      // Update Web Audio mixer (track actual spooled N1 RPM so turbine spool-up/spool-down & reverser sound realistic)
+      const audioPower = spec?.physics?.vtol
+        ? this.physics.effectiveThrottle
+        : clamp((this.physics.n1Pct - 22) / 78, 0, 1);
       this.audio.update({
-        throttle: this.physics.reverseThrust ? 0.85 : this.physics.throttle,
+        throttle: audioPower,
         airspeedMs: this.physics.airspeedMs,
         stall: this.physics.stall,
         terrainWarning: this.physics.terrainWarning,
@@ -1527,8 +1586,9 @@ class FlightSimulatorApp {
     // Update camera even when paused so live camera switching works inside ESC menu!
     this.cameraCtrl.update(dt, this.playerMesh, spec, this.airportBuilder.towerViewPos);
 
-    // Hide player exterior model slightly only if inside cockpit and nose clips? Actually cockpitOffset is cleanly in front of tail & wing, keep visible so wings can be seen if looking around!
-    this.renderer.render(this.scene, this.camera);
+    // Update directional sun glare screen-space projection & render via HDR PostProcessingPipeline
+    this.postPipeline.updateSun(this.environment.sunVec, this.camera);
+    this.postPipeline.render();
 
     // Render optional center FlightHUD (always on in cockpit mode, or toggled via H)
     const hudVisible = this.showCenterHud || this.config.cameraMode === 'cockpit';

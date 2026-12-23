@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DEG2RAD, clamp } from '../world/geo.js';
 import { buildDetailedLandingGear, updateDetailedLandingGear } from './LandingGearBuilder.js';
 import { applyAirlineLivery } from './LiveryPainter.js';
+import { smoothAircraftNormals, attachA350PrecisionDetails, updateA350PrecisionDetails } from './A350DetailBuilder.js';
 
 /**
  * Generates a soft procedural radial optical flare sprite texture (bright hot core
@@ -63,6 +64,70 @@ function createBeamGradientTexture() {
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
 }
+
+/**
+ * Generates a soft procedural Contact AO ground shadow texture tailored to an aircraft silhouette
+ * (fuselage belly core, swept wings, tailplane, twin engine pockets & crisp landing-gear tire pools).
+ */
+function createContactShadowTexture(isAirliner = true) {
+  const size = 512;
+  const c = document.createElement('canvas');
+  c.width = size;
+  c.height = size;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+
+  const drawSoftEllipse = (cx, cy, rx, ry, alpha, rotRad = 0) => {
+    ctx.save();
+    ctx.translate(cx, cy);
+    if (rotRad) ctx.rotate(rotRad);
+    ctx.scale(rx, ry);
+    const g = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+    g.addColorStop(0.0, `rgba(7, 11, 18, ${alpha})`);
+    g.addColorStop(0.42, `rgba(7, 11, 18, ${alpha * 0.62})`);
+    g.addColorStop(0.78, `rgba(7, 11, 18, ${alpha * 0.16})`);
+    g.addColorStop(1.0, 'rgba(7, 11, 18, 0.0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  const mid = size * 0.5;
+  if (isAirliner) {
+    // Broad soft ambient-occlusion under-belly & wing-root pool
+    drawSoftEllipse(mid, mid + 6, size * 0.24, size * 0.34, 0.30);
+    // Fuselage core shadow along centerline (-Z = top of canvas, +Z = bottom of canvas)
+    drawSoftEllipse(mid, mid - 2, size * 0.072, size * 0.41, 0.56);
+    // Swept left & right main wings
+    drawSoftEllipse(mid - size * 0.21, mid + size * 0.03, size * 0.25, size * 0.078, 0.38, -0.36);
+    drawSoftEllipse(mid + size * 0.21, mid + size * 0.03, size * 0.25, size * 0.078, 0.38, 0.36);
+    // Horizontal stabilizer shadow
+    drawSoftEllipse(mid, mid + size * 0.35, size * 0.17, size * 0.052, 0.28);
+    // Under-wing engine nacelle pockets
+    drawSoftEllipse(mid - size * 0.155, mid - size * 0.05, size * 0.055, size * 0.088, 0.44);
+    drawSoftEllipse(mid + size * 0.155, mid - size * 0.05, size * 0.055, size * 0.088, 0.44);
+    // Crisp dark contact pools right under nose gear & twin main landing gear bogies
+    drawSoftEllipse(mid, mid - size * 0.31, size * 0.036, size * 0.046, 0.65);
+    drawSoftEllipse(mid - size * 0.088, mid + size * 0.045, size * 0.048, size * 0.068, 0.72);
+    drawSoftEllipse(mid + size * 0.088, mid + size * 0.045, size * 0.048, size * 0.068, 0.72);
+  } else {
+    drawSoftEllipse(mid, mid, size * 0.34, size * 0.34, 0.45);
+    drawSoftEllipse(mid, mid, size * 0.16, size * 0.24, 0.58);
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
+
+// Reusable scratch math objects for zero-GC ground Contact AO projection
+const _csFwd = new THREE.Vector3();
+const _csUp = new THREE.Vector3(0, 1, 0);
+const _csYawQuat = new THREE.Quaternion();
+const _csInvParentQuat = new THREE.Quaternion();
 
 /**
  * Helper to sample exact sRGB colors from a Three.js Texture's image at given UV coordinates.
@@ -519,12 +584,14 @@ function analyzeAirframeGeometry(wrapper, size, isAirliner, colorSampler, fairin
     const mat = srcMat || primaryMaterial;
     const mergedUvs = uvLists.flat().filter(Boolean);
     const col = colorSampler.sampleColor(mat, mergedUvs);
+    const baseRough = mat?.roughnessMap ? 0.42 : (mat && typeof mat.roughness === 'number' ? mat.roughness : 0.40);
+    const baseMetal = mat?.metalnessMap ? 0.10 : (mat && typeof mat.metalness === 'number' ? mat.metalness : 0.08);
     return new THREE.MeshStandardMaterial({
       color: col,
-      roughness: mat && typeof mat.roughness === 'number' ? mat.roughness : 0.40,
-      metalness: mat && typeof mat.metalness === 'number' ? mat.metalness : 0.08,
+      roughness: baseRough,
+      metalness: baseMetal,
       envMap: mat?.envMap || null,
-      envMapIntensity: typeof mat?.envMapIntensity === 'number' ? mat.envMapIntensity : 0.55,
+      envMapIntensity: typeof mat?.envMapIntensity === 'number' ? mat.envMapIntensity : 0.44,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
@@ -2381,20 +2448,58 @@ export class AircraftModelLoader {
           obj.castShadow = true;
           obj.receiveShadow = true;
           if (obj.material) {
-            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-            for (const m of mats) {
-              // Subtle satin aviation paint sheen — slightly lifted without harsh rear glare
-              m.envMap = this.envMap;
-              m.envMapIntensity = 0.55;
+            const upgradeToClearCoat = (m) => {
+              if (!m) return m;
+              // Upgrade standard airliner skin to MeshPhysicalMaterial with authentic aviation ClearCoat lacquer
+              let target = m;
+              if (m.isMeshStandardMaterial && !m.isMeshPhysicalMaterial) {
+                const phys = new THREE.MeshPhysicalMaterial({
+                  name: m.name,
+                  color: m.color ? m.color.clone() : new THREE.Color(0xffffff),
+                  map: m.map || null,
+                  normalMap: m.normalMap || null,
+                  normalScale: m.normalScale ? m.normalScale.clone() : new THREE.Vector2(1, 1),
+                  roughnessMap: m.roughnessMap || null,
+                  metalnessMap: m.metalnessMap || null,
+                  aoMap: m.aoMap || null,
+                  aoMapIntensity: m.aoMapIntensity ?? 1,
+                  emissive: m.emissive ? m.emissive.clone() : new THREE.Color(0x000000),
+                  emissiveMap: m.emissiveMap || null,
+                  emissiveIntensity: m.emissiveIntensity ?? 1,
+                  transparent: m.transparent,
+                  opacity: m.opacity,
+                  alphaTest: m.alphaTest,
+                  side: m.side,
+                  vertexColors: m.vertexColors,
+                  roughness: clamp(typeof m.roughness === 'number' ? m.roughness : 0.42, 0.34, 0.56),
+                  metalness: clamp(Math.max(typeof m.metalness === 'number' ? m.metalness : 0.08, 0.08), 0.08, 0.22),
+                  clearcoat: 0.36,
+                  clearcoatRoughness: 0.24,
+                  reflectivity: 0.55,
+                });
+                phys.userData = { ...m.userData };
+                m.dispose();
+                target = phys;
+              } else {
+                if (typeof target.roughness === 'number') {
+                  target.roughness = clamp(target.roughness, 0.34, 0.56);
+                }
+                if (typeof target.metalness === 'number') {
+                  target.metalness = clamp(Math.max(target.metalness, 0.08), 0.08, 0.22);
+                }
+              }
+              target.envMap = this.envMap;
+              target.envMapIntensity = 0.40;
               // Cast shadows from back faces only so curved double-sided fuselages (e.g. A380) never self-shadow ring bands
-              m.shadowSide = THREE.BackSide;
-              if (typeof m.roughness === 'number') {
-                m.roughness = clamp(m.roughness, 0.34, 0.56);
-              }
-              if (typeof m.metalness === 'number') {
-                m.metalness = clamp(Math.max(m.metalness, 0.08), 0.08, 0.24);
-              }
-              m.needsUpdate = true;
+              target.shadowSide = THREE.BackSide;
+              target.needsUpdate = true;
+              return target;
+            };
+
+            if (Array.isArray(obj.material)) {
+              obj.material = obj.material.map(upgradeToClearCoat);
+            } else {
+              obj.material = upgradeToClearCoat(obj.material);
             }
           }
         }
@@ -2429,6 +2534,11 @@ export class AircraftModelLoader {
       const groundClearance = isAirliner ? clamp(scaledSize.y * 0.088, 1.0, 1.85) : 0;
       alignGroup.position.set(-scaledCenter.x, -scaledBox.min.y + groundClearance, -scaledCenter.z);
       wrapper.updateMatrixWorld(true);
+
+      // Apply smooth angle-weighted normals across UV seams on A350 (eliminates 467 faceted rib creases!)
+      if (id === 'A350') {
+        smoothAircraftNormals(wrapper, 44);
+      }
 
       // Apply iconic Airbus A380-800 gull-wing upward arch (steep belly-to-engine rise curving gently to wingtips)
       if (id === 'A380') {
@@ -2599,6 +2709,18 @@ export class AircraftModelLoader {
     landL.group.add(beamL);
     landR.group.add(beamR);
 
+    // Real forward runway-illuminating landing SpotLight for player aircraft (active at dusk/night with gear down)
+    let landingSpot = null;
+    if (!isNpc) {
+      landingSpot = new THREE.SpotLight(0xfff5dc, 0, 320, 0.44, 0.65, 1.15);
+      landingSpot.position.set(0, Math.max(1.8, size.y * 0.14), -size.z * 0.32);
+      landingSpot.target.position.set(0, -4.5, -size.z * 0.32 - 115);
+      landingSpot.castShadow = false;
+      landingSpot.visible = false;
+      root.add(landingSpot);
+      root.add(landingSpot.target);
+    }
+
     root.add(
       navLeft.group,
       navRight.group,
@@ -2632,6 +2754,40 @@ export class AircraftModelLoader {
       controlRig = this._buildControlSurfaces(root, size, geometryData.surfaces, fairingTemplates, carvedSurfaces);
     }
 
+    // 3b. High-precision 3D exterior hardware & spinning Rolls-Royce Trent XWB turbofans for A350-900
+    let a350Details = null;
+    if (id === 'A350' && !isNpc) {
+      a350Details = attachA350PrecisionDetails(root, size, this.envMap);
+    }
+
+    // 4. Soft Ground-Hugging Contact AO Shadow (grounds tires, engines & belly onto the runway)
+    let contactShadow = null;
+    if (!isNpc) {
+      if (!this._contactShadowTexAirliner) {
+        this._contactShadowTexAirliner = createContactShadowTexture(true);
+        this._contactShadowTexCompact = createContactShadowTexture(false);
+      }
+      const csTex = isAirliner ? this._contactShadowTexAirliner : this._contactShadowTexCompact;
+      const csW = size.x * 1.12;
+      const csL = size.z * 1.14;
+      const csGeo = new THREE.PlaneGeometry(csW, csL);
+      csGeo.rotateX(-Math.PI / 2);
+      const csMat = new THREE.MeshBasicMaterial({
+        map: csTex,
+        transparent: true,
+        opacity: 0.68,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      });
+      const csMesh = new THREE.Mesh(csGeo, csMat);
+      csMesh.position.set(0, 0.05, 0);
+      csMesh.renderOrder = 1;
+      root.add(csMesh);
+      contactShadow = { mesh: csMesh, mat: csMat };
+    }
+
     root.userData.aircraftLights = {
       navLeft,
       navRight,
@@ -2644,10 +2800,13 @@ export class AircraftModelLoader {
       landR,
       beamL,
       beamR,
+      landingSpot,
       phaseOffset: Math.random() * 6.28,
     };
     root.userData.gearRig = gearRig;
     root.userData.controlRig = controlRig;
+    root.userData.a350Details = a350Details;
+    root.userData.contactShadow = contactShadow;
     root.userData.size = size;
 
     // Bind current aircraft-only reflection map to newly created instance (including landing gear & control surfaces)
@@ -3067,6 +3226,9 @@ export class AircraftModelLoader {
       ctrlRoll = 0,
       ctrlYaw = 0,
       reversePos = 0,
+      aglM = 0,
+      enableLandingSpot = true,
+      n1Pct = 22,
     } = {},
   ) {
     // 1. Flush optical lights & beacons
@@ -3107,6 +3269,14 @@ export class AircraftModelLoader {
       info.landR.flareMat.opacity = showLanding ? (lightsBoost ? 0.95 : 0.45) : 0;
       info.beamL.visible = showLanding && lightsBoost;
       info.beamR.visible = showLanding && lightsBoost;
+      if (info.landingSpot) {
+        const spotOn = showLanding && lightsBoost && enableLandingSpot && aglM < 130;
+        info.landingSpot.visible = spotOn;
+        if (spotOn) {
+          const altAtten = clamp(1 - aglM / 130, 0.15, 1.0);
+          info.landingSpot.intensity = 120 * altAtten;
+        }
+      }
     }
 
     // 1b. Update detailed retractable landing gear (doors, folding legs, nose steering, bogie tilt, wheel spin)
@@ -3118,6 +3288,35 @@ export class AircraftModelLoader {
         ctrlYaw,
         lightsBoost,
       });
+    }
+
+    // 1c. Animate spinning 3D Rolls-Royce Trent XWB fan blades on A350
+    if (mesh?.userData?.a350Details) {
+      updateA350PrecisionDetails(mesh.userData.a350Details, dt, n1Pct);
+    }
+
+    // 1d. Keep soft ground-hugging Contact AO shadow flush on the tarmac (even during takeoff pitch/bank) & fade smoothly with AGL
+    const cs = mesh?.userData?.contactShadow;
+    if (cs) {
+      const safeAgl = Math.max(0, aglM);
+      if (safeAgl > 24) {
+        cs.mesh.visible = false;
+      } else {
+        cs.mesh.visible = true;
+        const heightFade = Math.pow(clamp(1 - safeAgl / 22, 0, 1), 1.55);
+        const maxOp = lightsBoost ? 0.46 : 0.68;
+        cs.mat.opacity = maxOp * heightFade;
+        const spread = 1.0 + clamp(safeAgl / 22, 0, 1) * 0.42;
+        cs.mesh.scale.set(spread, 1, spread);
+
+        // Counter-rotate pitch & roll so decal remains 100% level on the ground aligned with aircraft heading
+        _csFwd.set(0, 0, -1).applyQuaternion(mesh.quaternion);
+        const yaw = Math.atan2(-_csFwd.x, -_csFwd.z);
+        _csYawQuat.setFromAxisAngle(_csUp, yaw);
+        _csInvParentQuat.copy(mesh.quaternion).invert();
+        cs.mesh.quaternion.copy(_csInvParentQuat).multiply(_csYawQuat);
+        cs.mesh.position.set(0, -safeAgl + 0.055, 0).applyQuaternion(_csInvParentQuat);
+      }
     }
 
     // 2. Seamless skin-matched 3D aerodynamic control surfaces

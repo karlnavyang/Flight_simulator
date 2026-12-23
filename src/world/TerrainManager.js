@@ -1,27 +1,90 @@
 import * as THREE from 'three';
 import tileIndexData from '../data/tile_index.json';
 import { latLonToTile, tileBounds, clamp } from './geo.js';
-
-const GRID_SEGMENTS = 32; // 33x33 vertices per tile for smooth mountains & fast loading
+import { applyAerialPerspective, chainOnBeforeCompile } from '../rendering/AerialPerspective.js';
 
 // Distance thresholds (meters from player) to subdivide a tile at zoom z -> z+1
 const SPLIT_DIST_M = {
   7: 220000,
-  8: 115000,
-  9: 58000,
-  10: 28000,
-  11: 15000,
-  12: 7800,
-  13: 3800,
+  8: 120000,
+  9: 62000,
+  10: 32000,
+  11: 17500,
+  12: 9200,
+  13: 4600,
 };
 
+/**
+ * Generates a tileable 256x256 organic micro-detail luminance texture (grass/earth/rock grain)
+ * blended onto terrain at low altitudes so satellite imagery stays crisp near runways and ridges.
+ */
+function createTerrainMicroDetailTexture(size = 256) {
+  const data = new Uint8Array(size * size * 4);
+  const hash = (x, y, p, s) => {
+    const ix = ((x % p) + p) % p;
+    const iy = ((y % p) + p) % p;
+    const h = Math.sin(ix * 127.1 + iy * 311.7 + s * 74.7) * 43758.5453;
+    return h - Math.floor(h);
+  };
+  const vnoise = (u, v, freq, seed) => {
+    const x = u * freq;
+    const y = v * freq;
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = x - ix;
+    const fy = y - iy;
+    const sx = fx * fx * (3 - 2 * fx);
+    const sy = fy * fy * (3 - 2 * fy);
+    const a = hash(ix, iy, freq, seed);
+    const b = hash(ix + 1, iy, freq, seed);
+    const c = hash(ix, iy + 1, freq, seed);
+    const d = hash(ix + 1, iy + 1, freq, seed);
+    return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy;
+  };
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      const n1 = vnoise(u, v, 8, 1.0);
+      const n2 = vnoise(u, v, 16, 7.3);
+      const n3 = vnoise(u, v, 32, 19.7);
+      const n4 = vnoise(u, v, 64, 41.1);
+      const fbm = n1 * 0.35 + n2 * 0.30 + n3 * 0.22 + n4 * 0.13;
+      const rock = vnoise(u, v, 24, 83.0) * 0.6 + n4 * 0.4;
+      const idx = (y * size + x) * 4;
+      data[idx] = Math.round(clamp(fbm, 0, 1) * 255);
+      data[idx + 1] = Math.round(clamp(rock, 0, 1) * 255);
+      data[idx + 2] = Math.round(clamp(n3, 0, 1) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class TerrainManager {
-  constructor(scene, projection) {
+  constructor(scene, projection, options = {}) {
     this.scene = scene;
     this.projection = projection;
     this.group = new THREE.Group();
     this.group.name = 'TerrainGroup';
     this.scene.add(this.group);
+
+    const q = options.quality || {};
+    this.gridSegments = q.terrainSegments || 64;
+    this.maxAnisotropy = q.maxAnisotropy || 8;
+    this.waterEnabled = q.enableWater ?? true;
+    this.aerialUniforms = options.aerialUniforms || null;
+    this.detailScaleUniform = { value: q.terrainDetailScale ?? 1.0 };
+    this.microDetailTex = createTerrainMicroDetailTexture(256);
 
     // Build fast O(1) lookup sets from tile_index.json
     this.available = new Map();
@@ -48,6 +111,9 @@ export class TerrainManager {
     const skirtGeo = new THREE.PlaneGeometry(700000, 700000);
     skirtGeo.rotateX(-Math.PI / 2);
     this.horizonMat = new THREE.MeshLambertMaterial({ color: 0x5c6858 });
+    if (this.aerialUniforms) {
+      applyAerialPerspective(this.horizonMat, this.aerialUniforms);
+    }
     this.horizonMesh = new THREE.Mesh(skirtGeo, this.horizonMat);
     this.horizonMesh.position.y = -25;
     this.horizonMesh.receiveShadow = false;
@@ -59,6 +125,68 @@ export class TerrainManager {
     this.onTileLoaded = null;
     this.onTileVisibilityChanged = null;
     this.onReset = null;
+  }
+
+  setAerialUniforms(aerialUniforms) {
+    this.aerialUniforms = aerialUniforms;
+    if (this.horizonMat && aerialUniforms) {
+      applyAerialPerspective(this.horizonMat, aerialUniforms);
+    }
+  }
+
+  applyQuality(qualityPreset, renderer = null) {
+    if (!qualityPreset) return;
+    const capAniso = renderer?.capabilities?.getMaxAnisotropy
+      ? renderer.capabilities.getMaxAnisotropy()
+      : 16;
+    const nextAniso = Math.min(qualityPreset.maxAnisotropy || 8, capAniso);
+    const nextSegs = qualityPreset.terrainSegments || 64;
+    const nextWater = Boolean(qualityPreset.enableWater);
+
+    this.detailScaleUniform.value = qualityPreset.terrainDetailScale ?? 1.0;
+    this.maxAnisotropy = nextAniso;
+
+    const needsRebuild = nextSegs !== this.gridSegments || nextWater !== this.waterEnabled;
+    this.gridSegments = nextSegs;
+    this.waterEnabled = nextWater;
+
+    if (needsRebuild && this.tileCache.size > 0) {
+      const lastPos = this._lastUpdatePos.clone();
+      this._clearTileMeshes();
+      if (lastPos.x < 1e8) {
+        this.update(lastPos.x, lastPos.z, true);
+      }
+    } else {
+      for (const entry of this.tileCache.values()) {
+        if (entry.mesh?.material?.map) {
+          entry.mesh.material.map.anisotropy = nextAniso;
+          entry.mesh.material.map.needsUpdate = true;
+        }
+      }
+    }
+  }
+
+  _clearTileMeshes() {
+    for (const entry of this.tileCache.values()) {
+      if (entry.mesh) {
+        this.group.remove(entry.mesh);
+        entry.mesh.geometry.dispose();
+        if (entry.mesh.material.map) entry.mesh.material.map.dispose();
+        if (entry.mesh.material.normalMap) entry.mesh.material.normalMap.dispose();
+        entry.mesh.material.dispose();
+      }
+    }
+    this.tileCache.clear();
+    this.activeKeys.clear();
+    this._desiredLeaves = [];
+    this._rootTiles = [];
+    this._retryAfter.clear();
+    if (this._retryTimer) {
+      clearTimeout(this._retryTimer);
+      this._retryTimer = null;
+    }
+    this._lastUpdatePos.set(1e9, 0, 1e9);
+    if (this.onReset) this.onReset();
   }
 
   hasTile(z, x, y) {
@@ -107,25 +235,7 @@ export class TerrainManager {
     }
 
     // Clear old meshes since projection origin shifted
-    for (const entry of this.tileCache.values()) {
-      if (entry.mesh) {
-        this.group.remove(entry.mesh);
-        entry.mesh.geometry.dispose();
-        if (entry.mesh.material.map) entry.mesh.material.map.dispose();
-        entry.mesh.material.dispose();
-      }
-    }
-    this.tileCache.clear();
-    this.activeKeys.clear();
-    this._desiredLeaves = [];
-    this._rootTiles = [];
-    this._retryAfter.clear();
-    if (this._retryTimer) {
-      clearTimeout(this._retryTimer);
-      this._retryTimer = null;
-    }
-    this._lastUpdatePos.set(1e9, 0, 1e9);
-    if (this.onReset) this.onReset();
+    this._clearTileMeshes();
   }
 
   /** Sample elevation at world (x, z) from highest-zoom loaded tile + airport flattening. */
@@ -399,13 +509,14 @@ export class TerrainManager {
     const minZ = Math.min(nw.z, se.z);
     const maxZ = Math.max(nw.z, se.z);
 
+    const seg = this.gridSegments;
     const entry = {
       z,
       x,
       y,
       key,
       boundsXZ: { minX, maxX, minZ, maxZ },
-      segments: GRID_SEGMENTS,
+      segments: seg,
       elevGrid: null,
       mesh: null,
       loading: true,
@@ -422,7 +533,7 @@ export class TerrainManager {
               tex.colorSpace = THREE.SRGBColorSpace;
               tex.wrapS = THREE.ClampToEdgeWrapping;
               tex.wrapT = THREE.ClampToEdgeWrapping;
-              tex.anisotropy = 4;
+              tex.anisotropy = this.maxAnisotropy;
               resolve(tex);
             },
             undefined,
@@ -437,17 +548,67 @@ export class TerrainManager {
         return;
       }
 
-      // Decode Terrarium PNG into elevation array
+      // Decode full 256x256 Terrarium PNG into Float32 elevation buffer (fast & powers normal map baking)
       this._offscreenCtx.clearRect(0, 0, 256, 256);
       this._offscreenCtx.drawImage(elevImg, 0, 0, 256, 256);
       const rgba = this._offscreenCtx.getImageData(0, 0, 256, 256).data;
+      const fullElev = new Float32Array(256 * 256);
+      for (let i = 0; i < 65536; i++) {
+        const pIdx = i * 4;
+        let h = rgba[pIdx] * 256 + rgba[pIdx + 1] + rgba[pIdx + 2] / 256 - 32768;
+        if (!Number.isFinite(h) || h < -100) h = 0;
+        fullElev[i] = h;
+      }
 
-      const seg = GRID_SEGMENTS;
       const stride = seg + 1;
       const elevGrid = new Float32Array(stride * stride);
 
       const widthX = maxX - minX;
       const depthZ = maxZ - minZ;
+
+      // Bake crisp 256x256 tangent-space Normal Map directly from Terrarium DEM
+      const normalData = new Uint8Array(256 * 256 * 4);
+      const mPerPxX = Math.max(widthX / 255, 0.5);
+      const mPerPxZ = Math.max(depthZ / 255, 0.5);
+      const inv2Dx = 1.0 / (2.0 * mPerPxX);
+      const inv2Dz = 1.0 / (2.0 * mPerPxZ);
+      // Slight gentle exaggeration on coarse zoom tiles makes distant Taihang/Yanshan ridges pop in sunset light
+      const reliefGain = z <= 9 ? 1.45 : z <= 11 ? 1.25 : 1.1;
+
+      for (let py = 0; py < 256; py++) {
+        const pyUp = py > 0 ? py - 1 : 0;
+        const pyDn = py < 255 ? py + 1 : 255;
+        const rowOff = py * 256;
+        const rowUp = pyUp * 256;
+        const rowDn = pyDn * 256;
+        for (let px = 0; px < 256; px++) {
+          const pxL = px > 0 ? px - 1 : 0;
+          const pxR = px < 255 ? px + 1 : 255;
+          const dhdx = (fullElev[rowOff + pxR] - fullElev[rowOff + pxL]) * inv2Dx * reliefGain;
+          // +V points North (decreasing py), so -dh/dV = (h(south) - h(north)) / (2*dZ)
+          const dhdy = (fullElev[rowDn + px] - fullElev[rowUp + px]) * inv2Dz * reliefGain;
+
+          const nx = -dhdx;
+          const ny = dhdy;
+          const nz = 1.0;
+          const invLen = 1.0 / Math.hypot(nx, ny, nz);
+
+          const oIdx = (rowOff + px) * 4;
+          normalData[oIdx] = Math.round(clamp(nx * invLen * 0.5 + 0.5, 0, 1) * 255);
+          normalData[oIdx + 1] = Math.round(clamp(ny * invLen * 0.5 + 0.5, 0, 1) * 255);
+          normalData[oIdx + 2] = Math.round(clamp(nz * invLen * 0.5 + 0.5, 0, 1) * 255);
+          normalData[oIdx + 3] = 255;
+        }
+      }
+
+      const normalTex = new THREE.DataTexture(normalData, 256, 256, THREE.RGBAFormat);
+      normalTex.flipY = true;
+      normalTex.wrapS = THREE.ClampToEdgeWrapping;
+      normalTex.wrapT = THREE.ClampToEdgeWrapping;
+      normalTex.magFilter = THREE.LinearFilter;
+      normalTex.minFilter = THREE.LinearMipmapLinearFilter;
+      normalTex.generateMipmaps = true;
+      normalTex.needsUpdate = true;
 
       const geo = new THREE.PlaneGeometry(widthX, depthZ, seg, seg);
       geo.rotateX(-Math.PI / 2);
@@ -462,30 +623,90 @@ export class TerrainManager {
         for (let ix = 0; ix <= seg; ix++) {
           const u = ix / seg;
           const px = Math.min(255, Math.round(u * 255));
-          const pIdx = (py * 256 + px) * 4;
-          const r = rgba[pIdx];
-          const g = rgba[pIdx + 1];
-          const b = rgba[pIdx + 2];
-          let h = r * 256 + g + b / 256 - 32768;
-          if (!Number.isFinite(h) || h < -100) h = 0;
+          const rawH = fullElev[py * 256 + px];
 
           const worldX = minX + u * widthX;
           const worldZ = minZ + v * depthZ;
-          h = this._applyFlatten(worldX, worldZ, h);
+          const flatRes = this._applyFlattenInfo(worldX, worldZ, rawH);
+          const physH = flatRes.h;
+
+          // Keep physics elevation >= 0m, while recessing open sea floor (<= 0.12m outside airports)
+          // slightly below WaterLayer (-0.25m) so Bohai Bay / Yellow Sea show animated specular waves!
+          let visualH = physH;
+          if (this.waterEnabled && rawH <= 0.12 && flatRes.blend < 0.05) {
+            visualH = -2.6;
+          }
 
           const vIdx = iz * stride + ix;
-          elevGrid[vIdx] = h;
-          pos.setY(vIdx, h);
+          elevGrid[vIdx] = physH;
+          pos.setY(vIdx, visualH);
         }
       }
 
-      // Add subtle edge drop-off only on tile seam? Actually matching neighbors via Terrarium pixels
-      // already aligns vertices at identical zoom; add small skirt triangles or polygonOffset to hide any micro-gap
       geo.computeVertexNormals();
 
-      const mat = new THREE.MeshLambertMaterial({
+      const mat = new THREE.MeshStandardMaterial({
         map: satTex,
+        normalMap: normalTex,
+        normalScale: new THREE.Vector2(1.05, 1.05),
+        roughness: 0.94,
+        metalness: 0.0,
       });
+
+      // Inject world-space micro-detail splatting (breaks up stretched satellite pixels at low altitude)
+      const detailTex = this.microDetailTex;
+      const detailScaleUniform = this.detailScaleUniform;
+      chainOnBeforeCompile(mat, 'terrain_micro_detail_v1', (shader) => {
+        shader.uniforms.uTerrainDetailTex = { value: detailTex };
+        shader.uniforms.uTerrainDetailScale = detailScaleUniform;
+
+        shader.vertexShader = shader.vertexShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+varying vec3 vTerrainWorldPos;
+varying float vTerrainSlope;`,
+          )
+          .replace(
+            '#include <begin_vertex>',
+            `#include <begin_vertex>
+vTerrainWorldPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;
+vTerrainSlope = 1.0 - clamp( abs( normal.y ), 0.0, 1.0 );`,
+          );
+
+        shader.fragmentShader = shader.fragmentShader
+          .replace(
+            '#include <common>',
+            `#include <common>
+uniform sampler2D uTerrainDetailTex;
+uniform float uTerrainDetailScale;
+varying vec3 vTerrainWorldPos;
+varying float vTerrainSlope;`,
+          )
+          .replace(
+            '#include <map_fragment>',
+            `#include <map_fragment>
+if (uTerrainDetailScale > 0.01) {
+  float tdDist = length(vTerrainWorldPos - cameraPosition);
+  float tdNear = smoothstep(4600.0, 220.0, tdDist);
+  if (tdNear > 0.005) {
+    vec2 tdUv1 = vTerrainWorldPos.xz * 0.0095;
+    vec2 tdUv2 = vTerrainWorldPos.xz * 0.042;
+    vec3 tdS1 = texture2D(uTerrainDetailTex, tdUv1).rgb;
+    vec3 tdS2 = texture2D(uTerrainDetailTex, tdUv2).rgb;
+    float grain = (tdS1.r * 0.55 + tdS2.r * 0.45) - 0.5;
+    float rockGrain = (tdS1.g * 0.5 + tdS2.g * 0.5) - 0.5;
+    float slopeMix = smoothstep(0.12, 0.45, vTerrainSlope);
+    float modFactor = 1.0 + mix(grain * 0.24, rockGrain * 0.36, slopeMix) * tdNear * uTerrainDetailScale;
+    diffuseColor.rgb *= clamp(modFactor, 0.78, 1.24);
+  }
+}`,
+          );
+      });
+
+      if (this.aerialUniforms) {
+        applyAerialPerspective(mat, this.aerialUniforms);
+      }
 
       const mesh = new THREE.Mesh(geo, mat);
       mesh.position.set(centerX, 0, centerZ);
@@ -516,7 +737,7 @@ export class TerrainManager {
     }
   }
 
-  _applyFlatten(worldX, worldZ, rawH) {
+  _applyFlattenInfo(worldX, worldZ, rawH) {
     let blend = 0;
     let target = rawH;
     for (const zone of this.flattenZones) {
@@ -535,7 +756,14 @@ export class TerrainManager {
         }
       }
     }
-    return blend > 0 ? rawH * (1 - blend) + target * blend : rawH;
+    return {
+      h: blend > 0 ? rawH * (1 - blend) + target * blend : rawH,
+      blend,
+    };
+  }
+
+  _applyFlatten(worldX, worldZ, rawH) {
+    return this._applyFlattenInfo(worldX, worldZ, rawH).h;
   }
 
   _loadImage(url) {

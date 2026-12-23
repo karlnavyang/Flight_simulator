@@ -47,6 +47,11 @@ export class DamageEffectsManager {
       'rgba(255, 200, 90, 0.9)',
       'rgba(255, 110, 20, 0.0)',
     );
+    this.tireSmokeTex = createSoftParticleTexture(
+      'rgba(235, 240, 246, 0.85)',
+      'rgba(210, 218, 228, 0.50)',
+      'rgba(195, 205, 218, 0.0)',
+    );
 
     this.particles = []; // { sprite, vel, age, maxAge, startScale, endScale, startOpacity, gravity }
     this.debris = [];    // { mesh, vel, rotVel, age, maxAge }
@@ -76,12 +81,14 @@ export class DamageEffectsManager {
       this.group.remove(oldest.sprite);
       oldest.sprite.material.dispose();
     }
-    const mat = new THREE.SpriteMaterial({
+      const mat = new THREE.SpriteMaterial({
       map: tex,
       transparent: true,
       opacity,
       depthWrite: false,
       blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+      color: additive ? new THREE.Color(1.75, 1.55, 1.3) : new THREE.Color(1, 1, 1),
+      toneMapped: !additive,
     });
     const sprite = new THREE.Sprite(mat);
     sprite.position.copy(pos);
@@ -193,6 +200,49 @@ export class DamageEffectsManager {
         age: 0,
         maxAge: 14,
       });
+    }
+  }
+
+  /** Emits billowing white rubber smoke puffs at both main landing gear wheels upon touchdown. */
+  emitTouchdownSmoke(aircraftMesh, wind = null, touchdownFpm = -180) {
+    if (!aircraftMesh) return;
+    aircraftMesh.updateMatrixWorld(true);
+    const size = aircraftMesh.userData?.size;
+    const span = size?.x || 40;
+    const len = size?.z || 40;
+    const scale = Math.max(0.35, Math.min(1.6, span / 52));
+    const intensity = Math.max(0.6, Math.min(1.5, Math.abs(touchdownFpm) / 220));
+    const puffsPerSide = Math.round(5 + intensity * 4);
+    const wVx = (wind?.vx || 0) * 0.4;
+    const wVz = (wind?.vz || 0) * 0.4;
+
+    const gearHalfTrack = Math.max(1.8, span * 0.088);
+    const gearZ = len * 0.05;
+
+    for (const side of [-1, 1]) {
+      const footWorld = new THREE.Vector3(side * gearHalfTrack, 0.45, gearZ).applyMatrix4(aircraftMesh.matrixWorld);
+      for (let i = 0; i < puffsPerSide; i++) {
+        const jitter = new THREE.Vector3(
+          (Math.random() - 0.5) * 2.2 * scale,
+          Math.random() * 0.7 * scale,
+          (Math.random() - 0.5) * 3.0 * scale,
+        );
+        this._spawnSprite({
+          pos: footWorld.clone().add(jitter),
+          vel: new THREE.Vector3(
+            wVx + side * (1.2 + Math.random() * 2.5) * scale + (Math.random() - 0.5) * 2.2,
+            1.4 + Math.random() * 2.2 * intensity,
+            wVz + (Math.random() - 0.5) * 2.5,
+          ),
+          tex: this.tireSmokeTex,
+          additive: false,
+          startScale: (1.8 + Math.random() * 1.1) * scale,
+          endScale: (10.5 + Math.random() * 5.0) * scale * Math.min(1.3, intensity),
+          maxAge: 1.5 + Math.random() * 0.9,
+          opacity: Math.min(0.82, 0.55 + intensity * 0.18),
+          gravity: -0.35,
+        });
+      }
     }
   }
 

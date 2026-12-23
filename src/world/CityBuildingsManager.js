@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DEG2RAD, clamp } from './geo.js';
+import { applyAerialPerspective } from '../rendering/AerialPerspective.js';
 
 // Beijing–Hebei real urban centers & height envelopes (lat, lon, radiusKm, maxHeightM, densityBoost, glassShare)
 const URBAN_ZONES = [
@@ -86,6 +87,7 @@ export class CityBuildingsManager {
     this.nightEmissiveMaterials = []; // wall & landmark materials whose glow responds to time-of-day
     this.envReflectiveMaterials = []; // glass facades & landmarks that reflect sky envMap
     this._envMap = null;
+    this._aerialUniforms = null;
     this._landmarkEntries = []; // { mesh, lat, lon, settled }
 
     // Offscreen canvas for fast satellite pixel extraction
@@ -113,6 +115,28 @@ export class CityBuildingsManager {
       mat.envMap = envMap;
       mat.needsUpdate = true;
     }
+  }
+
+  /** Patches all shared building & landmark materials with directional Rayleigh/Mie aerial perspective haze. */
+  setAerialUniforms(aerialUniforms) {
+    this._aerialUniforms = aerialUniforms;
+    if (!aerialUniforms) return;
+    if (this.archetypes) {
+      for (const arch of Object.values(this.archetypes)) {
+        for (const m of arch.materials || []) {
+          applyAerialPerspective(m, aerialUniforms);
+        }
+      }
+    }
+    this.landmarksGroup.traverse((obj) => {
+      if (!obj.isMesh || !obj.material) return;
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        if (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial || m.isMeshLambertMaterial) {
+          applyAerialPerspective(m, aerialUniforms);
+        }
+      }
+    });
   }
 
   /**
@@ -516,21 +540,22 @@ export class CityBuildingsManager {
   update(dt, playerPos, timeOfDay, terrainManager) {
     this._elapsed += dt;
 
-    // 1. Update facade window glow smoothly based on time of day
+    // 1. Update facade window glow smoothly based on time of day (HDR boost at night triggers subtle Bloom)
     if (timeOfDay !== this._currentTimeOfDay) {
       this._currentTimeOfDay = timeOfDay;
       const glowTarget =
-        timeOfDay === 'night' ? 0.92 : timeOfDay === 'dusk' ? 0.45 : timeOfDay === 'dawn' ? 0.30 : 0.0;
+        timeOfDay === 'night' ? 1.48 : timeOfDay === 'dusk' ? 0.62 : timeOfDay === 'dawn' ? 0.38 : 0.0;
       for (const mat of this.nightEmissiveMaterials) {
         mat.emissiveIntensity = glowTarget;
       }
     }
 
-    // 2. Pulse red aviation obstruction beacons atop supertall landmarks
+    // 2. Pulse HDR red aviation obstruction beacons atop supertall landmarks
     const pulse = 0.45 + 0.55 * Math.max(0, Math.sin(this._elapsed * 3.2));
-    const nightBoost = timeOfDay === 'night' || timeOfDay === 'dusk' ? 1.0 : 0.65;
+    const nightBoost = timeOfDay === 'night' || timeOfDay === 'dusk' ? 2.2 : 1.05;
     for (const mat of this.beaconMats) {
-      mat.color.setRGB(1.0 * pulse * nightBoost + 0.25, 0.08 * pulse, 0.1 * pulse);
+      mat.toneMapped = false;
+      mat.color.setRGB(1.15 * pulse * nightBoost + 0.3, 0.08 * pulse, 0.1 * pulse);
     }
 
     if (!this.enabled || !playerPos) return;
@@ -1231,15 +1256,20 @@ export class CityBuildingsManager {
     };
 
     const makeLandmarkGlassMat = (colorHex, emissiveHex, metalness = 0.35) => {
-      const m = new THREE.MeshStandardMaterial({
+      const m = new THREE.MeshPhysicalMaterial({
         color: colorHex,
-        roughness: 0.25,
-        metalness: Math.min(metalness, 0.38),
+        roughness: 0.22,
+        metalness: Math.min(metalness, 0.42),
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.10,
         envMap: this._envMap,
-        envMapIntensity: 1.1,
+        envMapIntensity: 1.15,
         emissive: new THREE.Color(emissiveHex),
-        emissiveIntensity: this._currentTimeOfDay === 'night' ? 0.85 : this._currentTimeOfDay === 'dusk' ? 0.4 : 0.0,
+        emissiveIntensity: this._currentTimeOfDay === 'night' ? 1.35 : this._currentTimeOfDay === 'dusk' ? 0.58 : 0.0,
       });
+      if (this._aerialUniforms) {
+        applyAerialPerspective(m, this._aerialUniforms);
+      }
       this.nightEmissiveMaterials.push(m);
       this.envReflectiveMaterials.push(m);
       return m;
