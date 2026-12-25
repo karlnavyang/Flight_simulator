@@ -5,7 +5,6 @@ import { FlightHUD } from '../hud/FlightHUD.js';
 import { LocalProjection, DEG2RAD, M_TO_FT, MS_TO_KT, clamp, normalizeHeadingDeg, shortestAngleDiffDeg } from './world/geo.js';
 import { loadBeijingHebeiAirports, resolveAirportRunwaysLocal } from './world/airports.js';
 import { TerrainManager } from './world/TerrainManager.js';
-import { CityBuildingsManager } from './world/CityBuildingsManager.js';
 import { RoadNetworkManager } from './world/RoadNetworkManager.js';
 import { AirportBuilder, getAirportFacilityZones } from './world/AirportBuilder.js';
 import { EnvironmentManager } from './world/EnvironmentManager.js';
@@ -13,6 +12,7 @@ import { WaterLayer } from './world/WaterLayer.js';
 import { PostProcessingPipeline } from './rendering/PostProcessingPipeline.js';
 import { getQualityPreset, loadSavedQualityId, saveQualityId } from './rendering/QualitySettings.js';
 import { AircraftModelLoader } from './aircraft/ModelLoader.js';
+import { getPresetAirlineById, isAirlinerWithLiveries } from './aircraft/LiveryPainter.js';
 import { FlightPhysics, computeISA } from './aircraft/FlightPhysics.js';
 import { NpcTrafficManager } from './traffic/NpcTrafficManager.js';
 import { DamageEffectsManager } from './effects/DamageEffectsManager.js';
@@ -23,6 +23,7 @@ import { MissionPlannerUI, MISSION_APPROACH_MODES } from './ui/MissionPlannerUI.
 import { MapNavModalUI } from './ui/MapNavModalUI.js';
 import { LandingGuidanceEngine } from './guidance/LandingGuidance.js';
 import { ApproachPathVisual } from './guidance/ApproachPathVisual.js';
+import { Cockpit3DManager } from './cockpit/Cockpit3DManager.js';
 
 class FlightSimulatorApp {
   constructor() {
@@ -32,7 +33,10 @@ class FlightSimulatorApp {
     this.loadingText = document.getElementById('loading-text');
 
     this.paused = false;
-    this.showCenterHud = false; // Auto-visible in cockpit mode, toggleable with H
+    this.showCenterHud = false; // Auto-visible in cockpit fallback, toggleable with H
+    this.instrumentsHidden = false; // Effective hidden state for 2D flight instruments
+    this.userInstrumentsHidden = false; // Explicit Shift+H preference outside 3D cockpit
+    this.cockpitInstrumentsOverride = null; // null = auto-hide in 3D cockpit; boolean = manual Shift+H override
     this.elapsed = 0;
 
     // Active flight configuration
@@ -43,6 +47,7 @@ class FlightSimulatorApp {
       airportIcao: 'ZBAA',
       runwayIndex: 0,
       aircraftId: 'B787',
+      liveryId: 'american',
       useNoLogo: false,
       timeOfDay: 'day',
       weather: 'clear',
@@ -68,7 +73,7 @@ class FlightSimulatorApp {
       60,
       window.innerWidth / window.innerHeight,
       0.8,
-      320000,
+      440000,
     );
 
     this.quality = getQualityPreset(this.config.qualityPreset);
@@ -98,6 +103,7 @@ class FlightSimulatorApp {
     this.terrain = new TerrainManager(this.scene, this.projection, {
       quality: this.quality,
       aerialUniforms,
+      volumetricClouds: this.environment.volumetricClouds,
     });
 
     this.waterLayer = new WaterLayer(this.scene);
@@ -105,23 +111,12 @@ class FlightSimulatorApp {
 
     this.roadNetwork = new RoadNetworkManager(this.scene, this.projection);
     this.roadNetwork.setAerialUniforms(aerialUniforms);
-
-    this.cityBuildings = new CityBuildingsManager(this.scene, this.projection);
-    this.cityBuildings.setAerialUniforms(aerialUniforms);
-    this.cityBuildings.roadExclusionFn = (wx, wz) => this.roadNetwork.isOnRoad(wx, wz, 10);
-    this.terrain.onTileLoaded = (entry, satImage, isFinest) => {
-      this.cityBuildings.buildForTile(entry, satImage, isFinest);
-    };
-    this.terrain.onTileVisibilityChanged = (key, vis) => {
-      this.cityBuildings.setTileVisibility(key, vis);
-    };
-    this.terrain.onReset = () => {
-      this.cityBuildings.clearTiles();
-    };
     this.airportBuilder = new AirportBuilder(this.scene);
     this.airportBuilder.setAerialUniforms(aerialUniforms);
     this.airportBuilder.applyQuality(this.quality);
     this.modelLoader = new AircraftModelLoader();
+    this.cockpit3D = new Cockpit3DManager(this.scene);
+    this.cockpit3D.ensureLoaded('B787').catch(() => {});
     this.npcTraffic = new NpcTrafficManager(this.scene, this.modelLoader);
     this.damageEffects = new DamageEffectsManager(this.scene);
     this.landingGuidance = new LandingGuidanceEngine();
@@ -133,16 +128,17 @@ class FlightSimulatorApp {
     this.destBaseElevM = null;
     this.environment.onEnvMapUpdated = (envMap) => {
       this.modelLoader.setEnvironmentMap(envMap, [this.playerMesh, this.npcTraffic.group]);
-      this.cityBuildings.setEnvironmentMap(envMap);
+      this.cockpit3D.setEnvironmentMap(envMap);
       this.airportBuilder.setEnvironmentMap(envMap);
     };
-    this.environment.onTailLightingUpdated = (color, strength) => {
-      this.modelLoader.setTailLighting(color, strength);
+    this.environment.onTailLightingUpdated = (color, strength, logoColor, logoStrength) => {
+      this.modelLoader.setTailLighting(color, strength, logoColor, logoStrength);
     };
     this.environment.onAtmosphereChanged = (atmosphere) => {
       const { timeOfDay, weather } = atmosphere;
       this.postPipeline.setAtmosphere(timeOfDay, weather);
       this.waterLayer.syncAtmosphere(this.environment);
+      this.terrain.syncAtmosphere(this.environment);
       this.airportBuilder.setAtmosphere(atmosphere);
     };
     this.cameraCtrl = new CameraController(this.camera, this.renderer.domElement);
@@ -188,8 +184,7 @@ class FlightSimulatorApp {
         this.physics.toggleBrakes();
       },
       onToggleGear: () => {
-        if (!this.physics) return;
-        this.physics.toggleGear();
+        this._toggleGear();
       },
       onToggleReverse: () => {
         if (!this.physics) return;
@@ -286,7 +281,6 @@ class FlightSimulatorApp {
       onTimeChange: (tod) => {
         this.config.timeOfDay = tod;
         this.environment.setTimeOfDay(tod);
-        this.cityBuildings?.update(0, this.physics?.position, tod, this.terrain);
         this.roadNetwork?.update(0, this.physics?.position, tod, this.terrain);
       },
       onWeatherChange: (w) => {
@@ -296,14 +290,25 @@ class FlightSimulatorApp {
       onCameraChange: (cam) => {
         this.config.cameraMode = cam;
         this.cameraCtrl.setMode(cam);
+        this.cockpitInstrumentsOverride = null;
+        this._syncInstrumentsVisibility();
       },
       onQualityChange: (qualityId) => {
         this.setQualityPreset(qualityId);
       },
-      onAircraftChange: async (aircraftId, useNoLogo) => {
+      onAircraftChange: async (aircraftId, useNoLogo, liveryId) => {
         this.config.aircraftId = aircraftId;
         this.config.useNoLogo = Boolean(useNoLogo);
-        await this.swapAircraftLive(aircraftId, this.config.useNoLogo);
+        if (liveryId) this.config.liveryId = liveryId;
+        await this.swapAircraftLive(aircraftId, this.config.useNoLogo, this.config.liveryId);
+        this._syncInstrumentsVisibility();
+      },
+      onLiveryChange: async (aircraftId, liveryId) => {
+        this.config.aircraftId = aircraftId;
+        this.config.useNoLogo = false;
+        this.config.liveryId = liveryId;
+        await this.swapAircraftLive(aircraftId, false, liveryId);
+        this._syncInstrumentsVisibility();
       },
       onAirportPreview: (ap) => {
         const spec = this.modelLoader.getSpec(this.config.aircraftId);
@@ -356,10 +361,6 @@ class FlightSimulatorApp {
       },
       onToggleNpcLabels: (checked) => {
         this.instrumentsUI.showNpcTags = checked;
-      },
-      onToggleBuildings: (enabled) => {
-        this.cityBuildings?.setEnabled(enabled);
-        this.instrumentsUI.showToast(enabled ? '已开启 3D 仿真城市建筑' : '已隐藏 3D 城市建筑', 1800);
       },
       onToggleRoads: (enabled) => {
         this.roadNetwork?.setEnabled(enabled);
@@ -482,7 +483,7 @@ class FlightSimulatorApp {
       this.postPipeline.init();
       this.terrain.applyQuality(this.quality, this.renderer);
 
-      this._setLoading('正在加载京津冀晋鲁机场、天空与机型参数...');
+      this._setLoading('正在加载华北、山东及川藏滇商业机场、天空与机型参数...');
       const [airports, specs] = await Promise.all([
         loadBeijingHebeiAirports(),
         this.modelLoader.loadSpecs(),
@@ -535,6 +536,8 @@ class FlightSimulatorApp {
           this.config.cameraMode = 'orbit';
           this.cameraCtrl.setMode('orbit');
           this.menuUI.syncCamera('orbit');
+          this.cockpitInstrumentsOverride = null;
+          this._syncInstrumentsVisibility();
         }
         clearTimeout(this._crashModalTimer);
         this._crashModalTimer = setTimeout(() => {
@@ -673,10 +676,14 @@ class FlightSimulatorApp {
     // Determine accurate terrain elevation at airport center
     if (airportChanged || !this.activeBaseElevM) {
       const offlineElev = await this.terrain.sampleOfflineElevationAtLatLon(airport.lat, airport.lon);
-      this.activeBaseElevM =
-        airport.elevationM != null
-          ? airport.elevationM * 0.5 + offlineElev * 0.5
-          : offlineElev;
+      if (offlineElev != null) {
+        this.activeBaseElevM =
+          airport.elevationM != null
+            ? airport.elevationM * 0.5 + offlineElev * 0.5
+            : offlineElev;
+      } else {
+        this.activeBaseElevM = airport.elevationM != null ? airport.elevationM : 35;
+      }
 
       this.activeFacilityZones = getAirportFacilityZones(airport, this.activeRunwaysLocal, this.projection);
       this.terrain.resetForAirport(airport, this.activeRunwaysLocal, this.activeBaseElevM, this.activeFacilityZones);
@@ -685,13 +692,6 @@ class FlightSimulatorApp {
         this.destRunwaysLocal,
         this.terrain,
         this.activeBaseElevM,
-        this.activeFacilityZones,
-      );
-      this.cityBuildings.resetForWorld(
-        this.activeRunwaysLocal,
-        this.destRunwaysLocal,
-        this.activeBaseElevM,
-        true,
         this.activeFacilityZones,
       );
       await this.airportBuilder.buildAirport(airport, this.activeRunwaysLocal, this.activeBaseElevM, this.projection);
@@ -705,21 +705,29 @@ class FlightSimulatorApp {
     }
 
     const meshKey = `${spec.id}_${this.config.useNoLogo ? 'nologo' : 'std'}`;
+    const resolvedLivery = !this.config.useNoLogo && isAirlinerWithLiveries(spec.id)
+      ? (this.config.liveryId || spec.defaultLivery || 'american')
+      : null;
     if (!this.playerMesh || this.playerMesh.userData.aircraftKey !== meshKey) {
       if (this.playerMesh) this.scene.remove(this.playerMesh);
       this.playerMesh = await this.modelLoader.createInstance(spec.id, {
         isNpc: false,
         useNoLogo: this.config.useNoLogo,
+        liveryId: resolvedLivery,
       });
       this.playerMesh.userData.aircraftId = spec.id;
       this.playerMesh.userData.aircraftKey = meshKey;
       this.scene.add(this.playerMesh);
+    } else if (resolvedLivery && this.playerMesh.userData.activeLiveryId !== resolvedLivery) {
+      await this.modelLoader.setAircraftLivery(this.playerMesh, spec.id, resolvedLivery);
     }
 
     // Configure atmosphere & camera
     this.environment.setTimeOfDay(this.config.timeOfDay);
     this.environment.setWeather(this.config.weather);
     this.cameraCtrl.setMode(this.config.cameraMode);
+    this.cockpitInstrumentsOverride = null;
+    this._syncInstrumentsVisibility();
 
     // Pick active runway
     const rwyIdx = clamp(this.config.runwayIndex, 0, this.activeRunwaysLocal.length - 1);
@@ -744,12 +752,36 @@ class FlightSimulatorApp {
       };
     }
 
-    // Force immediate terrain tile streaming around player
-    this.terrain.update(this.physics.position.x, this.physics.position.z, true);
+    // Force immediate GPU Clipmap update centered forward along departure heading
+    {
+      const initHdgRad = this.physics.headingDeg * DEG2RAD;
+      this.terrain.update(
+        this.physics.position.x,
+        this.physics.position.z,
+        true,
+        Math.sin(initHdgRad),
+        -Math.cos(initHdgRad),
+        this.physics.aglM || Math.max(0, this.physics.position.y - this.activeBaseElevM),
+      );
+    }
 
-    // Spawn/refresh dense NPC air traffic around this airport
+    // Spawn/refresh dense NPC air traffic around this airport (respecting player runway queue!)
+    const initPlayerInfo = {
+      position: this.physics.position,
+      onGround: this.physics.onGround,
+      groundSpeedMs: this.physics.groundSpeedMs,
+      aglM: this.physics.aglM,
+    };
     if (airportChanged || this.npcTraffic.npcs.length === 0) {
-      await this.npcTraffic.setupForAirport(airport, this.activeRunwaysLocal, this.activeBaseElevM);
+      await this.npcTraffic.setupForAirport(
+        airport,
+        this.activeRunwaysLocal,
+        this.activeBaseElevM,
+        this.config.runwayIndex,
+        initPlayerInfo,
+      );
+    } else {
+      this.npcTraffic.ensureSafeSeparationFromPlayer(initPlayerInfo);
     }
 
     // Keep mission planner synced with departure airport & re-project active route if present
@@ -759,7 +791,7 @@ class FlightSimulatorApp {
     }
 
     // Snap camera immediately
-    this.cameraCtrl.snapToTarget(this.playerMesh, spec, this.airportBuilder.towerViewPos);
+    this.cameraCtrl.snapToTarget(this.playerMesh, spec);
 
     if (showLoader) this._hideLoading();
 
@@ -1036,6 +1068,14 @@ class FlightSimulatorApp {
     }
   }
 
+  _toggleGear() {
+    if (!this.physics) return;
+    const res = this.physics.toggleGear();
+    if (!res?.ok && res?.reason === 'on_ground') {
+      this.instrumentsUI.showToast('地面状态下无法收起起落架（离地后方可收起）', 2000);
+    }
+  }
+
   _toggleAutopilot() {
     if (!this.physics) return;
     this.physics.toggleAutopilot();
@@ -1129,16 +1169,44 @@ class FlightSimulatorApp {
     );
   }
 
-  /** Instantly swaps the player's 3D aircraft model, aerodynamics spec, audio profile, and chase camera distance. */
-  async swapAircraftLive(aircraftId, useNoLogo = false) {
+  /** Instantly swaps the player's 3D aircraft model and/or airline livery (zero GLB reload for livery-only swaps!). */
+  async swapAircraftLive(aircraftId, useNoLogo = false, liveryId = null) {
     const spec = this.modelLoader.getSpec(aircraftId);
     if (!spec) return;
     const meshKey = `${spec.id}_${useNoLogo ? 'nologo' : 'std'}`;
-    if (this.playerMesh?.userData?.aircraftKey === meshKey) return;
+    const resolvedLivery = !useNoLogo && isAirlinerWithLiveries(spec.id)
+      ? (liveryId || this.config.liveryId || spec.defaultLivery || 'american')
+      : null;
+    const presetMeta = resolvedLivery ? getPresetAirlineById(resolvedLivery) : null;
+
+    // Fast path: same airframe model, hot-swap airline livery textures in place (< 80ms!)
+    if (this.playerMesh?.userData?.aircraftKey === meshKey) {
+      if (resolvedLivery && this.playerMesh.userData.activeLiveryId !== resolvedLivery) {
+        await this.modelLoader.setAircraftLivery(this.playerMesh, spec.id, resolvedLivery);
+        AircraftModelLoader.updateVisuals(this.playerMesh, this.elapsed, {
+          dt: 0.016,
+          gearPos: this.physics.gearPos,
+          groundSpeedMs: this.physics.groundSpeedMs,
+          onGround: this.physics.onGround,
+          lightsBoost: this.environment.isNightOrDusk(),
+          timeOfDay: this.environment.timeOfDay,
+          flapAngleDeg: this.physics.flapAngleDeg,
+          speedbrakePos: this.physics.speedbrakePos,
+          ctrlPitch: this.physics.ctrlPitch,
+          ctrlRoll: this.physics.ctrlRoll,
+          ctrlYaw: this.physics.ctrlYaw,
+          reversePos: this.physics.reversePos,
+        });
+        const label = presetMeta ? `${presetMeta.airlineCn} · ${presetMeta.airlineEn}` : resolvedLivery;
+        this.instrumentsUI.showToast(`已切换涂装：${spec.id} [${label}]`, 2400);
+      }
+      return;
+    }
 
     const newMesh = await this.modelLoader.createInstance(spec.id, {
       isNpc: false,
       useNoLogo,
+      liveryId: resolvedLivery,
     });
     newMesh.userData.aircraftId = spec.id;
     newMesh.userData.aircraftKey = meshKey;
@@ -1159,6 +1227,7 @@ class FlightSimulatorApp {
       groundSpeedMs: this.physics.groundSpeedMs,
       onGround: this.physics.onGround,
       lightsBoost: this.environment.isNightOrDusk(),
+      timeOfDay: this.environment.timeOfDay,
       flapAngleDeg: this.physics.flapAngleDeg,
       speedbrakePos: this.physics.speedbrakePos,
       ctrlPitch: this.physics.ctrlPitch,
@@ -1171,8 +1240,14 @@ class FlightSimulatorApp {
       this.audio.setProfile(spec.audioProfile || 'jet');
     }
     this.missionPlanner?.setDepartureAirport(this.activeAirport, spec.physics.cruiseSpeedMs);
-    this.cameraCtrl.snapToTarget(this.playerMesh, spec, this.airportBuilder.towerViewPos);
-    const liveryLabel = !useNoLogo && spec.livery ? ` [${spec.livery}]` : (useNoLogo ? '（素模）' : '');
+    this.cameraCtrl.snapToTarget(this.playerMesh, spec);
+    const liveryLabel = useNoLogo
+      ? '（素模）'
+      : presetMeta
+        ? ` [${presetMeta.airlineCn} · ${presetMeta.airlineEn}]`
+        : spec.livery
+          ? ` [${spec.livery}]`
+          : '';
     this.instrumentsUI.showToast(
       `已切换机型：${spec.id} ${spec.name}${liveryLabel}`,
       2600,
@@ -1235,13 +1310,6 @@ class FlightSimulatorApp {
         this.activeBaseElevM,
         this.activeFacilityZones,
       );
-      this.cityBuildings.resetForWorld(
-        this.activeRunwaysLocal,
-        this.destRunwaysLocal,
-        this.activeBaseElevM,
-        false,
-        this.activeFacilityZones,
-      );
     } else {
       this.destRunwaysLocal = [];
       this.destAirport = null;
@@ -1252,13 +1320,6 @@ class FlightSimulatorApp {
         [],
         this.terrain,
         this.activeBaseElevM,
-        this.activeFacilityZones,
-      );
-      this.cityBuildings.resetForWorld(
-        this.activeRunwaysLocal,
-        [],
-        this.activeBaseElevM,
-        false,
         this.activeFacilityZones,
       );
     }
@@ -1320,6 +1381,7 @@ class FlightSimulatorApp {
     this.terrain.applyQuality(preset, this.renderer);
     this.waterLayer.setEnabled(preset.enableWater);
     this.waterLayer.syncAtmosphere(this.environment);
+    this.terrain.syncAtmosphere(this.environment);
     this.airportBuilder.applyQuality(preset);
 
     this.instrumentsUI.showToast(`渲染画质已切换：${preset.label}（${preset.description}）`, 3200);
@@ -1329,8 +1391,39 @@ class FlightSimulatorApp {
     const next = this.cameraCtrl.cycleMode();
     this.config.cameraMode = next;
     this.menuUI.syncCamera(next);
-    const names = { chase: '尾随视角', orbit: '环绕视角', tower: '地面塔台视角', cockpit: '驾驶舱视角' };
-    this.instrumentsUI.showToast(`视角已切换：${names[next]}`, 1800);
+    this.cockpitInstrumentsOverride = null;
+    this._syncInstrumentsVisibility();
+    const names = { chase: '尾随视角', orbit: '环绕视角', cockpit: '驾驶舱视角' };
+    const extra = next === 'cockpit' && this.cockpit3D.hasCockpit(this.config.aircraftId)
+      ? `（${this.cockpit3D.getActiveSeatLabel()} · Shift+C 切机位 · Shift+H 显隐2D仪表）`
+      : '';
+    this.instrumentsUI.showToast(`视角已切换：${names[next]}${extra}`, 2600);
+  }
+
+  _syncInstrumentsVisibility() {
+    const autoHideInCockpit =
+      this.config.cameraMode === 'cockpit' && Boolean(this.cockpit3D?.hasCockpit(this.config.aircraftId));
+    const hidden = autoHideInCockpit
+      ? (this.cockpitInstrumentsOverride ?? true)
+      : this.userInstrumentsHidden;
+    this.instrumentsHidden = hidden;
+    document.body.classList.toggle('instruments-hidden', hidden);
+  }
+
+  _toggleInstrumentsHidden() {
+    const autoHideInCockpit =
+      this.config.cameraMode === 'cockpit' && Boolean(this.cockpit3D?.hasCockpit(this.config.aircraftId));
+    if (autoHideInCockpit) {
+      const nextHidden = !this.instrumentsHidden;
+      this.cockpitInstrumentsOverride = nextHidden;
+    } else {
+      this.userInstrumentsHidden = !this.userInstrumentsHidden;
+    }
+    this._syncInstrumentsVisibility();
+    this.instrumentsUI.showToast(
+      this.instrumentsHidden ? '已隐藏 2D 飞行仪表盘（按 Shift+H 恢复显示）' : '已恢复显示 2D 飞行仪表盘',
+      1800,
+    );
   }
 
   _bindEvents() {
@@ -1370,6 +1463,30 @@ class FlightSimulatorApp {
       }
       if (this.paused || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
+      // Shift+H: one-key hide/show all flight instruments (excluding Landing Aid & Map/Nav modal)
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyH') {
+        e.preventDefault();
+        // Release held Shift from throttle-up key set so Shift+H doesn't nudge throttle
+        this.keys.delete('ShiftLeft');
+        this.keys.delete('ShiftRight');
+        if (!e.repeat) this._toggleInstrumentsHidden();
+        return;
+      }
+
+      // Shift+C: toggle 3D cockpit seat viewpoint (Captain Left-Seat <-> Panoramic Center)
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyC') {
+        e.preventDefault();
+        this.keys.delete('ShiftLeft');
+        this.keys.delete('ShiftRight');
+        if (!e.repeat && this.config.cameraMode === 'cockpit' && this.cockpit3D.hasCockpit(this.config.aircraftId)) {
+          this.cockpit3D.toggleSeatMode();
+          this.cameraCtrl.cockpitLookYaw = 0;
+          this.cameraCtrl.cockpitLookPitch = 0;
+          this.instrumentsUI.showToast(`驾驶舱机位：${this.cockpit3D.getActiveSeatLabel()}`, 1800);
+        }
+        return;
+      }
+
       this.keys.add(e.code);
 
       if (e.repeat) return;
@@ -1388,7 +1505,7 @@ class FlightSimulatorApp {
           this.physics?.toggleBrakes();
           break;
         case 'KeyG':
-          this.physics?.toggleGear();
+          this._toggleGear();
           break;
         case 'KeyR':
           this.physics?.toggleReverseThrust();
@@ -1404,7 +1521,11 @@ class FlightSimulatorApp {
           break;
         case 'KeyH':
           this.showCenterHud = !this.showCenterHud;
-          this.instrumentsUI.showToast(this.showCenterHud ? '平视显示器 HUD 开启' : '平视显示器 HUD 关闭', 1500);
+          if (this.instrumentsHidden) {
+            this.instrumentsUI.showToast('仪表盘当前已隐藏（按 Shift+H 恢复显示）', 1800);
+          } else {
+            this.instrumentsUI.showToast(this.showCenterHud ? '平视显示器 HUD 开启' : '平视显示器 HUD 关闭', 1500);
+          }
           break;
         case 'KeyL':
           this._toggleLandingPanel();
@@ -1495,6 +1616,7 @@ class FlightSimulatorApp {
         groundSpeedMs: this.physics.groundSpeedMs,
         onGround: this.physics.onGround,
         lightsBoost: this.environment.isNightOrDusk(),
+        timeOfDay: this.environment.timeOfDay,
         flapAngleDeg: this.physics.flapAngleDeg,
         speedbrakePos: this.physics.speedbrakePos,
         ctrlPitch: this.physics.ctrlPitch,
@@ -1506,17 +1628,31 @@ class FlightSimulatorApp {
         n1Pct: this.physics.n1Pct,
       });
 
-      // Stream offline terrain LOD tiles, 3D highways/traffic & 3D map-driven buildings as aircraft moves
-      this.terrain.update(this.physics.position.x, this.physics.position.z);
+      // Stream GPU Clipmap terrain using AIRCRAFT heading (never camera orbit look-dir!)
+      // so rotating the Orbit camera 360° never shifts clipmap tiers or evicts/reloads fine tiles!
+      const acftHdgRad = (this.physics.headingDeg || 0) * DEG2RAD;
+      this.terrain.updateTime(dt);
+      this.terrain.update(
+        this.physics.position.x,
+        this.physics.position.z,
+        false,
+        Math.sin(acftHdgRad),
+        -Math.cos(acftHdgRad),
+        this.physics.aglM || 0,
+      );
       this.waterLayer.update(dt, this.physics.position);
       this.roadNetwork.update(dt, this.physics.position, this.environment.timeOfDay, this.terrain);
-      this.cityBuildings.update(dt, this.physics.position, this.environment.timeOfDay, this.terrain);
 
       // Update airport radar, windsock, backlit shoulder grass & PAPI glide lights
       this.airportBuilder.update(dt, this.physics.position, this.environment.isNightOrDusk(), wind);
 
-      // Update NPC air traffic (takeoffs, landings, circuits, enroute)
-      this.npcTraffic.update(dt, this.environment.isNightOrDusk());
+      // Update NPC air traffic (takeoff runway queue, arrival go-around, circuits, enroute)
+      this.npcTraffic.update(dt, this.environment.isNightOrDusk(), {
+        position: this.physics.position,
+        onGround: this.physics.onGround,
+        groundSpeedMs: this.physics.groundSpeedMs,
+        aglM: this.physics.aglM,
+      });
 
       // Update sky, volumetric clouds, rain/snow particles
       this.environment.update(dt, this.physics.position, this.camera.position, this.physics.airspeedMs);
@@ -1593,15 +1729,40 @@ class FlightSimulatorApp {
     this._lastGuidance = guidance;
     this.approachPathVisual.update(this.paused ? 0 : dt, guidance);
 
+    // Sync 3D WebGPU Cockpit (dynamic avionics + mechanical control pivots + hide exterior nose shell in cockpit view)
+    const cockpit3DActive = this.cockpit3D.setActive(
+      this.config.aircraftId,
+      this.config.cameraMode === 'cockpit',
+    );
+    if (this.playerMesh) {
+      this.playerMesh.visible = !cockpit3DActive;
+    }
+    if (cockpit3DActive) {
+      this.cockpit3D.update(dt, {
+        aircraftMesh: this.playerMesh,
+        spec,
+        physics: this.physics,
+        guidance,
+        activeAirport: this.activeAirport,
+        destAirport: this.destAirport,
+        flightPlanLocal: this.flightPlanLocal,
+        allAirportsLocal: this.allAirportsLocal,
+        wind,
+        isNightOrDusk: this.environment.isNightOrDusk(),
+      });
+    }
+
     // Update camera even when paused so live camera switching works inside ESC menu!
-    this.cameraCtrl.update(dt, this.playerMesh, spec, this.airportBuilder.towerViewPos);
+    this.cameraCtrl.update(dt, this.playerMesh, spec, false, this.cockpit3D);
 
     // Update directional sun glare screen-space projection & render via HDR PostProcessingPipeline
     this.postPipeline.updateSun(this.environment.sunVec, this.camera);
     this.postPipeline.render();
 
-    // Render optional center FlightHUD (always on in cockpit mode, or toggled via H)
-    const hudVisible = this.showCenterHud || this.config.cameraMode === 'cockpit';
+    // Render optional center 2D FlightHUD (auto-on in cockpit fallback; when 3D HUD glass is active, toggleable via H)
+    const hudVisible = !this.instrumentsHidden && (
+      this.showCenterHud || (this.config.cameraMode === 'cockpit' && !cockpit3DActive)
+    );
     this.hudCanvas.style.display = hudVisible ? 'block' : 'none';
     if (hudVisible) {
       const rwyIdx = clamp(this.config.runwayIndex, 0, Math.max(0, this.activeRunwaysLocal.length - 1));
@@ -1649,6 +1810,9 @@ class FlightSimulatorApp {
     this.instrumentsUI.update({
       physics: this.physics,
       spec,
+      liveryLabel: !this.config.useNoLogo && isAirlinerWithLiveries(spec.id)
+        ? (getPresetAirlineById(this.config.liveryId)?.airlineCn || '')
+        : '',
       airport: this.activeAirport,
       runwaysLocal: this.activeRunwaysLocal,
       destRunwaysLocal: this.destRunwaysLocal,
@@ -1666,6 +1830,7 @@ class FlightSimulatorApp {
       viewportH: window.innerHeight,
       landingGuidance: guidance,
       activeRunwayIndex: this.config.runwayIndex,
+      has3DCockpit: cockpit3DActive,
     });
 
     // Update enlarged 2-tab Map & Navigation modal when open

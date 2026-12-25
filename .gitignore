@@ -13,3 +13,9 @@ Thumbs.db
 .idea/
 *.swp
 *.swo
+
+# Python & Blender temp/backup files
+__pycache__/
+*.pyc
+*.blend1
+*.bak

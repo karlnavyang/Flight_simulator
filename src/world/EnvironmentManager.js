@@ -532,24 +532,34 @@ export class EnvironmentManager {
     // Generate atmospheric gradient PMREM environment map for aircraft, glass & wet runways
     this._updateEnvironmentMap(base, sunMult);
 
-    // Sync subtle vertical-stabilizer sky-bounce / night logo-light illumination with atmosphere
+    // Sync vertical-stabilizer sky-bounce & bottom-up diffuse Tail Logo Floodlights with atmosphere
     const isDimWeather = this.weather === 'overcast' || this.weather === 'rain' || this.weather === 'snow';
     let tailColor = '#f4f8ff';
-    let tailStrength = isDimWeather ? 0.20 : 0.26;
+    let tailStrength = isDimWeather ? 0.18 : 0.24;
+    let logoColor = '#fff4de';
+    let logoStrength = isDimWeather ? 0.16 : 0.05;
     if (this.timeOfDay === 'dawn') {
       tailColor = '#ffe8d0';
-      tailStrength = isDimWeather ? 0.18 : 0.22;
+      tailStrength = isDimWeather ? 0.12 : 0.15;
+      logoColor = '#fff0d4';
+      logoStrength = isDimWeather ? 0.58 : 0.48;
     } else if (this.timeOfDay === 'dusk') {
       tailColor = '#ffdfc4';
-      tailStrength = isDimWeather ? 0.18 : 0.22;
+      tailStrength = isDimWeather ? 0.12 : 0.15;
+      logoColor = '#ffefd0';
+      logoStrength = isDimWeather ? 0.60 : 0.50;
     } else if (this.timeOfDay === 'night') {
-      tailColor = '#fff0d4';
-      tailStrength = 0.17;
+      tailColor = '#dce8ff';
+      tailStrength = 0.04;
+      logoColor = '#fff1d4';
+      logoStrength = 0.88;
     }
     this.tailLightColor = tailColor;
     this.tailLightStrength = tailStrength;
+    this.logoLightColor = logoColor;
+    this.logoLightStrength = logoStrength;
     if (this.onTailLightingUpdated) {
-      this.onTailLightingUpdated(tailColor, tailStrength);
+      this.onTailLightingUpdated(tailColor, tailStrength, logoColor, logoStrength);
     }
 
     // Stars visibility

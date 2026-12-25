@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-11T13:21:51.327Z",
-  "coverage": "Beijing (CN-11), Tianjin (CN-12), Hebei (CN-13), Shanxi (CN-14), Shandong (CN-37)",
+  "generatedAt": "2026-12-25T09:53:11.071Z",
+  "coverage": "Beijing (CN-11), Tianjin (CN-12), Hebei (CN-13), Shanxi (CN-14), Shandong (CN-37), Sichuan (CN-51), Yunnan (CN-53), Tibet (CN-54)",
   "regions": [
     {
       "name": "beijing_hebei_full",
@@ -180,37 +180,344 @@
         13,
         14
       ]
+    },
+    {
+      "name": "sichuan_full",
+      "minLat": 26,
+      "maxLat": 34.4,
+      "minLon": 97.3,
+      "maxLon": 108.6,
+      "zooms": [
+        6,
+        7,
+        8,
+        9,
+        10
+      ]
+    },
+    {
+      "name": "yunnan_full",
+      "minLat": 21.1,
+      "maxLat": 29.3,
+      "minLon": 97.5,
+      "maxLon": 106.2,
+      "zooms": [
+        6,
+        7,
+        8,
+        9,
+        10
+      ]
+    },
+    {
+      "name": "tibet_full",
+      "minLat": 26.8,
+      "maxLat": 36.5,
+      "minLon": 78.4,
+      "maxLon": 99.1,
+      "zooms": [
+        6,
+        7,
+        8,
+        9
+      ]
+    },
+    {
+      "name": "tibet_himalaya_corridor",
+      "minLat": 27.5,
+      "maxLat": 32.8,
+      "minLon": 79.2,
+      "maxLon": 99.1,
+      "zooms": [
+        10
+      ]
+    },
+    {
+      "name": "greater_chengdu",
+      "minLat": 30.2,
+      "maxLat": 30.8,
+      "minLon": 103.75,
+      "maxLon": 104.6,
+      "zooms": [
+        11,
+        12
+      ]
+    },
+    {
+      "name": "greater_kunming",
+      "minLat": 24.85,
+      "maxLat": 25.3,
+      "minLon": 102.55,
+      "maxLon": 103.1,
+      "zooms": [
+        11,
+        12
+      ]
+    },
+    {
+      "name": "lhasa_valley",
+      "minLat": 29.2,
+      "maxLat": 29.75,
+      "minLon": 90.75,
+      "maxLon": 91.35,
+      "zooms": [
+        11,
+        12
+      ]
+    },
+    {
+      "name": "zutf_airport",
+      "minLat": 30.2525,
+      "maxLat": 30.3725,
+      "minLon": 104.3713,
+      "maxLon": 104.5113,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zuuu_airport",
+      "minLat": 30.4983,
+      "maxLat": 30.6183,
+      "minLon": 103.876,
+      "maxLon": 104.016,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zujz_airport",
+      "minLat": 32.7933,
+      "maxLat": 32.9133,
+      "minLon": 103.6122,
+      "maxLon": 103.7522,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zudc_airport",
+      "minLat": 29.2563,
+      "maxLat": 29.3763,
+      "minLon": 99.9903,
+      "maxLon": 100.1303,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zukd_airport",
+      "minLat": 30.0825,
+      "maxLat": 30.2025,
+      "minLon": 101.6687,
+      "maxLon": 101.8087,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zppp_airport",
+      "minLat": 25.0503,
+      "maxLat": 25.1703,
+      "minLon": 102.8667,
+      "maxLon": 103.0067,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zplj_airport",
+      "minLat": 26.6175,
+      "maxLat": 26.7375,
+      "minLon": 100.1749,
+      "maxLon": 100.3149,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zpdl_airport",
+      "minLat": 25.5894,
+      "maxLat": 25.7094,
+      "minLon": 100.249,
+      "maxLon": 100.389,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zpdq_airport",
+      "minLat": 27.7336,
+      "maxLat": 27.8536,
+      "minLon": 99.6072,
+      "maxLon": 99.7472,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zpjh_airport",
+      "minLat": 21.9146,
+      "maxLat": 22.0346,
+      "minLon": 100.6922,
+      "maxLon": 100.8322,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zuls_airport",
+      "minLat": 29.238,
+      "maxLat": 29.358,
+      "minLon": 90.842,
+      "maxLon": 90.982,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zunz_airport",
+      "minLat": 29.2433,
+      "maxLat": 29.3633,
+      "minLon": 94.2653,
+      "maxLon": 94.4053,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zurk_airport",
+      "minLat": 29.2909,
+      "maxLat": 29.4109,
+      "minLon": 89.2292,
+      "maxLon": 89.3692,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zudr_airport",
+      "minLat": 28.5446,
+      "maxLat": 28.6646,
+      "minLon": 86.728,
+      "maxLon": 86.868,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zubd_airport",
+      "minLat": 30.4936,
+      "maxLat": 30.6136,
+      "minLon": 97.0383,
+      "maxLon": 97.1783,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "zual_airport",
+      "minLat": 32.0379,
+      "maxLat": 32.1579,
+      "minLon": 79.984,
+      "maxLon": 80.124,
+      "zooms": [
+        11,
+        12,
+        13,
+        14
+      ]
     }
   ],
-  "tileCountPerLayer": 2750,
+  "tileCountPerLayer": 7627,
   "elevation": {
     "format": "terrarium-png",
     "encodingFormulaMeters": "R * 256 + G + B / 256 - 32768",
     "source": "https://registry.opendata.aws/terrain-tiles/",
-    "tilesOk": 2750,
+    "tilesOk": 7627,
     "tilesFailed": 0,
-    "totalMB": 140.17
+    "totalMB": 498.94
   },
   "satellite": {
     "format": "jpeg",
     "source": "ESRI World Imagery",
-    "tilesOk": 2750,
+    "tilesOk": 7627,
     "tilesFailed": 0,
-    "totalMB": 45.38
+    "totalMB": 128.42
   },
   "airports": {
     "source": "https://ourairports.com/data/",
-    "regionalFilter": "large_airport + medium_airport + scheduled small_airport (excludes small GA airfields, heliports, closed)",
+    "regionalFilter": "scheduled commercial airline airports only (scheduled_service=true; excludes small GA airfields, military air bases, non-commercial fields, heliports, closed; Beijing keeps only ZBAA & ZBAD)",
     "totalAirports": 86483,
     "totalRunways": 49942,
     "chinaAirports": 789,
-    "northChinaShandongAirports": 47,
+    "northChinaShandongAirports": 28,
     "northChinaShandongByRegion": {
-      "CN-11": 8,
-      "CN-12": 3,
-      "CN-13": 11,
-      "CN-14": 10,
-      "CN-37": 15
-    }
+      "CN-11": 2,
+      "CN-12": 1,
+      "CN-13": 6,
+      "CN-14": 8,
+      "CN-37": 11
+    },
+    "southwestChinaAirports": 40,
+    "southwestChinaByRegion": {
+      "CN-51": 17,
+      "CN-53": 15,
+      "CN-54": 8
+    },
+    "totalCuratedChinaCommercialAirports": 68
+  },
+  "nightlights": {
+    "format": "viirs-black-marble-png",
+    "zoom": 8,
+    "source": "https://gibs.earthdata.nasa.gov/ (VIIRS Black Marble Level 8)",
+    "tilesOk": 520,
+    "tilesFailed": 0,
+    "totalMB": 30.83
   }
 }

@@ -641,9 +641,16 @@ export class FlightPhysics {
   }
 
   toggleGear() {
-    if (this.damage.crashed || this.damage.gearDamaged) return;
+    if (this.damage.crashed || this.damage.gearDamaged) {
+      return { ok: false, reason: 'damaged' };
+    }
+    // Weight-on-Wheels (WOW) safety interlock: landing gear cannot be retracted while on the ground
+    if (this.gearDown && this.onGround) {
+      return { ok: false, reason: 'on_ground' };
+    }
     this.gearDown = !this.gearDown;
     if (this.onGearTransit) this.onGearTransit();
+    return { ok: true, gearDown: this.gearDown };
   }
 
   toggleReverseThrust() {

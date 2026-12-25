@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>京津冀晋鲁三维飞行模拟器 · Three.js Flight Simulator</title>
+    <title>三维飞行模拟器 · Three.js Flight Simulator</title>
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
@@ -30,7 +30,7 @@
     <aside id="telemetry-panel" class="glass-panel">
       <div class="tel-header">
         <div class="tel-titles">
-          <div id="hud-acft-badge" class="badge-acft">B787 · Boeing 787-9 Dreamliner</div>
+          <div id="hud-acft-badge" class="badge-acft">B787 · Boeing 787-8 Dreamliner</div>
           <div id="hud-airport-badge" class="badge-ap">ZBAA 北京首都国际机场</div>
         </div>
         <div class="tel-header-actions">
@@ -667,8 +667,8 @@
           <div class="menu-brand">
             <span class="brand-dot"></span>
             <div>
-              <h1>京津冀晋鲁三维飞行模拟器</h1>
-              <p>NORTH CHINA & SHANDONG FLIGHT SIMULATOR · THREE.JS</p>
+              <h1>三维飞行模拟器</h1>
+              <p>3D FLIGHT SIMULATOR · THREE.JS</p>
             </div>
           </div>
           <nav class="menu-tabs">
@@ -718,18 +718,6 @@
                 </div>
               </div>
 
-              <!-- 机型选择 (实时切换) -->
-              <div class="menu-section">
-                <div class="airport-sec-head">
-                  <label class="sec-label">执飞机型 <small>(实时切换)</small></label>
-                  <div class="prov-tabs">
-                    <button type="button" class="prov-btn active" data-livery="std">标准涂装</button>
-                    <button type="button" class="prov-btn" data-livery="nologo">无Logo素模</button>
-                  </div>
-                </div>
-                <div id="menu-aircraft-quick" class="acft-quick-grid"></div>
-              </div>
-
               <!-- 时间选择 -->
               <div class="menu-section">
                 <label class="sec-label">时间选择 <small>(实时生效)</small></label>
@@ -756,10 +744,9 @@
               <!-- 游戏视角 -->
               <div class="menu-section">
                 <label class="sec-label">游戏视角 <small>(实时生效 · 快捷键 C)</small></label>
-                <div class="pill-grid grid-4">
+                <div class="pill-grid grid-3">
                   <button type="button" class="choice-btn active" data-camera="chase">尾随</button>
                   <button type="button" class="choice-btn" data-camera="orbit">环绕</button>
-                  <button type="button" class="choice-btn" data-camera="tower">地面塔台</button>
                   <button type="button" class="choice-btn" data-camera="cockpit">驾驶舱</button>
                 </div>
               </div>
@@ -776,42 +763,144 @@
               </div>
             </div>
 
-            <!-- Right Column: Beijing & Hebei Airport Picker + Runway Picker -->
+            <!-- Right Column: Multi-Level Global Airport & World Wonders Browser + Runway Picker -->
             <div class="menu-col menu-col-airports">
               <div class="menu-section airport-sec">
                 <div class="airport-sec-head">
-                  <label class="sec-label">机场选择 <small>(京津冀晋鲁)</small></label>
-                  <div class="prov-tabs">
-                    <button type="button" class="prov-btn active" data-province="all">全部</button>
-                    <button type="button" class="prov-btn" data-province="北京">北京</button>
-                    <button type="button" class="prov-btn" data-province="天津">天津</button>
-                    <button type="button" class="prov-btn" data-province="河北">河北</button>
-                    <button type="button" class="prov-btn" data-province="山西">山西</button>
-                    <button type="button" class="prov-btn" data-province="山东">山东</button>
+                  <div class="ap-head-left">
+                    <label class="sec-label">机场选择</label>
+                    <div class="ap-mode-tabs" role="tablist" aria-label="机场分类方式">
+                      <button type="button" class="airport-mode-btn active" data-ap-mode="region" role="tab" aria-selected="true">
+                        行政区划 <span id="ap-count-region" class="ap-mode-count">0</span>
+                      </button>
+                      <button type="button" class="airport-mode-btn" data-ap-mode="wonders" role="tab" aria-selected="false">
+                        世界奇观 <span id="ap-count-wonders" class="ap-mode-count">0</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="ap-search-box">
+                    <span class="ap-search-icon" aria-hidden="true">⌕</span>
+                    <input
+                      id="menu-airport-search"
+                      type="text"
+                      class="ap-search-input"
+                      placeholder="搜索洲 / 国家 / 省州 / 城市 / 机场名 / ICAO / 奇观..."
+                      autocomplete="off"
+                      spellcheck="false"
+                    />
+                    <button id="menu-airport-search-clear" type="button" class="ap-search-clear hidden" title="清除搜索">×</button>
                   </div>
                 </div>
-                <div id="menu-airport-list" class="airport-list"></div>
+
+                <!-- Selected Airport Banner + Breadcrumb Locate -->
+                <div class="ap-selected-bar">
+                  <div class="ap-selected-info">
+                    <span class="ap-sel-tag">当前已选</span>
+                    <span id="ap-selected-code" class="ap-sel-code">ZBAA/PEK</span>
+                    <span id="ap-selected-name" class="ap-sel-name">北京首都国际机场</span>
+                    <span id="ap-selected-path" class="ap-sel-path">亚洲 / 中国 / 北京</span>
+                  </div>
+                  <button id="btn-ap-locate-selected" type="button" class="ap-locate-btn" title="定位到当前已选机场所在目录">
+                    定位当前
+                  </button>
+                </div>
+
+                <!-- Mode 1: Administrative Multi-Level Cascader (洲 / 国家 / 省或州 / 城市或机场) -->
+                <div id="ap-browser-region" class="ap-cascade ap-cascade-4">
+                  <div class="ap-col" data-level="continent">
+                    <div class="ap-col-head">
+                      <span>洲</span>
+                      <small id="ap-cnt-continent">0</small>
+                    </div>
+                    <div id="ap-list-continent" class="ap-col-list"></div>
+                  </div>
+                  <div class="ap-col" data-level="country">
+                    <div class="ap-col-head">
+                      <span>国家</span>
+                      <small id="ap-cnt-country">0</small>
+                    </div>
+                    <div id="ap-list-country" class="ap-col-list"></div>
+                  </div>
+                  <div class="ap-col" data-level="state">
+                    <div class="ap-col-head">
+                      <span>省 / 州</span>
+                      <small id="ap-cnt-state">0</small>
+                    </div>
+                    <div id="ap-list-state" class="ap-col-list"></div>
+                  </div>
+                  <div class="ap-col ap-col-airports" data-level="airport">
+                    <div class="ap-col-head">
+                      <span id="ap-airports-col-title">城市 / 机场</span>
+                      <small id="ap-cnt-airport">0</small>
+                    </div>
+                    <div id="ap-city-chips" class="ap-city-chips hidden"></div>
+                    <div id="menu-airport-list" class="ap-cards-scroll"></div>
+                  </div>
+                </div>
+
+                <!-- Mode 2: World Wonders Browser (按国家分类 -> 世界奇观) -->
+                <div id="ap-browser-wonders" class="ap-cascade ap-cascade-2 hidden">
+                  <div class="ap-col" data-level="wonder-country">
+                    <div class="ap-col-head">
+                      <span>国家</span>
+                      <small id="ap-cnt-wonder-country">0</small>
+                    </div>
+                    <div id="ap-list-wonder-country" class="ap-col-list"></div>
+                  </div>
+                  <div class="ap-col ap-col-airports" data-level="wonder-list">
+                    <div class="ap-col-head">
+                      <span id="ap-wonders-col-title">世界奇观</span>
+                      <small id="ap-cnt-wonder-item">0</small>
+                    </div>
+                    <div id="ap-list-wonder-items" class="ap-cards-scroll ap-wonders-grid"></div>
+                  </div>
+                </div>
+
+                <!-- Search Results Panel (shown whenever keyword is entered) -->
+                <div id="ap-search-panel" class="ap-search-panel hidden">
+                  <div class="ap-search-meta">
+                    <span id="ap-search-summary">找到 0 个匹配结果</span>
+                    <button id="btn-ap-search-scope" type="button" class="ap-scope-btn hidden"></button>
+                  </div>
+                  <div id="ap-search-results" class="ap-cards-scroll ap-search-grid"></div>
+                </div>
               </div>
 
-              <div class="menu-section">
+              <div class="menu-section ap-runway-bar">
                 <label class="sec-label" for="menu-runway-select">起降跑道选择</label>
-                <select id="menu-runway-select" class="menu-select"></select>
+                <div class="ap-runway-row">
+                  <select id="menu-runway-select" class="menu-select"></select>
+                  <span id="ap-selected-meta" class="ap-runway-meta">海拔 35m · 40.08°N, 116.60°E</span>
+                </div>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- PAGE 2: 机型选择 (Full 7-Aircraft Hangar with Specs & Livery Toggle) -->
+        <!-- PAGE 2: 机型选择 (Full Hangar with Aircraft + Airline Livery Pairing) -->
         <div id="menu-page-aircraft" class="menu-page">
           <div class="hangar-header">
             <div>
-              <h2 class="hangar-title">执飞机型机库 <small>(点击卡片立即切换 3D 机型与气动参数)</small></h2>
+              <h2 class="hangar-title">执飞机型与涂装机库 <small>(自由搭配机型与航空公司涂装 · 点击即刻生效)</small></h2>
             </div>
             <div class="prov-tabs">
-              <button type="button" class="prov-btn active" data-livery="std">标准涂装 (.glb)</button>
+              <button type="button" class="prov-btn active" data-livery="std">标准涂装 (4K PBR)</button>
               <button type="button" class="prov-btn" data-livery="nologo">无 Logo 素模 (_nologo.glb)</button>
             </div>
           </div>
+
+          <!-- Airline Livery Pairing Bar -->
+          <div id="menu-livery-section" class="livery-picker-box">
+            <div class="livery-picker-head">
+              <div class="livery-picker-title-wrap">
+                <span class="livery-picker-label">航空公司涂装搭配</span>
+                <span id="menu-livery-active-badge" class="livery-active-pill">B787 · 美国航空 (N800AN)</span>
+              </div>
+              <span id="menu-livery-hint" class="livery-picker-hint">支持任意商业客机自由搭配 6 家航空公司真实涂装</span>
+            </div>
+            <div id="menu-livery-grid" class="livery-grid"></div>
+          </div>
+
           <div id="menu-hangar-grid" class="hangar-grid"></div>
         </div>
 
@@ -925,6 +1014,7 @@
                 <li><span>独立自动油门 A/THR 开关</span><span><kbd>T</kbd></span></li>
                 <li><span>仪表降落与五边路线辅助</span><span><kbd>L</kbd></span></li>
                 <li><span>放大卫星地图与机载导航仪表</span><span><kbd>Ctrl</kbd>+<kbd>M</kbd></span></li>
+                <li><span>一键隐藏 / 显示全部仪表盘</span><span><kbd>Shift</kbd>+<kbd>H</kbd></span></li>
                 <li><span>切换游戏视角 / HUD</span><span><kbd>C</kbd> 视角 · <kbd>H</kbd> 平显 · <kbd>ESC</kbd> 菜单</span></li>
               </ul>
             </div>
@@ -945,10 +1035,6 @@
               <div class="toggle-row">
                 <label for="opt-npc-labels">显示附近 NPC 航班呼号标签</label>
                 <input id="opt-npc-labels" type="checkbox" checked />
-              </div>
-              <div class="toggle-row">
-                <label for="opt-buildings-enabled">显示 3D 仿真城市建筑（基于 3D 卫星地图）</label>
-                <input id="opt-buildings-enabled" type="checkbox" checked />
               </div>
               <div class="toggle-row">
                 <label for="opt-roads-enabled">显示 3D 公路网与实时车流</label>
@@ -1010,7 +1096,7 @@
     <div id="loading-overlay">
       <div class="loader-card">
         <div class="spinner"></div>
-        <div class="loader-title">京津冀晋鲁三维飞行模拟器</div>
+        <div class="loader-title">三维飞行模拟器</div>
         <div id="loading-text" class="loader-sub">正在初始化 Three.js 场景...</div>
       </div>
     </div>

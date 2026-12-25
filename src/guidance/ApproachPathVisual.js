@@ -117,44 +117,66 @@ export class ApproachPathVisual {
     return chevGroup;
   }
 
-  _buildGroundProjectionLine(points, groundY, colorHex) {
-    const verts = points.map((p) => new THREE.Vector3(p.x, groundY + 3.0, p.z));
-    const geo = new THREE.BufferGeometry().setFromPoints(verts);
-    const mat = new THREE.LineDashedMaterial({
+  /**
+   * Builds world-space dashed line segments using WebGPU-safe LineBasicMaterial
+   * (avoids Three.js r172 WebGPURenderer's LineDashedMaterial `Uniform "null" not declared` bug).
+   */
+  _buildDashedLineSegments(verts, colorHex, dashSize = 140, gapSize = 90, opacity = 0.48, renderOrder = 1) {
+    const segVerts = [];
+    const stride = Math.max(1, dashSize + gapSize);
+    let carry = 0;
+
+    for (let i = 0; i < verts.length - 1; i++) {
+      const a = verts[i];
+      const b = verts[i + 1];
+      const segLen = a.distanceTo(b);
+      if (segLen < 1e-3) continue;
+
+      let pos = 0;
+      while (pos < segLen) {
+        const phase = (carry + pos) % stride;
+        if (phase < dashSize) {
+          const step = Math.min(dashSize - phase, segLen - pos);
+          const t0 = pos / segLen;
+          const t1 = (pos + step) / segLen;
+          segVerts.push(
+            new THREE.Vector3().lerpVectors(a, b, t0),
+            new THREE.Vector3().lerpVectors(a, b, t1),
+          );
+          pos += step;
+        } else {
+          const step = Math.min(stride - phase, segLen - pos);
+          pos += step;
+        }
+      }
+      carry = (carry + segLen) % stride;
+    }
+
+    const geo = new THREE.BufferGeometry().setFromPoints(segVerts.length >= 2 ? segVerts : verts);
+    const mat = new THREE.LineBasicMaterial({
       color: colorHex,
-      dashSize: 140,
-      gapSize: 90,
       transparent: true,
-      opacity: 0.48,
+      opacity,
       depthWrite: false,
       fog: false,
       toneMapped: false,
     });
-    const line = new THREE.Line(geo, mat);
-    line.computeLineDistances();
-    line.renderOrder = 1;
-    return line;
+    const lines = new THREE.LineSegments(geo, mat);
+    lines.renderOrder = renderOrder;
+    return lines;
+  }
+
+  _buildGroundProjectionLine(points, groundY, colorHex) {
+    const verts = points.map((p) => new THREE.Vector3(p.x, groundY + 3.0, p.z));
+    return this._buildDashedLineSegments(verts, colorHex, 140, 90, 0.48, 1);
   }
 
   _buildDropPole(pt, groundY, colorHex) {
-    const geo = new THREE.BufferGeometry().setFromPoints([
+    const verts = [
       new THREE.Vector3(pt.x, groundY + 2.0, pt.z),
       new THREE.Vector3(pt.x, pt.y, pt.z),
-    ]);
-    const mat = new THREE.LineDashedMaterial({
-      color: colorHex,
-      dashSize: 36,
-      gapSize: 22,
-      transparent: true,
-      opacity: 0.55,
-      depthWrite: false,
-      fog: false,
-      toneMapped: false,
-    });
-    const line = new THREE.Line(geo, mat);
-    line.computeLineDistances();
-    line.renderOrder = 1;
-    return line;
+    ];
+    return this._buildDashedLineSegments(verts, colorHex, 36, 22, 0.55, 1);
   }
 
   /**
@@ -290,16 +312,6 @@ export class ApproachPathVisual {
     const finSpanM = pattern.finalRolloutBehindThresh + rwy.tdOffsetM;
     const errH = finSpanM * Math.tan(0.65 * DEG2RAD);
     const halfBeamW = Math.min(240, finSpanM * 0.03);
-    const edgeMat = new THREE.LineDashedMaterial({
-      color: LEG_COLORS.final,
-      dashSize: 150,
-      gapSize: 110,
-      transparent: true,
-      opacity: 0.36,
-      depthWrite: false,
-      fog: false,
-      toneMapped: false,
-    });
     for (const sideSign of [-1, 1]) {
       const pTop = new THREE.Vector3(
         finStart.x + rwy.right.x * halfBeamW * sideSign,
@@ -311,11 +323,7 @@ export class ApproachPathVisual {
         gY + 1.5,
         finTd.z + rwy.right.z * (rwy.widthM * 0.45) * sideSign,
       );
-      const eGeo = new THREE.BufferGeometry().setFromPoints([pTop, pEnd]);
-      const eLine = new THREE.Line(eGeo, edgeMat.clone());
-      eLine.computeLineDistances();
-      eLine.renderOrder = 1;
-      this.group.add(eLine);
+      this.group.add(this._buildDashedLineSegments([pTop, pEnd], LEG_COLORS.final, 150, 110, 0.36, 1));
     }
 
     // 3. Ground track projection lines & altitude drop-poles at key turning corners

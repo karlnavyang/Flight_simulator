@@ -9,7 +9,7 @@ import * as THREE from 'three/webgpu';
  *   deep carbon acoustic barrels, 22-blade spinning titanium fan disks (driven by live N1 RPM),
  *   painted helical white-spiral nose spinners, nacelle vortex strakes, and burnt-titanium core exhausts
  * - Authentic A350 dorsal Ku/Ka-band Satcom Wi-Fi radome, VHF/UHF blade antennas,
- *   GPS antenna blisters, and brushed-titanium APU exhaust tailpipe
+ *   and GPS antenna blisters (APU exhaust duct is built uniformly by ModelLoader)
  */
 
 /**
@@ -180,7 +180,7 @@ let cachedSpinnerTex = null;
 /**
  * Builds and attaches authentic 3D Airbus A350-900 precision exterior hardware onto `root`:
  * - Twin Rolls-Royce Trent XWB turbofan assemblies (spinning 22-blade fans, chrome lips, burnt-Ti exhausts)
- * - Dorsal Satcom Wi-Fi Radome, VHF blade antennas, GPS blisters, and APU titanium tailpipe
+ * - Dorsal Satcom Wi-Fi Radome, VHF blade antennas, and GPS blisters
  *
  * Returns `{ fanGroups: THREE.Group[] }` for real-time N1 RPM animation in `updateVisuals`.
  */
@@ -470,21 +470,6 @@ export function attachA350PrecisionDetails(root, size, envMap = null) {
     gps.position.set(0, 9.58 * sy, zGps * sz);
     detailGroup.add(gps);
   }
-
-  // =========================================================================
-  // 4. Tailcone Brushed-Titanium APU Exhaust Pipe
-  // =========================================================================
-  const apuPipe = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.24 * sx, 0.31 * sx, 0.72 * sz, 20, 1, true),
-    exhaustNozzleMat,
-  );
-  apuPipe.rotation.x = Math.PI / 2;
-  apuPipe.position.set(0, 7.92 * sy, 31.32 * sz);
-  detailGroup.add(apuPipe);
-
-  const apuCore = new THREE.Mesh(new THREE.CircleGeometry(0.23 * sx, 16), darkCoreMat);
-  apuCore.position.set(0, 7.92 * sy, 31.52 * sz);
-  detailGroup.add(apuCore);
 
   root.add(detailGroup);
   return { detailGroup, fanGroups };

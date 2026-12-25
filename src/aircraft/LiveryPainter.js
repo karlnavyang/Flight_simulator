@@ -4,6 +4,16 @@ import qatarOryxUrl from './liveries/qatar_oryx.jpg';
 import aaFlightSymbolUrl from './liveries/aa_flight_symbol.jpg';
 import chinaSouthernKapokUrl from './liveries/china_southern_kapok.png';
 import chinaSouthernWordmarkUrl from './liveries/china_southern_wordmark.png';
+import {
+  AIRLINE_PRESETS,
+  AIRLINE_PRESET_MAP,
+  buildUnifiedLiveryPack,
+  getPresetAirlines,
+  getPresetAirlineById,
+  isAirlinerWithLiveries,
+} from './ParametricLiveryEngine.js';
+
+export { AIRLINE_PRESETS, getPresetAirlines, getPresetAirlineById, isAirlinerWithLiveries };
 
 const TEX_SIZE = 2048;
 const LOGICAL = 1024;
@@ -629,10 +639,6 @@ function paintAmericanB787Canvas(baseImage, aaSymbolCanvas, isStarboard = false)
 
   drawFuselagePanelSeams(ctx, 50, 960, 718, 845, 62, 0.14);
 
-  if (baseImage) {
-    ctx.drawImage(baseImage, 986, 750, 38, 42, 986, 750, 38, 42);
-  }
-
   ctx.strokeStyle = 'rgba(88, 98, 112, 0.46)';
   ctx.lineWidth = 0.95;
   ctx.beginPath();
@@ -674,7 +680,7 @@ function paintAmericanB787Canvas(baseImage, aaSymbolCanvas, isStarboard = false)
     ctx.fillText('N820AL', 804, 764);
     ctx.font = '600 5.8px "Segoe UI", Arial, sans-serif';
     ctx.fillStyle = '#535d69';
-    ctx.fillText('BOEING 787-9', 60, 785);
+    ctx.fillText('BOEING 787-8', 60, 785);
   } else {
     ctx.save();
     ctx.translate(232, 0);
@@ -1553,10 +1559,10 @@ function paintChinaSouthernA350PBRPack(baseImage, kapokImg, wordmarkImg) {
   const RED_BOT_P = 306.5;
   const BLUE_START_P = 309.8; // crisp 3.3px white separation pinstripe [306.5..309.8]
 
-  // 1. Repaint Forward & Aft Fuselage in Calibrated Satin Aviation White
+  // 1. Repaint Forward & Aft Fuselage in Calibrated Satin Aviation White (through U=898 aft tailcone rim)
   ctx.fillStyle = WHITE;
   ctx.fillRect(0, 0, 742, 435);
-  ctx.fillRect(0, 520, 868, 504);
+  ctx.fillRect(0, 520, 898, 504);
 
   // 2. Signature China Southern Azure Sky-Blue Lower Fuselage / Belly (0.00px aligned across FWD/AFT seam!)
   const fillBlueBelly = (x, y, w, h, topToBot = true) => {
@@ -1587,23 +1593,23 @@ function paintChinaSouthernA350PBRPack(baseImage, kapokImg, wordmarkImg) {
   ctx.fill();
 
   // Port & Starboard Aft belly
-  fillBlueBelly(0, toPortAft(BLUE_START_P), 868, 1024 - toPortAft(BLUE_START_P), true);
-  fillBlueBelly(0, 520, 868, toStbdAft(BLUE_START_P) - 520, false);
+  fillBlueBelly(0, toPortAft(BLUE_START_P), 898, 1024 - toPortAft(BLUE_START_P), true);
+  fillBlueBelly(0, 520, 898, toStbdAft(BLUE_START_P) - 520, false);
 
-  // Graceful upward sky-blue sweep toward rear tailcone (stopping ahead of metallic APU exhaust)
+  // Graceful upward sky-blue sweep extending smoothly through the aft tailcone
   ctx.fillStyle = CSN_BLUE;
   ctx.beginPath();
   ctx.moveTo(620, toPortAft(BLUE_START_P));
-  ctx.quadraticCurveTo(685, toPortAft(BLUE_START_P) - 4, 738, toPortAft(BLUE_START_P) - 9);
-  ctx.lineTo(738, 1024);
+  ctx.quadraticCurveTo(685, toPortAft(BLUE_START_P) - 4, 898, toPortAft(BLUE_START_P) - 10);
+  ctx.lineTo(898, 1024);
   ctx.lineTo(620, 1024);
   ctx.closePath();
   ctx.fill();
 
   ctx.beginPath();
   ctx.moveTo(620, toStbdAft(BLUE_START_P));
-  ctx.quadraticCurveTo(685, toStbdAft(BLUE_START_P) + 4, 738, toStbdAft(BLUE_START_P) + 9);
-  ctx.lineTo(738, 520);
+  ctx.quadraticCurveTo(685, toStbdAft(BLUE_START_P) + 4, 898, toStbdAft(BLUE_START_P) + 10);
+  ctx.lineTo(898, 520);
   ctx.lineTo(620, 520);
   ctx.closePath();
   ctx.fill();
@@ -1682,16 +1688,6 @@ function paintChinaSouthernA350PBRPack(baseImage, kapokImg, wordmarkImg) {
     compositeA350CockpitFrame(ctx, rCtx, baseImage, 32, 226, 88, 68, albedoScale);
     compositeA350CockpitGlass(ctx, rCtx, mCtx, baseImage, 0, 198, 90, 56, albedoScale, true);
     compositeA350CockpitGlass(ctx, rCtx, mCtx, baseImage, 0, 362, 92, 44, albedoScale, false);
-
-    // Metallic APU exhaust cones
-    ctx.drawImage(baseImage, 725, 690, 72, 42, 725, 690, 72, 42);
-    ctx.drawImage(baseImage, 725, 858, 72, 42, 725, 858, 72, 42);
-    mCtx.fillStyle = '#d4d4d4';
-    mCtx.fillRect(725, 690, 72, 42);
-    mCtx.fillRect(725, 858, 72, 42);
-    rCtx.fillStyle = '#3c3c3c';
-    rCtx.fillRect(725, 690, 72, 42);
-    rCtx.fillRect(725, 858, 72, 42);
   }
 
   // 5. Crisp 4K Airbus A350-900 Large Oval Cabin Windows & Detailed Doors
@@ -1991,6 +1987,38 @@ export const AIRLINE_LIVERIES = {
     airlineEn: 'Air China',
     registration: 'B-5498',
   },
+  A380: {
+    qatar: {
+      id: 'qatar',
+      airlineCn: '卡塔尔航空',
+      airlineEn: 'Qatar Airways',
+      registration: 'A7-APA',
+      fuselagePbr: { roughness: 0.24, metalness: 0.24, clearcoat: 0.46, envMapIntensity: 0.56 },
+      finPbr: { roughness: 0.24, metalness: 0.16, clearcoat: 0.44, envMapIntensity: 0.52 },
+      nacellePbr: { roughness: 0.24, metalness: 0.24, clearcoat: 0.44, envMapIntensity: 0.56 },
+      wingletPbr: { roughness: 0.24, metalness: 0.16, clearcoat: 0.42, envMapIntensity: 0.52 },
+      async buildTextures() {
+        const [oryxSilver, oryxBurgundy] = await Promise.all([
+          getProcessedEmblem('qatar_oryx_silver', qatarOryxUrl, 'qatar_oryx_mask', [212, 216, 222]),
+          getProcessedEmblem('qatar_oryx_burgundy', qatarOryxUrl, 'qatar_oryx_mask', [92, 6, 50]),
+        ]);
+        return paintParametricQatarA380Pack(oryxSilver, oryxBurgundy);
+      },
+    },
+    japan: {
+      id: 'japan',
+      airlineCn: '日本政府专机',
+      airlineEn: 'Japan Air Self-Defense Force',
+      registration: '0001',
+      fuselagePbr: { roughness: 0.24, metalness: 0.14, clearcoat: 0.46, envMapIntensity: 0.54 },
+      finPbr: { roughness: 0.24, metalness: 0.14, clearcoat: 0.44, envMapIntensity: 0.52 },
+      nacellePbr: { roughness: 0.24, metalness: 0.18, clearcoat: 0.42, envMapIntensity: 0.54 },
+      wingletPbr: { roughness: 0.24, metalness: 0.16, clearcoat: 0.42, envMapIntensity: 0.52 },
+      async buildTextures() {
+        return paintParametricJapanA380Pack();
+      },
+    },
+  },
   A350: {
     airlineCn: '中国南方航空',
     airlineEn: 'China Southern',
@@ -2034,6 +2062,16 @@ export async function applyAirlineLivery(wrapper, aircraftId, size, { useNoLogo 
       if (!stbdMat) {
         stbdMat = mat.clone();
         stbdMat.map = stbdTex;
+        stbdMat.roughness = mat.roughness;
+        stbdMat.metalness = mat.metalness;
+        stbdMat.envMap = mat.envMap;
+        stbdMat.envMapIntensity = mat.envMapIntensity;
+        if (mat.isMeshPhysicalMaterial || mat.isMeshPhysicalNodeMaterial) {
+          stbdMat.clearcoat = mat.clearcoat;
+          stbdMat.clearcoatRoughness = mat.clearcoatRoughness;
+          stbdMat.ior = mat.ior;
+        }
+        stbdMat.shadowSide = mat.shadowSide;
         stbdMat.needsUpdate = true;
       }
     }
@@ -2064,6 +2102,16 @@ export async function applyAirlineLivery(wrapper, aircraftId, size, { useNoLogo 
       if (!stbdMat) {
         stbdMat = mat.clone();
         stbdMat.map = stbdTex;
+        stbdMat.roughness = mat.roughness;
+        stbdMat.metalness = mat.metalness;
+        stbdMat.envMap = mat.envMap;
+        stbdMat.envMapIntensity = mat.envMapIntensity;
+        if (mat.isMeshPhysicalMaterial || mat.isMeshPhysicalNodeMaterial) {
+          stbdMat.clearcoat = mat.clearcoat;
+          stbdMat.clearcoatRoughness = mat.clearcoatRoughness;
+          stbdMat.ior = mat.ior;
+        }
+        stbdMat.shadowSide = mat.shadowSide;
         stbdMat.needsUpdate = true;
       }
     }
@@ -2121,4 +2169,2418 @@ export async function applyAirlineLivery(wrapper, aircraftId, size, { useNoLogo 
       }
     }
   }
+}
+
+// ============================================================================
+// HOT-SWAPPABLE PARAMETRIC HQ LIVERY SYSTEM (For Blender Parametric Airframes)
+// Clean non-mirrored Port/Starboard UVs -> Zero reload runtime airline switching!
+// ============================================================================
+
+const parametricTextureCache = new Map();
+
+/**
+ * Draws the authentic post-2013 FutureBrand American Airlines B787-9 vertical fin & rudder
+ * onto the clean 1024x1024 Fin canvas (top half y=0..512 = Port, bottom half y=512..1024 = Starboard).
+ * Both sides share exact world (s, y) coordinates with the rudder so stripes flow seamlessly!
+ */
+function paintParametricAAFinCanvas() {
+  const W = 1024;
+  const H = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const drawSide = (yOffset, isStarboard) => {
+    const halfH = H * 0.5; // 512 px
+    // Map world fin height y in [1.9..12.5] -> canvas y in [yOffset + halfH .. yOffset]
+    const finTop = yOffset + 6;
+    const finBot = yOffset + halfH - 4;
+    const finH = finBot - finTop;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yOffset, W, halfH);
+    ctx.clip();
+
+    // 1. 11 alternating horizontal crimson-red & two-tone pearl-white/silver stripes across full fin height
+    const numStripes = 11;
+    const bandH = finH / numStripes;
+    for (let i = 0; i < numStripes; i++) {
+      const yA = finTop + i * bandH;
+      const isRed = i % 2 === 0;
+      if (isRed) {
+        const rg = ctx.createLinearGradient(0, yA, 0, yA + bandH);
+        rg.addColorStop(0.0, '#9e0b22');
+        rg.addColorStop(0.45, '#dc1432');
+        rg.addColorStop(0.72, '#e81c3a');
+        rg.addColorStop(1.0, '#ad0d25');
+        ctx.fillStyle = rg;
+        ctx.fillRect(0, yA - 0.5, W, bandH + 1.0);
+      } else {
+        // Two-tone pearl-white upper half + metallic silver-grey lower half
+        ctx.fillStyle = '#f8fafd';
+        ctx.fillRect(0, yA - 0.5, W, bandH * 0.5 + 0.8);
+        const sg = ctx.createLinearGradient(0, 0, W, 0);
+        sg.addColorStop(0.0, '#cbd3dd');
+        sg.addColorStop(0.5, '#dee4ec');
+        sg.addColorStop(1.0, '#c4ccd6');
+        ctx.fillStyle = sg;
+        ctx.fillRect(0, yA + bandH * 0.5, W, bandH * 0.5 + 0.8);
+      }
+    }
+    ctx.fillStyle = '#bd102a';
+    ctx.fillRect(0, yOffset, W, finTop - yOffset + 1);
+    ctx.fillRect(0, finBot - 1, W, yOffset + halfH - finBot + 2);
+
+    // 2. Swept Diagonal Multi-Tone Metallic BLUE Field hugging the vertical fin leading edge!
+    //    Fin geometry: s_min=46.5, s_max=63.6 (ds=17.1).
+    //    At top tip (y=12.4): LE s=60.15 (u_port=0.80), TE s=63.4 (u_port=0.99) -> blue extends to u_port=0.88
+    //    At stripe #8 (y~4.7): LE s=51.1 (u_port=0.27), TE s=61.1 (u_port=0.85) -> blue extends to u_port=0.53
+    const blueBotY = finTop + bandH * 8;
+    const mapX = (uPort) => (isStarboard ? (1.0 - uPort) * W : uPort * W);
+
+    ctx.save();
+    ctx.beginPath();
+    if (!isStarboard) {
+      ctx.moveTo(0, yOffset);
+      ctx.lineTo(mapX(0.88), yOffset);
+      ctx.lineTo(mapX(0.87), finTop);
+      ctx.lineTo(mapX(0.52), blueBotY);
+      ctx.lineTo(0, blueBotY);
+    } else {
+      ctx.moveTo(W, yOffset);
+      ctx.lineTo(mapX(0.88), yOffset);
+      ctx.lineTo(mapX(0.87), finTop);
+      ctx.lineTo(mapX(0.52), blueBotY);
+      ctx.lineTo(W, blueBotY);
+    }
+    ctx.closePath();
+    ctx.clip();
+
+    const numBlueBars = 14;
+    const blueBarH = (blueBotY - yOffset) / numBlueBars;
+    for (let b = 0; b < numBlueBars; b++) {
+      const yA = yOffset + b * blueBarH;
+      const isBright = b % 2 === 1;
+      const bg = ctx.createLinearGradient(0, 0, W, 0);
+      if (isBright) {
+        bg.addColorStop(0.0, '#00509e');
+        bg.addColorStop(0.5, '#0c88e2');
+        bg.addColorStop(1.0, '#005fb8');
+      } else {
+        bg.addColorStop(0.0, '#00214f');
+        bg.addColorStop(0.5, '#003e80');
+        bg.addColorStop(1.0, '#00285e');
+      }
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, yA - 0.5, W, blueBarH + 1.0);
+    }
+    ctx.restore();
+
+    // Subtle crisp metallic highlight along the diagonal blue/red border
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(mapX(0.87), finTop);
+    ctx.lineTo(mapX(0.52), blueBotY);
+    ctx.stroke();
+
+    // Fine aerospace rivet/panel lines across fin
+    ctx.strokeStyle = 'rgba(20, 30, 44, 0.14)';
+    ctx.lineWidth = 1.1;
+    for (let k = 1; k <= 5; k++) {
+      const yLine = finTop + (finH * k) / 6;
+      ctx.beginPath();
+      ctx.moveTo(0, yLine);
+      ctx.lineTo(W, yLine);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  };
+
+  drawSide(0, false);        // Port side (top half, v in [0.5, 1.0])
+  drawSide(H * 0.5, true);   // Starboard side (bottom half, v in [0.0, 0.5])
+  return canvas;
+}
+
+/**
+ * Draws the 4096x2048 high-resolution American Airlines Boeing 787-9 fuselage canvas
+ * onto the clean non-mirrored Port/Starboard cylindrical UV layout:
+ *  - Port half:      y in [0..1024], u = s / 62.81 (nose left -> tail right)
+ *  - Starboard half: y in [1024..2048], u = 1 - s / 62.81 (tail left -> nose right, 100% upright text!)
+ */
+function paintParametricAAFuselageCanvas(aaSymbolCanvas) {
+  const W = 4096;
+  const H = 2048;
+  const HALF_H = H * 0.5; // 1024 px per side
+  const LENGTH = 64.52; // Sleek elongated Boeing 787-8 fuselage matching Blender hull.py
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  // Paired pixel-exact night cabin window emissive canvas (pure black everywhere except cabin/door windows!)
+  // Cockpit windshield is a separate 3D Glass mesh -> NEVER glows at night!
+  const emisCanvas = document.createElement('canvas');
+  emisCanvas.width = W;
+  emisCanvas.height = H;
+  const eCtx = emisCanvas.getContext('2d');
+  eCtx.imageSmoothingEnabled = true;
+  eCtx.imageSmoothingQuality = 'high';
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, H);
+
+  const drawSide = (yOff, isStarboard) => {
+    const sToX = (s) => (isStarboard ? (1.0 - s / LENGTH) * W : (s / LENGTH) * W);
+    // Vertical coordinate helper: frac=1.0 (dorsal crown -> yOff), frac=0.5 (equator -> yOff+512), frac=0.0 (belly -> yOff+1024)
+    const fracToY = (frac) => yOff + HALF_H * (1.0 - frac);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yOff, W, HALF_H);
+    ctx.clip();
+
+    eCtx.save();
+    eCtx.beginPath();
+    eCtx.rect(0, yOff, W, HALF_H);
+    eCtx.clip();
+
+    // 1. Iconic American Airlines "Silver Mica" pearlescent fuselage gradient (crown -> belly)
+    const fg = ctx.createLinearGradient(0, yOff, 0, yOff + HALF_H);
+    fg.addColorStop(0.00, '#dfe4ec');
+    fg.addColorStop(0.24, '#d6dce5');
+    fg.addColorStop(0.50, '#cbd2dc');
+    fg.addColorStop(0.74, '#bcc5d1');
+    fg.addColorStop(1.00, '#adb7c4');
+    ctx.fillStyle = fg;
+    ctx.fillRect(0, yOff, W, HALF_H);
+
+    // Subtle fuselage composite barrel section seams (3D arched radome seam is now native Blender geometry!)
+    ctx.strokeStyle = 'rgba(72, 84, 98, 0.14)';
+    ctx.lineWidth = 1.4;
+    for (const sSeam of [6.4, 14.0, 23.8, 33.1, 41.8, 51.4, 56.8]) {
+      const x = sToX(sSeam);
+      ctx.beginPath();
+      ctx.moveTo(x, yOff + 40);
+      ctx.lineTo(x, yOff + HALF_H - 40);
+      ctx.stroke();
+    }
+
+    // 2. Authentic Boeing 787-8 Electrochromic Oval Passenger Windows (~68 densely spaced realistic windows per side!)
+    const winY = fracToY(0.556);
+    let winIndex = 0;
+    const draw787Window = (sPos) => {
+      const idx = winIndex++;
+      const x = sToX(sPos);
+      const rx = 9.0;
+      const ry = 19.5;
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(x, winY, rx + 2.0, ry + 2.0, 0, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(116, 128, 144, 0.80)';
+      ctx.fill();
+
+      const wg = ctx.createLinearGradient(x, winY - ry, x, winY + ry);
+      wg.addColorStop(0.0, '#0a1522');
+      wg.addColorStop(0.55, '#182c42');
+      wg.addColorStop(1.0, '#315273');
+      ctx.beginPath();
+      ctx.ellipse(x, winY, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fillStyle = wg;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.ellipse(x - rx * 0.14, winY - ry * 0.28, rx * 0.50, ry * 0.24, -0.1, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(215, 236, 255, 0.34)';
+      ctx.fill();
+      ctx.restore();
+
+      // Night cabin interior glow (deterministic per-window electrochromic dim variation!)
+      const hVal = Math.abs(Math.sin((idx + 1) * 12.9898 + (isStarboard ? 78.233 : 41.157)) * 43758.5453) % 1;
+      // ~14% dimmed dark shades, ~20% half-dimmed warm amber, ~66% softly lit warm cabin interior
+      const glowAlpha = hVal < 0.14 ? 0.12 : hVal < 0.34 ? 0.48 : (0.76 + (hVal - 0.34) * 0.36);
+      const erx = rx - 1.1; // Slight inset so warm glow never bleeds onto exterior fuselage paint
+      const ery = ry - 1.4;
+      eCtx.save();
+      const eg = eCtx.createLinearGradient(x, winY - ery, x, winY + ery);
+      eg.addColorStop(0.00, `rgba(255, 241, 208, ${(glowAlpha * 0.96).toFixed(3)})`);
+      eg.addColorStop(0.48, `rgba(255, 212, 142, ${(glowAlpha * 0.92).toFixed(3)})`);
+      eg.addColorStop(0.84, `rgba(232, 162, 78, ${(glowAlpha * 0.72).toFixed(3)})`);
+      eg.addColorStop(1.00, `rgba(175, 108, 46, ${(glowAlpha * 0.45).toFixed(3)})`);
+      eCtx.beginPath();
+      eCtx.ellipse(x, winY, erx, ery, 0, 0, Math.PI * 2);
+      eCtx.fillStyle = eg;
+      eCtx.fill();
+      eCtx.restore();
+    };
+
+    const windowRanges = [
+      [8.4, 19.6, 0.54],   // Forward business cabin (between Door 1 @ 6.75m & Door 2 @ 21.1m!)
+      [22.7, 35.4, 0.54],  // Mid cabin over wing (~24 windows!)
+      [38.7, 51.8, 0.54],  // Aft economy cabin (~25 windows!)
+    ];
+    for (const [sA, sB, step] of windowRanges) {
+      for (let s = sA; s <= sB + 0.01; s += step) {
+        draw787Window(s);
+      }
+    }
+
+    // 3. 4 Main Boeing 787-8 Passenger Doors per side (Door 1 @ 6.75m aligned with nose shoulder!)
+    const doorY = fracToY(0.530);
+    const draw787Door = (sPos) => {
+      const x = sToX(sPos);
+      const w = 58;
+      const h = 158;
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(x - w / 2, doorY - h / 2, w, h, 12);
+      ctx.strokeStyle = 'rgba(68, 78, 92, 0.85)';
+      ctx.lineWidth = 3.0;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.roundRect(x - w / 2 + 5, doorY - h / 2 + 5, w - 10, h - 10, 9);
+      ctx.strokeStyle = 'rgba(240, 245, 252, 0.40)';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.ellipse(x, doorY - h * 0.22, 7.6, 13.5, 0, 0, Math.PI * 2);
+      ctx.fillStyle = '#142538';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(116, 128, 144, 0.85)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(92, 104, 118, 0.86)';
+      ctx.fillRect(x - 14, doorY - 2, 28, 5.0);
+      ctx.fillStyle = 'rgba(210, 28, 42, 0.84)';
+      ctx.fillRect(x - 9, doorY + h * 0.30, 18, 3.8);
+      ctx.restore();
+
+      // Subtle warm galley glow inside the small oval passenger door porthole at night
+      eCtx.save();
+      const dwy = doorY - h * 0.22;
+      const dg = eCtx.createRadialGradient(x, dwy - 2, 1, x, dwy, 12);
+      dg.addColorStop(0.0, 'rgba(255, 244, 218, 0.92)');
+      dg.addColorStop(0.65, 'rgba(255, 210, 145, 0.72)');
+      dg.addColorStop(1.0, 'rgba(195, 130, 62, 0.35)');
+      eCtx.beginPath();
+      eCtx.ellipse(x, dwy, 6.6, 12.2, 0, 0, Math.PI * 2);
+      eCtx.fillStyle = dg;
+      eCtx.fill();
+      eCtx.restore();
+    };
+    for (const sDoor of [6.75, 21.1, 37.1, 53.4]) {
+      draw787Door(sDoor);
+    }
+
+    // 4. Prominent Real-World "American" Wordmark + Official Red/White/Blue Flight Symbol!
+    const titleY = fracToY(0.638);
+    ctx.save();
+    ctx.font = '600 132px "Segoe UI", "Helvetica Neue", Arial, sans-serif';
+    ctx.fillStyle = '#3d4550';
+    ctx.textBaseline = 'middle';
+    if (!isStarboard) {
+      const xText = sToX(8.4);
+      ctx.textAlign = 'left';
+      ctx.fillText('American', xText, titleY);
+      if (aaSymbolCanvas) {
+        const textW = ctx.measureText('American').width;
+        ctx.drawImage(aaSymbolCanvas, xText + textW + 20, titleY - 120, 228, 228);
+      }
+    } else {
+      const xRight = sToX(8.4);
+      const textW = ctx.measureText('American').width;
+      const symSize = 228;
+      const xStart = xRight - textW - symSize - 20;
+      ctx.textAlign = 'left';
+      ctx.fillText('American', xStart, titleY);
+      if (aaSymbolCanvas) {
+        ctx.drawImage(aaSymbolCanvas, xStart + textW + 20, titleY - 120, symSize, symSize);
+      }
+    }
+    ctx.restore();
+
+    // 5. US Flag, Oneworld Alliance Badge, BOEING 787-8 Stencil & Registration N800AN
+    const badgeY = fracToY(0.552);
+    const flagW = 58;
+    const flagH = 34;
+    const flagX = sToX(5.45) - flagW * 0.5;
+    drawUSFlag(ctx, flagX, badgeY - flagH * 0.5, flagW, flagH);
+    drawOneworldBadge(ctx, sToX(7.65), fracToY(0.556), 15);
+
+    ctx.save();
+    ctx.font = '700 30px "Segoe UI", Arial, sans-serif';
+    ctx.fillStyle = '#3e4752';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    ctx.fillText('N800AN', sToX(49.4), fracToY(0.606));
+    ctx.font = '600 20px "Segoe UI", Arial, sans-serif';
+    ctx.fillStyle = '#505a66';
+    ctx.fillText('BOEING 787-8', sToX(5.35), fracToY(0.478));
+    ctx.restore();
+
+    // Subtle lower-belly cargo door outlines (starboard side)
+    if (isStarboard) {
+      ctx.strokeStyle = 'rgba(72, 84, 98, 0.55)';
+      ctx.lineWidth = 2.4;
+      const cargoY = fracToY(0.32);
+      for (const sCargo of [14.65, 44.45]) {
+        ctx.strokeRect(sToX(sCargo) - 52, cargoY - 46, 104, 92);
+      }
+    }
+
+    eCtx.restore();
+    ctx.restore();
+  };
+
+  drawSide(0, false);       // Port (top half, v in [0.5, 1.0])
+  drawSide(HALF_H, true);   // Starboard (bottom half, v in [0.0, 0.5])
+  return { albedoCanvas: canvas, emissiveCanvas: emisCanvas };
+}
+
+/**
+ * Draws the 1024x512 American Airlines GEnx-1B engine nacelle outer cowling texture
+ * (Silver Mica pearlescent finish + subtle access panel lines + red DANGER JET INTAKE markers).
+ */
+function paintParametricAANacelleCanvas() {
+  const W = 1024;
+  const H = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  // u = 0 (inlet) -> u = 1 (chevrons): smooth Silver Mica metallic gradient
+  const ng = ctx.createLinearGradient(0, 0, W, 0);
+  ng.addColorStop(0.0, '#dce2ea');
+  ng.addColorStop(0.4, '#cdd5df');
+  ng.addColorStop(0.85, '#bfc8d4');
+  ng.addColorStop(1.0, '#b4becb');
+  ctx.fillStyle = ng;
+  ctx.fillRect(0, 0, W, H);
+
+  // Subtle longitudinal cowl panel latch lines
+  ctx.strokeStyle = 'rgba(56, 66, 78, 0.24)';
+  ctx.lineWidth = 1.6;
+  for (const yFrac of [0.25, 0.5, 0.75]) {
+    ctx.beginPath();
+    ctx.moveTo(75, H * yFrac);
+    ctx.lineTo(W * 0.88, H * yFrac);
+    ctx.stroke();
+  }
+
+  // Authentic red aviation "DANGER" intake warning triangles cleanly behind the wide matte-aluminum inlet band
+  const drawWarning = (cy) => {
+    ctx.save();
+    ctx.fillStyle = '#c8192e';
+    ctx.beginPath();
+    ctx.moveTo(255, cy);
+    ctx.lineTo(292, cy - 10);
+    ctx.lineTo(292, cy + 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(298, cy - 3.2, 54, 6.4);
+    ctx.restore();
+  };
+  drawWarning(H * 0.04);
+  drawWarning(H * 0.50);
+  drawWarning(H * 0.96);
+
+  return canvas;
+}
+
+/**
+ * Draws the 4096x2048 high-resolution Air China Boeing 737-8 (MAX 8) fuselage canvas + paired
+ * pixel-exact night cabin-window emissive canvas onto the clean non-mirrored cylindrical UV layout.
+ */
+function paintParametricAirChinaB737FuselageCanvas(phoenixRed) {
+  const W = 4096;
+  const H = 2048;
+  const HALF_H = H * 0.5;
+  const LENGTH = 39.47;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const emisCanvas = document.createElement('canvas');
+  emisCanvas.width = W;
+  emisCanvas.height = H;
+  const eCtx = emisCanvas.getContext('2d');
+  eCtx.imageSmoothingEnabled = true;
+  eCtx.imageSmoothingQuality = 'high';
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, H);
+
+  const BLUE_UPPER = '#004f9f';
+  const BLUE_LOWER = '#1976cf';
+  const NAVY_TEXT = '#0f2447';
+
+  const drawSide = (yOff, isStarboard) => {
+    const sToX = (s) => (isStarboard ? (1.0 - s / LENGTH) * W : (s / LENGTH) * W);
+    const fracToY = (frac) => yOff + HALF_H * (1.0 - frac);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yOff, W, HALF_H);
+    ctx.clip();
+
+    eCtx.save();
+    eCtx.beginPath();
+    eCtx.rect(0, yOff, W, HALF_H);
+    eCtx.clip();
+
+    // 1. Glossy Air China Aviation White Upper Hull + Soft Metallic-Grey Lower Belly
+    const fg = ctx.createLinearGradient(0, yOff, 0, yOff + HALF_H);
+    fg.addColorStop(0.00, '#fafcff');
+    fg.addColorStop(0.46, '#f4f7fb');
+    fg.addColorStop(0.56, '#edf1f6');
+    fg.addColorStop(0.64, '#cfd6df');
+    fg.addColorStop(1.00, '#bcc5d1');
+    ctx.fillStyle = fg;
+    ctx.fillRect(0, yOff, W, HALF_H);
+
+    // Subtle narrowbody fuselage barrel station seams
+    ctx.strokeStyle = 'rgba(72, 84, 98, 0.12)';
+    ctx.lineWidth = 1.4;
+    for (const sSeam of [5.65, 11.2, 16.5, 22.8, 28.4, 34.0]) {
+      const x = sToX(sSeam);
+      ctx.beginPath();
+      ctx.moveTo(x, yOff + 40);
+      ctx.lineTo(x, yOff + HALF_H - 40);
+      ctx.stroke();
+    }
+
+    // 2. Iconic Air China Dual Blue Cheatlines (双蓝腰线) tapering cleanly toward nose tip
+    const drawCheatBand = (yTopFrac, yBotFrac, color, sStart, sEnd) => {
+      const yT = fracToY(yTopFrac);
+      const yB = fracToY(yBotFrac);
+      const x0 = sToX(sStart);
+      const x1 = sToX(sStart + 2.4);
+      const x2 = sToX(sEnd);
+      const yNose = fracToY(0.35);
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(x0, yNose);
+      ctx.lineTo(x1, yT);
+      ctx.lineTo(x2, yT);
+      ctx.lineTo(x2, yB);
+      ctx.lineTo(x1, yB);
+      ctx.closePath();
+      ctx.fill();
+    };
+    drawCheatBand(0.495, 0.452, BLUE_UPPER, 0.85, 38.4);
+    drawCheatBand(0.436, 0.402, BLUE_LOWER, 1.35, 38.4);
+
+    // 3. Authentic Boeing 737-8 Passenger Cabin Windows (~39 windows/side) + Night Emissive Map
+    const winY = fracToY(0.585);
+    let winIdx = 0;
+    const draw737Window = (sPos) => {
+      const idx = winIdx++;
+      const x = sToX(sPos);
+      const rx = 12.5;
+      const ry = 20.5;
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(x - rx - 2.2, winY - ry - 2.2, (rx + 2.2) * 2, (ry + 2.2) * 2, 11);
+      ctx.fillStyle = 'rgba(116, 128, 144, 0.78)';
+      ctx.fill();
+
+      const wg = ctx.createLinearGradient(x, winY - ry, x, winY + ry);
+      wg.addColorStop(0.0, '#0a1522');
+      wg.addColorStop(0.55, '#172b40');
+      wg.addColorStop(1.0, '#2f5070');
+      ctx.beginPath();
+      ctx.roundRect(x - rx, winY - ry, rx * 2, ry * 2, 9.5);
+      ctx.fillStyle = wg;
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.ellipse(x - rx * 0.16, winY - ry * 0.28, rx * 0.48, ry * 0.22, -0.1, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(218, 238, 255, 0.34)';
+      ctx.fill();
+      ctx.restore();
+
+      // Night cabin glow (deterministic per-window shade variation!)
+      const hVal = Math.abs(Math.sin((idx + 1) * 14.371 + (isStarboard ? 63.19 : 29.83)) * 43758.5453) % 1;
+      const glowAlpha = hVal < 0.16 ? 0.10 : hVal < 0.36 ? 0.50 : (0.78 + (hVal - 0.36) * 0.34);
+      eCtx.save();
+      const eg = eCtx.createLinearGradient(x, winY - ry + 2, x, winY + ry - 2);
+      eg.addColorStop(0.00, `rgba(255, 241, 208, ${(glowAlpha * 0.96).toFixed(3)})`);
+      eg.addColorStop(0.48, `rgba(255, 212, 142, ${(glowAlpha * 0.92).toFixed(3)})`);
+      eg.addColorStop(0.84, `rgba(232, 162, 78, ${(glowAlpha * 0.72).toFixed(3)})`);
+      eg.addColorStop(1.00, `rgba(175, 108, 46, ${(glowAlpha * 0.45).toFixed(3)})`);
+      eCtx.beginPath();
+      eCtx.roundRect(x - rx + 1.4, winY - ry + 1.6, (rx - 1.4) * 2, (ry - 1.6) * 2, 8.5);
+      eCtx.fillStyle = eg;
+      eCtx.fill();
+      eCtx.restore();
+    };
+
+    for (let s = 7.45; s <= 16.25 + 0.01; s += 0.55) draw737Window(s);
+    // Two authentic Boeing 737-8 overwing emergency exit hatches with integrated windows
+    for (const sOw of [17.08, 18.10]) {
+      const xOw = sToX(sOw);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(72, 84, 98, 0.78)';
+      ctx.lineWidth = 3.0;
+      ctx.beginPath();
+      ctx.roundRect(xOw - 28, winY - 56, 56, 128, 10);
+      ctx.stroke();
+      ctx.restore();
+      draw737Window(sOw);
+    }
+    for (let s = 19.00; s <= 29.45 + 0.01; s += 0.55) draw737Window(s);
+
+    // 4. Main Passenger Doors L1/R1 (s=5.45 m) & L2/R2 (s=30.85 m) + Night Galley Porthole Glow
+    const draw737Door = (sPos, yFrac) => {
+      const x = sToX(sPos);
+      const cy = fracToY(yFrac);
+      const w = 78;
+      const h = 196;
+      ctx.save();
+      ctx.beginPath();
+      ctx.roundRect(x - w / 2, cy - h / 2, w, h, 14);
+      ctx.strokeStyle = 'rgba(64, 76, 90, 0.86)';
+      ctx.lineWidth = 3.2;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.roundRect(x - w / 2 + 6, cy - h / 2 + 6, w - 12, h - 12, 10);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.roundRect(x - 10, cy - h * 0.27 - 15, 20, 30, 7);
+      ctx.fillStyle = '#142538';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(116, 128, 144, 0.85)';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(92, 104, 118, 0.88)';
+      ctx.fillRect(x - 18, cy - 2, 36, 5.5);
+      ctx.fillStyle = 'rgba(210, 28, 42, 0.84)';
+      ctx.fillRect(x - 11, cy + h * 0.30, 22, 4.2);
+      ctx.restore();
+
+      eCtx.save();
+      const dwy = cy - h * 0.27;
+      const dg = eCtx.createRadialGradient(x, dwy - 2, 1, x, dwy, 16);
+      dg.addColorStop(0.0, 'rgba(255, 244, 218, 0.92)');
+      dg.addColorStop(0.65, 'rgba(255, 210, 145, 0.72)');
+      dg.addColorStop(1.0, 'rgba(195, 130, 62, 0.35)');
+      eCtx.beginPath();
+      eCtx.roundRect(x - 9, dwy - 13, 18, 26, 6);
+      eCtx.fillStyle = dg;
+      eCtx.fill();
+      eCtx.restore();
+    };
+    draw737Door(5.45, 0.530);
+    draw737Door(30.85, 0.555);
+
+    // 5. Authentic Air China Forward Branding (Red Phoenix + 中国国际航空公司 + AIR CHINA + 五星红旗)
+    const brandY = fracToY(0.688);
+    ctx.save();
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    const xOrigin = isStarboard ? sToX(16.85) : sToX(7.35);
+    if (phoenixRed) {
+      drawPhoenixStamp(ctx, phoenixRed, xOrigin + 56, brandY + 4, 132);
+    }
+    ctx.font = '700 88px "KaiTi", "STKaiti", "FangSong", "SimSun", "Microsoft YaHei", serif';
+    ctx.fillStyle = '#0f172a';
+    ctx.fillText('中国国际航空公司', xOrigin + 140, brandY - 22);
+    ctx.font = '800 44px "Segoe UI", "Helvetica Neue", Arial, sans-serif';
+    ctx.fillStyle = NAVY_TEXT;
+    ctx.fillText('A I R   C H I N A', xOrigin + 148, brandY + 38);
+    drawChinaFlag(ctx, xOrigin + 860, brandY - 30, 118, 72);
+    ctx.restore();
+
+    // Star Alliance Badge behind Door 1 & Registration B-5498 (Air China Boeing 737-800!)
+    drawStarAllianceBadge(ctx, sToX(6.55), fracToY(0.585), 22);
+    ctx.save();
+    ctx.font = '700 38px "Segoe UI", Arial, sans-serif';
+    ctx.fillStyle = '#111827';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    ctx.fillText('B-5498', sToX(27.5), fracToY(0.660));
+    ctx.font = '600 22px "Segoe UI", Arial, sans-serif';
+    ctx.fillStyle = '#4a5568';
+    ctx.fillText('BOEING 737-800', sToX(6.55), fracToY(0.415));
+    ctx.restore();
+
+    // Starboard lower-belly cargo doors
+    if (isStarboard) {
+      ctx.strokeStyle = 'rgba(72, 84, 98, 0.55)';
+      ctx.lineWidth = 2.6;
+      const cargoY = fracToY(0.31);
+      for (const sCargo of [10.4, 24.6]) {
+        ctx.strokeRect(sToX(sCargo) - 58, cargoY - 46, 116, 92);
+      }
+    }
+
+    eCtx.restore();
+    ctx.restore();
+  };
+
+  drawSide(0, false);
+  drawSide(HALF_H, true);
+  return { albedoCanvas: canvas, emissiveCanvas: emisCanvas };
+}
+
+/** Air China B737-8 Vertical Stabilizer & Rudder (pure glossy white + official Han Meilin Red Phoenix). */
+function paintParametricAirChinaB737FinCanvas(phoenixRed) {
+  const W = 1024;
+  const H = 1024;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const drawSide = (yOff, isStarboard) => {
+    const halfH = H * 0.5;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yOff, W, halfH);
+    ctx.clip();
+
+    const fg = ctx.createLinearGradient(0, yOff, 0, yOff + halfH);
+    fg.addColorStop(0.0, '#fafcff');
+    fg.addColorStop(1.0, '#eef3f8');
+    ctx.fillStyle = fg;
+    ctx.fillRect(0, yOff, W, halfH);
+
+    // Subtle aviation panel lines
+    ctx.strokeStyle = 'rgba(20, 30, 44, 0.10)';
+    ctx.lineWidth = 1.2;
+    for (let k = 1; k <= 5; k++) {
+      const yLine = yOff + (halfH * k) / 6;
+      ctx.beginPath();
+      ctx.moveTo(0, yLine);
+      ctx.lineTo(W, yLine);
+      ctx.stroke();
+    }
+
+    // Iconic Han Meilin Red Phoenix centered cleanly on broadened swept tail fin (u_port ~ 0.68, yf ~ 0.52)
+    if (phoenixRed) {
+      const cx = isStarboard ? W * (1.0 - 0.68) : W * 0.68;
+      const cy = yOff + halfH * (1.0 - 0.52);
+      ctx.save();
+      ctx.translate(cx, cy);
+      if (isStarboard) ctx.scale(-1, 1);
+      drawPhoenixStamp(ctx, phoenixRed, 0, 0, 310);
+      ctx.restore();
+    }
+    ctx.restore();
+  };
+
+  drawSide(0, false);
+  drawSide(H * 0.5, true);
+  return canvas;
+}
+
+/** Air China B737-8 CFM LEAP-1B Nacelle cowling (gloss white + subtle latch lines + red intake danger markers). */
+function paintParametricAirChinaB737NacelleCanvas() {
+  const W = 1024;
+  const H = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  const ng = ctx.createLinearGradient(0, 0, W, 0);
+  ng.addColorStop(0.0, '#f8fafd');
+  ng.addColorStop(0.5, '#f0f4f8');
+  ng.addColorStop(1.0, '#e3e9f0');
+  ctx.fillStyle = ng;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = 'rgba(56, 66, 78, 0.22)';
+  ctx.lineWidth = 1.6;
+  for (const yFrac of [0.25, 0.5, 0.75]) {
+    ctx.beginPath();
+    ctx.moveTo(90, H * yFrac);
+    ctx.lineTo(W * 0.88, H * yFrac);
+    ctx.stroke();
+  }
+
+  const drawWarning = (cy) => {
+    ctx.save();
+    ctx.fillStyle = '#c8192e';
+    ctx.beginPath();
+    ctx.moveTo(260, cy);
+    ctx.lineTo(295, cy - 10);
+    ctx.lineTo(295, cy + 10);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillRect(302, cy - 3.2, 52, 6.4);
+    ctx.restore();
+  };
+  drawWarning(H * 0.04);
+  drawWarning(H * 0.50);
+  drawWarning(H * 0.96);
+  return canvas;
+}
+
+/** Air China B737-800 Single Upward Blended Winglet (gloss white with crisp Air China upper-tip trim). */
+function paintParametricAirChinaB737WingletCanvas() {
+  const W = 512;
+  const H = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  // v=0 (bottom wingtip knee) -> v=1 (top winglet tip): canvas y=H (bottom) -> y=0 (top)
+  ctx.fillStyle = '#f5f8fc';
+  ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#004f9f';
+  ctx.fillRect(0, 26, W, 30);
+  ctx.fillStyle = '#e60012';
+  ctx.fillRect(0, 60, W, 18);
+  return canvas;
+}
+
+/** ANA JA83AN Boeing 737-800 Livery (matching User Reference Photo: Triton Blue + Mohican Sky-Blue + Blue Blended Winglet!). */
+function paintParametricANAB737Pack() {
+  const W = 4096;
+  const H = 2048;
+  const HALF_H = H * 0.5;
+  const LENGTH = 39.47;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+
+  const emisCanvas = document.createElement('canvas');
+  emisCanvas.width = W;
+  emisCanvas.height = H;
+  const eCtx = emisCanvas.getContext('2d');
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, H);
+
+  const TRITON = '#0d47a1';
+  const MOHICAN = '#1ea8e8';
+
+  const drawSide = (yOff, isStarboard) => {
+    const sToX = (s) => (isStarboard ? (1.0 - s / LENGTH) * W : (s / LENGTH) * W);
+    const fracToY = (frac) => yOff + HALF_H * (1.0 - frac);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yOff, W, HALF_H);
+    ctx.clip();
+
+    const fg = ctx.createLinearGradient(0, yOff, 0, yOff + HALF_H);
+    fg.addColorStop(0.00, '#fafcff');
+    fg.addColorStop(0.55, '#f2f5f9');
+    fg.addColorStop(0.60, '#ccd3dc');
+    fg.addColorStop(1.00, '#b5bec9');
+    ctx.fillStyle = fg;
+    ctx.fillRect(0, yOff, W, HALF_H);
+
+    ctx.fillStyle = TRITON;
+    ctx.beginPath();
+    ctx.moveTo(sToX(2.0), fracToY(0.42));
+    ctx.lineTo(sToX(16.0), fracToY(0.56));
+    ctx.lineTo(sToX(38.0), fracToY(0.66));
+    ctx.lineTo(sToX(38.0), fracToY(0.54));
+    ctx.lineTo(sToX(16.0), fracToY(0.46));
+    ctx.lineTo(sToX(2.0), fracToY(0.39));
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = MOHICAN;
+    ctx.beginPath();
+    ctx.moveTo(sToX(4.5), fracToY(0.41));
+    ctx.lineTo(sToX(16.0), fracToY(0.49));
+    ctx.lineTo(sToX(38.0), fracToY(0.58));
+    ctx.lineTo(sToX(38.0), fracToY(0.51));
+    ctx.lineTo(sToX(16.0), fracToY(0.44));
+    ctx.lineTo(sToX(4.5), fracToY(0.39));
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.save();
+    ctx.font = 'italic 900 105px "Segoe UI", Arial, sans-serif';
+    ctx.fillStyle = TRITON;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    const xB = isStarboard ? sToX(16.0) : sToX(7.2);
+    ctx.fillText('ANA', xB, fracToY(0.675));
+    ctx.font = '600 54px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('Inspiration of JAPAN', xB + 280, fracToY(0.675));
+    ctx.restore();
+
+    const winY = fracToY(0.585);
+    let idx = 0;
+    for (let s = 7.45; s <= 29.45 + 0.01; s += 0.55) {
+      const x = sToX(s);
+      const rx = 12.5;
+      const ry = 20.5;
+      ctx.fillStyle = '#14263b';
+      ctx.beginPath();
+      ctx.roundRect(x - rx, winY - ry, rx * 2, ry * 2, 9.5);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.65)';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+
+      const hVal = Math.abs(Math.sin((++idx) * 14.371 + (isStarboard ? 63.19 : 29.83)) * 43758.5453) % 1;
+      const a = hVal < 0.16 ? 0.12 : (0.75 + hVal * 0.25);
+      eCtx.fillStyle = `rgba(255, 224, 160, ${a.toFixed(3)})`;
+      eCtx.beginPath();
+      eCtx.roundRect(x - rx + 1.5, winY - ry + 1.5, (rx - 1.5) * 2, (ry - 1.5) * 2, 8);
+      eCtx.fill();
+    }
+
+    ctx.font = '700 38px "Segoe UI", Arial, sans-serif';
+    ctx.fillStyle = '#111827';
+    ctx.textAlign = 'center';
+    ctx.fillText('JA83AN', sToX(31.8), fracToY(0.45));
+    ctx.restore();
+  };
+  drawSide(0, false);
+  drawSide(HALF_H, true);
+
+  const finCanvas = document.createElement('canvas');
+  finCanvas.width = 1024;
+  finCanvas.height = 1024;
+  const fCtx = finCanvas.getContext('2d');
+  fCtx.fillStyle = TRITON;
+  fCtx.fillRect(0, 0, 1024, 1024);
+  for (const [yOff, isStbd] of [[0, false], [512, true]]) {
+    fCtx.save();
+    fCtx.fillStyle = MOHICAN;
+    fCtx.fillRect(isStbd ? 0 : 880, yOff, 144, 512);
+    const cx = isStbd ? 1024 * 0.36 : 1024 * 0.64;
+    const cy = yOff + 512 * 0.50;
+    fCtx.translate(cx, cy);
+    fCtx.rotate(isStbd ? 0.58 : -0.58);
+    fCtx.font = 'italic 900 175px "Segoe UI", Arial, sans-serif';
+    fCtx.fillStyle = '#ffffff';
+    fCtx.textAlign = 'center';
+    fCtx.textBaseline = 'middle';
+    fCtx.fillText('ANA', 0, 0);
+    fCtx.restore();
+  }
+
+  const nacCanvas = document.createElement('canvas');
+  nacCanvas.width = 1024;
+  nacCanvas.height = 512;
+  const nCtx = nacCanvas.getContext('2d');
+  const ng = nCtx.createLinearGradient(0, 0, 1024, 0);
+  ng.addColorStop(0.0, '#e3e8ee');
+  ng.addColorStop(1.0, '#c8d0da');
+  nCtx.fillStyle = ng;
+  nCtx.fillRect(0, 0, 1024, 512);
+
+  const wlCanvas = document.createElement('canvas');
+  wlCanvas.width = 512;
+  wlCanvas.height = 512;
+  const wCtx = wlCanvas.getContext('2d');
+  wCtx.fillStyle = TRITON;
+  wCtx.fillRect(0, 0, 512, 512);
+  wCtx.fillStyle = MOHICAN;
+  wCtx.fillRect(0, 0, 512, 42);
+
+  return {
+    Fuselage: makeCanvasTexture(canvas, { linear: false, anisotropy: 16 }),
+    FuselageEmissive: makeCanvasTexture(emisCanvas, { linear: false, anisotropy: 16 }),
+    Fin: makeCanvasTexture(finCanvas, { linear: false, anisotropy: 12 }),
+    Nacelle: makeCanvasTexture(nacCanvas, { linear: false, anisotropy: 8 }),
+    Winglet: makeCanvasTexture(wlCanvas, { linear: false, anisotropy: 8 }),
+  };
+}
+
+/** StarFlyer JA31MC Airbus A320neo 4K Livery (matching User Reference Photo: Jet-Black & White + SF Monogram!). */
+function paintParametricStarFlyerA320Pack() {
+  const W = 4096;
+  const H = 2048;
+  const HALF_H = H * 0.5;
+  const LENGTH = 37.57;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const emisCanvas = document.createElement('canvas');
+  emisCanvas.width = W;
+  emisCanvas.height = H;
+  const eCtx = emisCanvas.getContext('2d');
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, H);
+
+  const JET_BLACK = '#10141a';
+  const PURE_WHITE = '#f4f7fb';
+
+  const drawSFMonogram = (tCtx, cx, cy, size, color) => {
+    tCtx.save();
+    tCtx.translate(cx, cy);
+    tCtx.fillStyle = color;
+    tCtx.strokeStyle = color;
+    tCtx.textAlign = 'center';
+    tCtx.textBaseline = 'middle';
+    tCtx.font = `italic 400 ${Math.round(size)}px Georgia, "Times New Roman", serif`;
+    tCtx.fillText('S', -size * 0.14, -size * 0.08);
+    tCtx.fillText('F', size * 0.18, size * 0.14);
+    tCtx.lineWidth = Math.max(2, size * 0.032);
+    tCtx.beginPath();
+    tCtx.moveTo(-size * 0.42, size * 0.02);
+    tCtx.bezierCurveTo(-size * 0.10, -size * 0.22, size * 0.18, size * 0.26, size * 0.46, -size * 0.04);
+    tCtx.stroke();
+    tCtx.restore();
+  };
+
+  const drawSide = (yOff, isStarboard) => {
+    const sToX = (s) => (isStarboard ? (1.0 - s / LENGTH) * W : (s / LENGTH) * W);
+    const fracToY = (frac) => yOff + HALF_H * (1.0 - frac);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yOff, W, HALF_H);
+    ctx.clip();
+
+    // Upper jet-black fuselage with subtle satin metallic sheen
+    const bg = ctx.createLinearGradient(0, yOff, 0, yOff + HALF_H);
+    bg.addColorStop(0.00, '#181e27');
+    bg.addColorStop(0.42, JET_BLACK);
+    bg.addColorStop(0.65, '#0b0e13');
+    bg.addColorStop(1.00, '#12161d');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, yOff, W, HALF_H);
+
+    // Signature StarFlyer sweeping crisp white lower belly curving gracefully up to the tailcone!
+    ctx.fillStyle = PURE_WHITE;
+    ctx.beginPath();
+    ctx.moveTo(sToX(0.0), fracToY(0.32));
+    ctx.lineTo(sToX(18.5), fracToY(0.32));
+    ctx.bezierCurveTo(
+      sToX(24.0), fracToY(0.33),
+      sToX(28.0), fracToY(0.55),
+      sToX(35.0), fracToY(0.66),
+    );
+    ctx.lineTo(sToX(37.57), fracToY(0.66));
+    ctx.lineTo(sToX(37.57), yOff + HALF_H);
+    ctx.lineTo(sToX(0.0), yOff + HALF_H);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle grey lower aft tailcone heat/fairing panel under horizontal stab
+    ctx.fillStyle = '#c8d0da';
+    ctx.beginPath();
+    ctx.moveTo(sToX(31.5), fracToY(0.38));
+    ctx.lineTo(sToX(37.57), fracToY(0.58));
+    ctx.lineTo(sToX(37.57), fracToY(0.28));
+    ctx.lineTo(sToX(31.5), fracToY(0.24));
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp white Airbus doors (Door 1 at s=5.05 m, Twin Overwing Exits at s=14.45/15.40 m, Door 4 at s=29.25 m)
+    const drawDoor = (sCenter, wM, yBotFrac, yTopFrac, strokeCol = '#f0f4fa') => {
+      const x0 = Math.min(sToX(sCenter - wM * 0.5), sToX(sCenter + wM * 0.5));
+      const x1 = Math.max(sToX(sCenter - wM * 0.5), sToX(sCenter + wM * 0.5));
+      const yTop = fracToY(yTopFrac);
+      const yBot = fracToY(yBotFrac);
+      ctx.save();
+      ctx.strokeStyle = strokeCol;
+      ctx.lineWidth = 4.2;
+      ctx.beginPath();
+      ctx.roundRect(x0, yTop, x1 - x0, yBot - yTop, 16);
+      ctx.stroke();
+      // Small door porthole window
+      const wx = 0.5 * (x0 + x1);
+      const wy = yTop + (yBot - yTop) * 0.28;
+      ctx.fillStyle = '#1b2b3e';
+      ctx.beginPath();
+      ctx.roundRect(wx - 9, wy - 14, 18, 28, 7);
+      ctx.fill();
+      eCtx.fillStyle = 'rgba(255, 224, 160, 0.85)';
+      eCtx.beginPath();
+      eCtx.roundRect(wx - 7.5, wy - 12.5, 15, 25, 6);
+      eCtx.fill();
+      ctx.restore();
+    };
+    drawDoor(5.05, 0.88, 0.44, 0.72, '#edf2f8');
+    drawDoor(14.55, 0.54, 0.49, 0.65, '#dce4ee');
+    drawDoor(15.45, 0.54, 0.49, 0.65, '#dce4ee');
+    drawDoor(29.25, 0.84, 0.44, 0.70, '#3a4554');
+
+    // Spaced crisp white "S T A R F L Y E R" titles above forward cabin windows
+    ctx.save();
+    ctx.fillStyle = '#f5f8fc';
+    ctx.font = '600 54px "Segoe UI", Arial, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    const letters = 'STARFLYER'.split('');
+    const xStart = isStarboard ? sToX(11.4) : sToX(6.15);
+    const stepPx = 56;
+    letters.forEach((ch, idx) => {
+      ctx.fillText(ch, xStart + idx * stepPx, fracToY(0.668));
+    });
+
+    // Aft "City of Kitakyushu" & "A320neo" + Registration "JA31MC"
+    ctx.font = 'italic 500 26px Georgia, serif';
+    ctx.fillStyle = '#e5ebf3';
+    ctx.textAlign = 'center';
+    ctx.fillText('City of Kitakyushu', sToX(27.0), fracToY(0.655));
+    ctx.font = '600 22px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('A320neo', sToX(26.6), fracToY(0.515));
+
+    ctx.font = '700 44px "Segoe UI", Arial, sans-serif';
+    ctx.fillStyle = '#141921';
+    ctx.fillText('JA31MC', sToX(31.25), fracToY(0.51));
+    ctx.restore();
+
+    // Authentic Airbus A320neo cabin window row (pixel-aligned day & warm golden night emissive!)
+    const winY = fracToY(0.585);
+    let idx = 0;
+    const drawCabinWindow = (sPos) => {
+      const x = sToX(sPos);
+      const rx = 12.2;
+      const ry = 19.5;
+      ctx.fillStyle = '#152538';
+      ctx.beginPath();
+      ctx.roundRect(x - rx, winY - ry, rx * 2, ry * 2, 9.5);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(232, 239, 248, 0.85)';
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+
+      const hVal = Math.abs(Math.sin((++idx) * 14.371 + (isStarboard ? 63.19 : 29.83)) * 43758.5453) % 1;
+      const a = hVal < 0.14 ? 0.14 : (0.76 + hVal * 0.24);
+      eCtx.fillStyle = `rgba(255, 224, 160, ${a.toFixed(3)})`;
+      eCtx.beginPath();
+      eCtx.roundRect(x - rx + 1.6, winY - ry + 1.6, (rx - 1.6) * 2, (ry - 1.6) * 2, 8);
+      eCtx.fill();
+    };
+    // Forward cabin windows (between Door 1 and Overwing exits)
+    for (let s = 6.30; s <= 13.85 + 0.01; s += 0.54) drawCabinWindow(s);
+    // Aft cabin windows (between Overwing exits and Door 4)
+    for (let s = 16.35; s <= 28.25 + 0.01; s += 0.54) drawCabinWindow(s);
+
+    ctx.restore();
+  };
+  drawSide(0, false);
+  drawSide(HALF_H, true);
+
+  // StarFlyer Vertical Stabilizer: jet black with crisp white leading-edge/top trim + graceful white SF monogram
+  const finCanvas = document.createElement('canvas');
+  finCanvas.width = 1024;
+  finCanvas.height = 1024;
+  const fCtx = finCanvas.getContext('2d');
+  fCtx.fillStyle = JET_BLACK;
+  fCtx.fillRect(0, 0, 1024, 1024);
+  for (const [yOff, isStbd] of [[0, false], [512, true]]) {
+    fCtx.save();
+    fCtx.beginPath();
+    fCtx.rect(0, yOff, 1024, 512);
+    fCtx.clip();
+
+    // Subtle metallic-black vertical gradient
+    const fg = fCtx.createLinearGradient(0, yOff, 0, yOff + 512);
+    fg.addColorStop(0.0, '#1a202a');
+    fg.addColorStop(1.0, '#0d1016');
+    fCtx.fillStyle = fg;
+    fCtx.fillRect(0, yOff, 1024, 512);
+
+    // Crisp silver-white StarFlyer leading-edge + top cap accent stripe
+    fCtx.strokeStyle = '#e8eef6';
+    fCtx.lineWidth = 18;
+    fCtx.beginPath();
+    if (!isStbd) {
+      fCtx.moveTo(1024 * 0.24, yOff + 512 * 0.85);
+      fCtx.lineTo(1024 * 0.77, yOff + 14);
+      fCtx.lineTo(1024 * 0.99, yOff + 14);
+    } else {
+      fCtx.moveTo(1024 * 0.76, yOff + 512 * 0.85);
+      fCtx.lineTo(1024 * 0.23, yOff + 14);
+      fCtx.lineTo(1024 * 0.01, yOff + 14);
+    }
+    fCtx.stroke();
+
+    const cx = isStbd ? 1024 * 0.34 : 1024 * 0.66;
+    const cy = yOff + 512 * 0.46;
+    drawSFMonogram(fCtx, cx, cy, 210, '#f4f7fb');
+    fCtx.restore();
+  }
+
+  // StarFlyer CFM LEAP-1A Nacelle: pure gloss white with black SF monogram on both flanks + red intake warning
+  const nacCanvas = document.createElement('canvas');
+  nacCanvas.width = 1024;
+  nacCanvas.height = 512;
+  const nCtx = nacCanvas.getContext('2d');
+  const ng = nCtx.createLinearGradient(0, 0, 1024, 0);
+  ng.addColorStop(0.0, '#f8fafd');
+  ng.addColorStop(0.55, '#eef3f8');
+  ng.addColorStop(1.0, '#dde4ec');
+  nCtx.fillStyle = ng;
+  nCtx.fillRect(0, 0, 1024, 512);
+  drawSFMonogram(nCtx, 420, 512 * 0.25, 130, '#141922');
+  drawSFMonogram(nCtx, 420, 512 * 0.75, 130, '#141922');
+
+  // StarFlyer Airbus Sharklet: sleek jet-black with crisp silver-white leading-edge trim!
+  const wlCanvas = document.createElement('canvas');
+  wlCanvas.width = 512;
+  wlCanvas.height = 512;
+  const wCtx = wlCanvas.getContext('2d');
+  wCtx.fillStyle = JET_BLACK;
+  wCtx.fillRect(0, 0, 512, 512);
+  wCtx.fillStyle = '#e8eef6';
+  wCtx.fillRect(0, 0, 72, 512);
+
+  return {
+    Fuselage: makeCanvasTexture(canvas, { linear: false, anisotropy: 16 }),
+    FuselageEmissive: makeCanvasTexture(emisCanvas, { linear: false, anisotropy: 16 }),
+    Fin: makeCanvasTexture(finCanvas, { linear: false, anisotropy: 12 }),
+    Nacelle: makeCanvasTexture(nacCanvas, { linear: false, anisotropy: 8 }),
+    Winglet: makeCanvasTexture(wlCanvas, { linear: false, anisotropy: 8 }),
+  };
+}
+
+/** Air China Boeing 747-8I (B-2487) 4K Double-Deck Livery matching User Reference Photo 2! */
+function paintParametricAirChinaB747Pack(phoenixRed) {
+  const W = 4096;
+  const H = 2048;
+  const HALF_H = H * 0.5;
+  const LENGTH = 76.25;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const emisCanvas = document.createElement('canvas');
+  emisCanvas.width = W;
+  emisCanvas.height = H;
+  const eCtx = emisCanvas.getContext('2d');
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, H);
+
+  const BLUE_MAIN = '#0b4ca0';
+  const BLUE_LIGHT = '#1b6dc8';
+
+  const drawSide = (yOff, isStarboard) => {
+    const sToX = (s) => (isStarboard ? (1.0 - s / LENGTH) * W : (s / LENGTH) * W);
+    const fracToY = (frac) => yOff + HALF_H * (1.0 - frac);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yOff, W, HALF_H);
+    ctx.clip();
+
+    // Crisp gloss white upper & soft silver-white belly
+    const fg = ctx.createLinearGradient(0, yOff, 0, yOff + HALF_H);
+    fg.addColorStop(0.00, '#fbfdff');
+    fg.addColorStop(0.55, '#f2f6fa');
+    fg.addColorStop(0.68, '#d4dce6');
+    fg.addColorStop(1.00, '#bcc6d2');
+    ctx.fillStyle = fg;
+    ctx.fillRect(0, yOff, W, HALF_H);
+
+    // Classic Air China twin cobalt-blue cheatlines running along main-deck equator & curving around nose tip!
+    ctx.fillStyle = BLUE_MAIN;
+    ctx.fillRect(0, fracToY(0.495), W, HALF_H * 0.028);
+    ctx.fillStyle = BLUE_LIGHT;
+    ctx.fillRect(0, fracToY(0.456), W, HALF_H * 0.015);
+
+    // Doors along main deck (L1..L5) + Upper deck exit
+    const drawDoor = (sCenter, wM, yBotFrac, yTopFrac) => {
+      const x0 = Math.min(sToX(sCenter - wM * 0.5), sToX(sCenter + wM * 0.5));
+      const x1 = Math.max(sToX(sCenter - wM * 0.5), sToX(sCenter + wM * 0.5));
+      const yTop = fracToY(yTopFrac);
+      const yBot = fracToY(yBotFrac);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(42, 54, 68, 0.58)';
+      ctx.lineWidth = 3.0;
+      ctx.beginPath();
+      ctx.roundRect(x0, yTop, x1 - x0, yBot - yTop, 11);
+      ctx.stroke();
+      ctx.restore();
+    };
+    for (const ds of [10.4, 21.6, 33.8, 47.4, 61.5]) drawDoor(ds, 1.05, 0.44, 0.62);
+    drawDoor(16.8, 0.90, 0.68, 0.80);
+
+    // Chinese Flag + "AIR CHINA" + Chinese calligraphy title on stretched 747-8I upper/mid fuselage!
+    ctx.save();
+    const flagX = isStarboard ? sToX(18.5) : sToX(15.2);
+    const flagY = fracToY(0.62);
+    ctx.fillStyle = '#de2910';
+    ctx.fillRect(flagX, flagY, 92, 60);
+    ctx.fillStyle = '#ffde00';
+    ctx.beginPath();
+    ctx.arc(flagX + 20, flagY + 20, 7, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#111827';
+    ctx.font = 'italic 900 84px "Segoe UI", Arial, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    const xTitle = isStarboard ? sToX(29.0) : sToX(18.2);
+    ctx.fillText('AIR CHINA', xTitle, fracToY(0.64));
+    ctx.font = '700 58px "Microsoft YaHei", "SimHei", sans-serif';
+    ctx.fillText('中国国际航空公司', xTitle + 465, fracToY(0.64));
+
+    ctx.font = '700 32px "Segoe UI", Arial, sans-serif';
+    ctx.fillStyle = '#1d2735';
+    ctx.textAlign = 'center';
+    ctx.fillText('B-2487', sToX(63.8), fracToY(0.55));
+    ctx.restore();
+
+    // Helper for crisp oval double-deck windows (albedo + warm golden night emissive!)
+    let wIdx = 0;
+    const drawWin = (sPos, yFrac, rx = 7.2, ry = 13.5) => {
+      const x = sToX(sPos);
+      const y = fracToY(yFrac);
+      ctx.fillStyle = '#152538';
+      ctx.beginPath();
+      ctx.roundRect(x - rx, y - ry, rx * 2, ry * 2, 6);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(130, 146, 166, 0.72)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+
+      const hVal = Math.abs(Math.sin((++wIdx) * 17.131 + (isStarboard ? 51.3 : 19.7)) * 43758.5453) % 1;
+      const a = hVal < 0.14 ? 0.12 : (0.76 + hVal * 0.24);
+      eCtx.fillStyle = `rgba(255, 224, 160, ${a.toFixed(3)})`;
+      eCtx.beginPath();
+      eCtx.roundRect(x - rx + 1.2, y - ry + 1.2, (rx - 1.2) * 2, (ry - 1.2) * 2, 5);
+      eCtx.fill();
+    };
+
+    // 1. Iconic Boeing 747-8I LOWER MAIN-DECK windows (from nose cone s=3.4 m all the way to s=59.8 m!)
+    for (let s = 3.6; s <= 9.2; s += 0.56) drawWin(s, 0.495);
+    for (let s = 11.6; s <= 20.4; s += 0.56) drawWin(s, 0.515);
+    for (let s = 22.8; s <= 32.6; s += 0.56) drawWin(s, 0.515);
+    for (let s = 35.2; s <= 46.2; s += 0.56) drawWin(s, 0.515);
+    for (let s = 48.6; s <= 60.2; s += 0.56) drawWin(s, 0.515);
+
+    // 2. Iconic Boeing 747-8I STRETCHED UPPER-DECK HUMP windows (s = 10.2 .. 28.0 m!)
+    for (let s = 10.4; s <= 15.2; s += 0.58) drawWin(s, 0.742, 6.8, 12.5);
+    for (let s = 17.4; s <= 22.8; s += 0.58) drawWin(s, 0.742, 6.8, 12.5);
+
+    ctx.restore();
+  };
+  drawSide(0, false);
+  drawSide(HALF_H, true);
+
+  return {
+    Fuselage: makeCanvasTexture(canvas, { linear: false, anisotropy: 16 }),
+    FuselageEmissive: makeCanvasTexture(emisCanvas, { linear: false, anisotropy: 16 }),
+    Fin: makeCanvasTexture(paintParametricAirChinaB737FinCanvas(phoenixRed), { linear: false, anisotropy: 12 }),
+    Nacelle: makeCanvasTexture(paintParametricAirChinaB737NacelleCanvas(), { linear: false, anisotropy: 8 }),
+  };
+}
+
+/** Lufthansa 100th Anniversary Boeing 747-8I (D-ABYN) 4K Double-Deck Livery matching User Reference Photo 1! */
+function paintParametricLufthansaB747Pack() {
+  const W = 4096;
+  const H = 2048;
+  const HALF_H = H * 0.5;
+  const LENGTH = 76.25;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const emisCanvas = document.createElement('canvas');
+  emisCanvas.width = W;
+  emisCanvas.height = H;
+  const eCtx = emisCanvas.getContext('2d');
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, H);
+
+  const LH_NAVY = '#0b1c3c';
+  const PURE_WHITE = '#f6f9fd';
+
+  const drawCraneCircle = (tCtx, cx, cy, r, color) => {
+    tCtx.save();
+    tCtx.translate(cx, cy);
+    tCtx.strokeStyle = color;
+    tCtx.fillStyle = color;
+    tCtx.lineWidth = r * 0.085;
+    tCtx.beginPath();
+    tCtx.arc(0, 0, r, 0, Math.PI * 2);
+    tCtx.stroke();
+    // Stylized flying Lufthansa crane silhouette
+    tCtx.beginPath();
+    tCtx.moveTo(-r * 0.72, -r * 0.14);
+    tCtx.lineTo(r * 0.05, -r * 0.02);
+    tCtx.lineTo(r * 0.68, -r * 0.34);
+    tCtx.lineTo(r * 0.42, 0.06 * r);
+    tCtx.lineTo(r * 0.64, r * 0.24);
+    tCtx.lineTo(r * 0.10, r * 0.20);
+    tCtx.lineTo(-r * 0.66, -r * 0.04);
+    tCtx.closePath();
+    tCtx.fill();
+    tCtx.restore();
+  };
+
+  const drawSide = (yOff, isStarboard) => {
+    const sToX = (s) => (isStarboard ? (1.0 - s / LENGTH) * W : (s / LENGTH) * W);
+    const fracToY = (frac) => yOff + HALF_H * (1.0 - frac);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yOff, W, HALF_H);
+    ctx.clip();
+
+    // Deep glossy Lufthansa midnight-blue fuselage
+    const bg = ctx.createLinearGradient(0, yOff, 0, yOff + HALF_H);
+    bg.addColorStop(0.00, '#10264e');
+    bg.addColorStop(0.55, LH_NAVY);
+    bg.addColorStop(1.00, '#071228');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, yOff, W, HALF_H);
+
+    // Bold sweeping white 100th-anniversary crane wing across upper deck & forward belly (matching Photo 1!)
+    ctx.fillStyle = PURE_WHITE;
+    ctx.beginPath();
+    ctx.moveTo(sToX(9.2), fracToY(0.76));
+    ctx.lineTo(sToX(30.5), fracToY(0.52));
+    ctx.lineTo(sToX(44.0), fracToY(0.28));
+    ctx.lineTo(sToX(22.0), fracToY(0.48));
+    ctx.closePath();
+    ctx.fill();
+
+    // Crisp "100" bold white commemorative typography behind the wing (matching D-ABYN!)
+    ctx.save();
+    ctx.fillStyle = 'rgba(235, 243, 252, 0.88)';
+    ctx.font = '900 220px "Segoe UI", Arial, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    ctx.fillText('100', sToX(44.5), fracToY(0.54));
+
+    ctx.fillStyle = '#f5f8fc';
+    ctx.font = '700 54px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('Lufthansa', sToX(14.5), fracToY(0.44));
+    ctx.font = '700 32px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('D-ABYN', sToX(57.2), fracToY(0.45));
+    ctx.restore();
+
+    let wIdx = 0;
+    const drawWin = (sPos, yFrac, rx = 7.2, ry = 13.5) => {
+      const x = sToX(sPos);
+      const y = fracToY(yFrac);
+      ctx.fillStyle = '#142438';
+      ctx.beginPath();
+      ctx.roundRect(x - rx, y - ry, rx * 2, ry * 2, 6);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(225, 236, 250, 0.78)';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+
+      const hVal = Math.abs(Math.sin((++wIdx) * 17.131 + (isStarboard ? 51.3 : 19.7)) * 43758.5453) % 1;
+      const a = hVal < 0.14 ? 0.12 : (0.76 + hVal * 0.24);
+      eCtx.fillStyle = `rgba(255, 224, 160, ${a.toFixed(3)})`;
+      eCtx.beginPath();
+      eCtx.roundRect(x - rx + 1.2, y - ry + 1.2, (rx - 1.2) * 2, (ry - 1.2) * 2, 5);
+      eCtx.fill();
+    };
+    for (let s = 3.6; s <= 9.2; s += 0.56) drawWin(s, 0.495);
+    for (let s = 11.6; s <= 20.4; s += 0.56) drawWin(s, 0.515);
+    for (let s = 22.8; s <= 32.6; s += 0.56) drawWin(s, 0.515);
+    for (let s = 35.2; s <= 46.2; s += 0.56) drawWin(s, 0.515);
+    for (let s = 48.6; s <= 60.2; s += 0.56) drawWin(s, 0.515);
+    for (let s = 10.4; s <= 15.2; s += 0.58) drawWin(s, 0.742, 6.8, 12.5);
+    for (let s = 17.4; s <= 22.8; s += 0.58) drawWin(s, 0.742, 6.8, 12.5);
+
+    ctx.restore();
+  };
+  drawSide(0, false);
+  drawSide(HALF_H, true);
+
+  const finCanvas = document.createElement('canvas');
+  finCanvas.width = 1024;
+  finCanvas.height = 1024;
+  const fCtx = finCanvas.getContext('2d');
+  fCtx.fillStyle = LH_NAVY;
+  fCtx.fillRect(0, 0, 1024, 1024);
+  for (const [yOff, isStbd] of [[0, false], [512, true]]) {
+    const cx = isStbd ? 1024 * 0.34 : 1024 * 0.66;
+    const cy = yOff + 512 * 0.52;
+    drawCraneCircle(fCtx, cx, cy, 138, PURE_WHITE);
+  }
+
+  return {
+    Fuselage: makeCanvasTexture(canvas, { linear: false, anisotropy: 16 }),
+    FuselageEmissive: makeCanvasTexture(emisCanvas, { linear: false, anisotropy: 16 }),
+    Fin: makeCanvasTexture(finCanvas, { linear: false, anisotropy: 12 }),
+    Nacelle: makeCanvasTexture(paintParametricAirChinaB737NacelleCanvas(), { linear: false, anisotropy: 8 }),
+  };
+}
+
+/** Korean Air New 2025 Livery Airbus A350-900 (HL8598) 4K Day/Night Livery matching User Reference Photos! */
+function paintParametricKoreanAirA350Pack() {
+  const W = 4096;
+  const H = 2048;
+  const HALF_H = H * 0.5;
+  const LENGTH = 66.80;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const emisCanvas = document.createElement('canvas');
+  emisCanvas.width = W;
+  emisCanvas.height = H;
+  const eCtx = emisCanvas.getContext('2d');
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, H);
+
+  const KA_SKY = '#3ab4e6';
+  const KA_SKY_TOP = '#4cc4f2';
+  const KA_SKY_DEEP = '#2499cf';
+  const KA_NAVY = '#0c2356';
+  const KA_WHITE = '#f1f5fa';
+
+  // Modern minimalist 2025 Korean Air single-tone dark-navy Taegeuk swirl emblem
+  const drawKoreanTaegeuk = (tCtx, cx, cy, r, color) => {
+    tCtx.save();
+    tCtx.translate(cx, cy);
+    tCtx.strokeStyle = color;
+    tCtx.fillStyle = color;
+    tCtx.lineWidth = r * 0.145;
+    tCtx.lineCap = 'round';
+    // Outer open crescent arcs
+    tCtx.beginPath();
+    tCtx.arc(0, 0, r * 0.88, -Math.PI * 0.78, Math.PI * 0.16);
+    tCtx.stroke();
+    tCtx.beginPath();
+    tCtx.arc(0, 0, r * 0.88, Math.PI * 0.22, Math.PI * 1.16);
+    tCtx.stroke();
+    // Signature central S-wave flowing seamlessly across diameter
+    tCtx.lineWidth = r * 0.165;
+    tCtx.beginPath();
+    tCtx.moveTo(-r * 0.84, r * 0.16);
+    tCtx.bezierCurveTo(-r * 0.42, r * 0.62, -r * 0.04, r * 0.28, 0, 0);
+    tCtx.bezierCurveTo(r * 0.04, -r * 0.28, r * 0.42, -r * 0.62, r * 0.84, -r * 0.16);
+    tCtx.stroke();
+    tCtx.restore();
+  };
+
+  const drawSide = (yOff, isStarboard) => {
+    const sToX = (s) => (isStarboard ? (1.0 - s / LENGTH) * W : (s / LENGTH) * W);
+    const fracToY = (frac) => yOff + HALF_H * (1.0 - frac);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yOff, W, HALF_H);
+    ctx.clip();
+
+    // 1. Vibrant Korean Air Metallic Sky-Blue Upper Fuselage
+    const skyGrad = ctx.createLinearGradient(0, yOff, 0, yOff + HALF_H);
+    skyGrad.addColorStop(0.00, KA_SKY_TOP);
+    skyGrad.addColorStop(0.55, KA_SKY);
+    skyGrad.addColorStop(1.00, KA_SKY_DEEP);
+    ctx.fillStyle = skyGrad;
+    ctx.fillRect(0, yOff, W, HALF_H);
+
+    // 2. Signature Flowing White Lower Belly Cheatline (matching HL8598 & HL8746!)
+    //    Curves gently up from beneath the blue nose tip, runs crisp along lower belly, sweeps cleanly up tailcone!
+    ctx.fillStyle = KA_WHITE;
+    ctx.beginPath();
+    ctx.moveTo(sToX(2.0), fracToY(0.24));
+    ctx.quadraticCurveTo(sToX(6.5), fracToY(0.31), sToX(16.0), fracToY(0.32));
+    ctx.lineTo(sToX(44.5), fracToY(0.32));
+    ctx.quadraticCurveTo(sToX(54.0), fracToY(0.34), sToX(66.8), fracToY(0.46));
+    ctx.lineTo(sToX(66.8), yOff + HALF_H);
+    ctx.lineTo(sToX(0.0), yOff + HALF_H);
+    ctx.closePath();
+    ctx.fill();
+
+    // 3. Bold Modern Dark-Navy "KOREAN" Billboard Wordmark (exact HL8598 position s = 8.2..22.5 m!)
+    ctx.save();
+    ctx.fillStyle = KA_NAVY;
+    ctx.font = '700 132px "Segoe UI", "Montserrat", Arial, sans-serif';
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    const xK = sToX(15.2);
+    const yK = fracToY(0.56);
+    ctx.fillText('K O R E A N', xK, yK);
+    ctx.restore();
+
+    // 4. Crisp 4K A350-900 Large Oval Cabin Windows + 4 Pairs of Airbus Doors + Pixel-Aligned Night Emissive
+    let wIdx = 0;
+    const drawWin = (sPos) => {
+      const x = sToX(sPos);
+      const y = fracToY(0.535);
+      const rx = 7.2;
+      const ry = 13.0;
+      ctx.fillStyle = '#0e1d30';
+      ctx.beginPath();
+      ctx.roundRect(x - rx, y - ry, rx * 2, ry * 2, 6);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(218, 236, 250, 0.85)';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+
+      const hVal = Math.abs(Math.sin((++wIdx) * 19.31 + (isStarboard ? 47.1 : 13.7)) * 43758.5453) % 1;
+      const a = hVal < 0.14 ? 0.12 : (0.76 + hVal * 0.24);
+      eCtx.fillStyle = `rgba(255, 224, 162, ${a.toFixed(3)})`;
+      eCtx.beginPath();
+      eCtx.roundRect(x - rx + 1.2, y - ry + 1.2, (rx - 1.2) * 2, (ry - 1.2) * 2, 5);
+      eCtx.fill();
+    };
+    for (let s = 7.6; s <= 17.6; s += 0.62) drawWin(s);
+    for (let s = 20.6; s <= 35.8; s += 0.62) drawWin(s);
+    for (let s = 38.8; s <= 49.6; s += 0.62) drawWin(s);
+
+    // 4 Authentic Airbus A350-900 Cabin Doors (white outline matching HL8598!)
+    for (const sDoor of [5.95, 19.1, 37.3, 51.2]) {
+      const dx = sToX(sDoor);
+      const dy = fracToY(0.545);
+      ctx.strokeStyle = 'rgba(235, 246, 255, 0.86)';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.roundRect(dx - 28, dy - 60, 56, 120, 12);
+      ctx.stroke();
+      // Door porthole
+      ctx.fillStyle = '#0e1d30';
+      ctx.beginPath();
+      ctx.roundRect(dx - 5.5, dy - 28, 11, 18, 4);
+      ctx.fill();
+      eCtx.fillStyle = 'rgba(255, 224, 162, 0.72)';
+      eCtx.beginPath();
+      eCtx.roundRect(dx - 4.5, dy - 27, 9, 16, 3);
+      eCtx.fill();
+    }
+
+    // Registration "HL8598" + "AIRBUS A350-900" near aft Door 4 (exact HL8598 placement!)
+    ctx.save();
+    ctx.fillStyle = KA_NAVY;
+    ctx.font = '700 28px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('HL8598', sToX(49.2), fracToY(0.615));
+    ctx.font = '600 17px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('AIRBUS A350-900', sToX(48.8), fracToY(0.455));
+    ctx.restore();
+
+    ctx.restore();
+  };
+  drawSide(0, false);
+  drawSide(HALF_H, true);
+
+  // Slender A350 Vertical Stabilizer in Korean Air Sky Blue + Modern Dark-Navy Taegeuk Emblem!
+  const finCanvas = document.createElement('canvas');
+  finCanvas.width = 1024;
+  finCanvas.height = 1024;
+  const fCtx = finCanvas.getContext('2d');
+  const finGrad = fCtx.createLinearGradient(0, 0, 0, 1024);
+  finGrad.addColorStop(0.0, KA_SKY_TOP);
+  finGrad.addColorStop(1.0, KA_SKY_DEEP);
+  fCtx.fillStyle = finGrad;
+  fCtx.fillRect(0, 0, 1024, 1024);
+  for (const [yOff, isStbd] of [[0, false], [512, true]]) {
+    const cx = isStbd ? 1024 * 0.42 : 1024 * 0.58;
+    const cy = yOff + 512 * 0.50;
+    drawKoreanTaegeuk(fCtx, cx, cy, 128, KA_NAVY);
+  }
+
+  // Crisp White Rolls-Royce Trent XWB-84 Nacelles with Korean Air Taegeuk Emblem on both sides!
+  const nacCanvas = document.createElement('canvas');
+  nacCanvas.width = 1024;
+  nacCanvas.height = 512;
+  const nCtx = nacCanvas.getContext('2d');
+  nCtx.fillStyle = KA_WHITE;
+  nCtx.fillRect(0, 0, 1024, 512);
+  drawKoreanTaegeuk(nCtx, 420, 128, 48, KA_NAVY);
+  drawKoreanTaegeuk(nCtx, 420, 384, 48, KA_NAVY);
+
+  // Curved A350 Scimitar Winglet in Korean Air Sky Blue + Crisp White Outer Blend + Taegeuk!
+  const wlCanvas = document.createElement('canvas');
+  wlCanvas.width = 512;
+  wlCanvas.height = 512;
+  const wCtx = wlCanvas.getContext('2d');
+  const wlGrad = wCtx.createLinearGradient(0, 512, 0, 0);
+  wlGrad.addColorStop(0.00, KA_WHITE);
+  wlGrad.addColorStop(0.28, KA_WHITE);
+  wlGrad.addColorStop(0.32, KA_SKY);
+  wlGrad.addColorStop(1.00, KA_SKY_TOP);
+  wCtx.fillStyle = wlGrad;
+  wCtx.fillRect(0, 0, 512, 512);
+  drawKoreanTaegeuk(wCtx, 275, 220, 62, KA_NAVY);
+
+  return {
+    Fuselage: makeCanvasTexture(canvas, { linear: false, anisotropy: 16 }),
+    FuselageEmissive: makeCanvasTexture(emisCanvas, { linear: false, anisotropy: 16 }),
+    Fin: makeCanvasTexture(finCanvas, { linear: false, anisotropy: 12 }),
+    Nacelle: makeCanvasTexture(nacCanvas, { linear: false, anisotropy: 8 }),
+    Winglet: makeCanvasTexture(wlCanvas, { linear: false, anisotropy: 8 }),
+  };
+}
+
+/** China Southern Airlines Airbus A350-900 (B-308T) 4K Day/Night Parametric Livery */
+function paintParametricChinaSouthernA350Pack(kapokImg) {
+  const W = 4096;
+  const H = 2048;
+  const HALF_H = H * 0.5;
+  const LENGTH = 66.80;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const emisCanvas = document.createElement('canvas');
+  emisCanvas.width = W;
+  emisCanvas.height = H;
+  const eCtx = emisCanvas.getContext('2d');
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, H);
+
+  const WHITE = '#f4f7fb';
+  const CSN_BLUE = '#008fd5';
+  const CSN_BLUE_DEEP = '#006ca8';
+  const CSN_RED = '#e51937';
+  const CSN_NAVY = '#00245d';
+
+  const drawSide = (yOff, isStarboard) => {
+    const sToX = (s) => (isStarboard ? (1.0 - s / LENGTH) * W : (s / LENGTH) * W);
+    const fracToY = (frac) => yOff + HALF_H * (1.0 - frac);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yOff, W, HALF_H);
+    ctx.clip();
+
+    ctx.fillStyle = WHITE;
+    ctx.fillRect(0, yOff, W, HALF_H);
+
+    // Classic China Southern Azure Blue Lower Fuselage + Crimson Red Cheatline
+    const bg = ctx.createLinearGradient(0, fracToY(0.42), 0, yOff + HALF_H);
+    bg.addColorStop(0.0, CSN_BLUE);
+    bg.addColorStop(1.0, CSN_BLUE_DEEP);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, fracToY(0.415), W, yOff + HALF_H - fracToY(0.415));
+
+    ctx.fillStyle = CSN_RED;
+    ctx.fillRect(0, fracToY(0.455), W, fracToY(0.428) - fracToY(0.455));
+
+    ctx.save();
+    ctx.fillStyle = CSN_NAVY;
+    ctx.font = '700 66px "Segoe UI", "Microsoft YaHei", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('CHINA SOUTHERN', sToX(16.8), fracToY(0.64));
+    ctx.font = '700 28px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('B-308T', sToX(49.2), fracToY(0.61));
+    ctx.restore();
+
+    let wIdx = 0;
+    const drawWin = (sPos) => {
+      const x = sToX(sPos);
+      const y = fracToY(0.535);
+      const rx = 7.2;
+      const ry = 13.0;
+      ctx.fillStyle = '#0e1d30';
+      ctx.beginPath();
+      ctx.roundRect(x - rx, y - ry, rx * 2, ry * 2, 6);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(180, 194, 212, 0.85)';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+
+      const hVal = Math.abs(Math.sin((++wIdx) * 19.31 + (isStarboard ? 47.1 : 13.7)) * 43758.5453) % 1;
+      const a = hVal < 0.14 ? 0.12 : (0.76 + hVal * 0.24);
+      eCtx.fillStyle = `rgba(255, 224, 162, ${a.toFixed(3)})`;
+      eCtx.beginPath();
+      eCtx.roundRect(x - rx + 1.2, y - ry + 1.2, (rx - 1.2) * 2, (ry - 1.2) * 2, 5);
+      eCtx.fill();
+    };
+    for (let s = 7.6; s <= 17.6; s += 0.62) drawWin(s);
+    for (let s = 20.6; s <= 35.8; s += 0.62) drawWin(s);
+    for (let s = 38.8; s <= 49.6; s += 0.62) drawWin(s);
+
+    for (const sDoor of [5.95, 19.1, 37.3, 51.2]) {
+      const dx = sToX(sDoor);
+      const dy = fracToY(0.545);
+      ctx.strokeStyle = 'rgba(46, 58, 76, 0.72)';
+      ctx.lineWidth = 3.0;
+      ctx.beginPath();
+      ctx.roundRect(dx - 28, dy - 60, 56, 120, 12);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  };
+  drawSide(0, false);
+  drawSide(HALF_H, true);
+
+  const finCanvas = document.createElement('canvas');
+  finCanvas.width = 1024;
+  finCanvas.height = 1024;
+  const fCtx = finCanvas.getContext('2d');
+  fCtx.fillStyle = CSN_BLUE;
+  fCtx.fillRect(0, 0, 1024, 1024);
+  if (kapokImg) {
+    for (const [yOff, isStbd] of [[0, false], [512, true]]) {
+      fCtx.save();
+      const cx = isStbd ? 1024 * 0.42 : 1024 * 0.58;
+      const cy = yOff + 512 * 0.52;
+      fCtx.translate(cx, cy);
+      if (isStbd) fCtx.scale(-1, 1);
+      fCtx.drawImage(kapokImg, -145, -145, 290, 290);
+      fCtx.restore();
+    }
+  }
+
+  const nacCanvas = document.createElement('canvas');
+  nacCanvas.width = 1024;
+  nacCanvas.height = 512;
+  const nCtx = nacCanvas.getContext('2d');
+  nCtx.fillStyle = CSN_BLUE;
+  nCtx.fillRect(0, 0, 1024, 512);
+
+  const wlCanvas = document.createElement('canvas');
+  wlCanvas.width = 512;
+  wlCanvas.height = 512;
+  const wCtx = wlCanvas.getContext('2d');
+  wCtx.fillStyle = CSN_BLUE;
+  wCtx.fillRect(0, 0, 512, 512);
+  if (kapokImg) {
+    wCtx.drawImage(kapokImg, 176, 130, 160, 160);
+  }
+
+  return {
+    Fuselage: makeCanvasTexture(canvas, { linear: false, anisotropy: 16 }),
+    FuselageEmissive: makeCanvasTexture(emisCanvas, { linear: false, anisotropy: 16 }),
+    Fin: makeCanvasTexture(finCanvas, { linear: false, anisotropy: 12 }),
+    Nacelle: makeCanvasTexture(nacCanvas, { linear: false, anisotropy: 8 }),
+    Winglet: makeCanvasTexture(wlCanvas, { linear: false, anisotropy: 8 }),
+  };
+}
+
+/** Qatar Airways Airbus A380-800 (A7-APA) 4K Full-Length Double-Deck Day/Night Livery */
+function paintParametricQatarA380Pack(oryxSilver, oryxBurgundy) {
+  const W = 4096;
+  const H = 2048;
+  const HALF_H = H * 0.5;
+  const LENGTH = 72.72;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const emisCanvas = document.createElement('canvas');
+  emisCanvas.width = W;
+  emisCanvas.height = H;
+  const eCtx = emisCanvas.getContext('2d');
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, H);
+
+  const QR_SILVER_TOP = '#dde3ea';
+  const QR_SILVER_MID = '#cfd6df';
+  const QR_SILVER_BOT = '#b9c2ce';
+  const QR_BURGUNDY = '#5c0632';
+  const QR_BURGUNDY_DARK = '#440324';
+
+  const drawSide = (yOff, isStarboard) => {
+    const sToX = (s) => (isStarboard ? (1.0 - s / LENGTH) * W : (s / LENGTH) * W);
+    const fracToY = (frac) => yOff + HALF_H * (1.0 - frac);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yOff, W, HALF_H);
+    ctx.clip();
+
+    // Signature Qatar Airways metallic pearl-silver full double-deck fuselage
+    const bg = ctx.createLinearGradient(0, yOff, 0, yOff + HALF_H);
+    bg.addColorStop(0.00, QR_SILVER_TOP);
+    bg.addColorStop(0.55, QR_SILVER_MID);
+    bg.addColorStop(1.00, QR_SILVER_BOT);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, yOff, W, HALF_H);
+
+    // Sweeping Qatar Burgundy aft fuselage swoosh rising into the towering vertical fin!
+    ctx.fillStyle = QR_BURGUNDY;
+    ctx.beginPath();
+    ctx.moveTo(sToX(52.0), yOff);
+    ctx.lineTo(sToX(72.72), yOff);
+    ctx.lineTo(sToX(72.72), fracToY(0.46));
+    ctx.quadraticCurveTo(sToX(61.0), fracToY(0.48), sToX(52.0), yOff);
+    ctx.closePath();
+    ctx.fill();
+
+    // Bold Burgundy "QATAR" billboard between the two decks (exact A380-800 placement!)
+    ctx.save();
+    ctx.fillStyle = QR_BURGUNDY;
+    ctx.font = '700 132px "Segoe UI", Arial, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('QATAR', sToX(18.5), fracToY(0.565));
+    ctx.font = '700 28px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('A7-APA', sToX(55.0), fracToY(0.425));
+    ctx.restore();
+
+    // Full-Length Double-Deck 4K Cabin Windows (Main Deck @ frac 0.445 + Upper Deck @ frac 0.675!)
+    let wIdx = 0;
+    const drawWin = (sPos, yFrac, rx = 6.8, ry = 12.2) => {
+      const x = sToX(sPos);
+      const y = fracToY(yFrac);
+      ctx.fillStyle = '#0e1d30';
+      ctx.beginPath();
+      ctx.roundRect(x - rx, y - ry, rx * 2, ry * 2, 5.5);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(220, 232, 245, 0.85)';
+      ctx.lineWidth = 1.9;
+      ctx.stroke();
+
+      const hVal = Math.abs(Math.sin((++wIdx) * 18.73 + (isStarboard ? 53.7 : 17.3)) * 43758.5453) % 1;
+      const a = hVal < 0.14 ? 0.12 : (0.76 + hVal * 0.24);
+      eCtx.fillStyle = `rgba(255, 224, 162, ${a.toFixed(3)})`;
+      eCtx.beginPath();
+      eCtx.roundRect(x - rx + 1.1, y - ry + 1.1, (rx - 1.1) * 2, (ry - 1.1) * 2, 4.5);
+      eCtx.fill();
+    };
+    // Main Deck windows (5 door sections across 72.72 m fuselage)
+    for (let s = 8.4; s <= 16.4; s += 0.60) drawWin(s, 0.445);
+    for (let s = 19.6; s <= 31.6; s += 0.60) drawWin(s, 0.445);
+    for (let s = 34.8; s <= 45.2; s += 0.60) drawWin(s, 0.445);
+    for (let s = 48.2; s <= 57.6; s += 0.60) drawWin(s, 0.445);
+    // Full-Length Upper Deck windows (extending all the way from s=11.5 to s=54.5 m!)
+    for (let s = 11.6; s <= 21.8; s += 0.62) drawWin(s, 0.675, 6.4, 11.4);
+    for (let s = 25.0; s <= 39.2; s += 0.62) drawWin(s, 0.675, 6.4, 11.4);
+    for (let s = 42.4; s <= 54.4; s += 0.62) drawWin(s, 0.675, 6.4, 11.4);
+
+    // Double-deck Airbus doors (5 main deck + 3 upper deck)
+    ctx.strokeStyle = 'rgba(42, 54, 72, 0.72)';
+    ctx.lineWidth = 2.8;
+    for (const sD of [6.8, 18.0, 33.2, 46.7, 59.2]) {
+      const dx = sToX(sD);
+      const dy = fracToY(0.450);
+      ctx.beginPath();
+      ctx.roundRect(dx - 24, dy - 52, 48, 104, 10);
+      ctx.stroke();
+    }
+    for (const sU of [23.4, 40.8, 56.0]) {
+      const dx = sToX(sU);
+      const dy = fracToY(0.678);
+      ctx.beginPath();
+      ctx.roundRect(dx - 22, dy - 48, 44, 96, 10);
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  };
+  drawSide(0, false);
+  drawSide(HALF_H, true);
+
+  // Towering 24.09 m Burgundy Vertical Tail with Official Silver Qatar Oryx!
+  const finCanvas = document.createElement('canvas');
+  finCanvas.width = 1024;
+  finCanvas.height = 1024;
+  const fCtx = finCanvas.getContext('2d');
+  const fg = fCtx.createLinearGradient(0, 0, 0, 1024);
+  fg.addColorStop(0.0, QR_BURGUNDY);
+  fg.addColorStop(1.0, QR_BURGUNDY_DARK);
+  fCtx.fillStyle = fg;
+  fCtx.fillRect(0, 0, 1024, 1024);
+  if (oryxSilver) {
+    for (const [yOff, isStbd] of [[0, false], [512, true]]) {
+      fCtx.save();
+      const cx = isStbd ? 1024 * 0.42 : 1024 * 0.58;
+      const cy = yOff + 512 * 0.52;
+      fCtx.translate(cx, cy);
+      if (isStbd) fCtx.scale(-1, 1);
+      fCtx.drawImage(oryxSilver, -190, -190, 380, 380);
+      fCtx.restore();
+    }
+  }
+
+  // Pearl-Silver Rolls-Royce Trent 900 Nacelles with Burgundy Oryx Emblem!
+  const nacCanvas = document.createElement('canvas');
+  nacCanvas.width = 1024;
+  nacCanvas.height = 512;
+  const nCtx = nacCanvas.getContext('2d');
+  nCtx.fillStyle = QR_SILVER_TOP;
+  nCtx.fillRect(0, 0, 1024, 512);
+  if (oryxBurgundy) {
+    nCtx.drawImage(oryxBurgundy, 360, 72, 120, 120);
+    nCtx.drawImage(oryxBurgundy, 360, 328, 120, 120);
+  }
+
+  // Burgundy Arrowhead Wingtip Fences
+  const wlCanvas = document.createElement('canvas');
+  wlCanvas.width = 512;
+  wlCanvas.height = 512;
+  const wCtx = wlCanvas.getContext('2d');
+  wCtx.fillStyle = QR_BURGUNDY;
+  wCtx.fillRect(0, 0, 512, 512);
+
+  return {
+    Fuselage: makeCanvasTexture(canvas, { linear: false, anisotropy: 16 }),
+    FuselageEmissive: makeCanvasTexture(emisCanvas, { linear: false, anisotropy: 16 }),
+    Fin: makeCanvasTexture(finCanvas, { linear: false, anisotropy: 12 }),
+    Nacelle: makeCanvasTexture(nacCanvas, { linear: false, anisotropy: 8 }),
+    Winglet: makeCanvasTexture(wlCanvas, { linear: false, anisotropy: 8 }),
+  };
+}
+
+/** Japan Air Self-Defense Force Government Airbus A380-800 (0001) 4K Livery matching User Mt. Fuji Photo! */
+function paintParametricJapanA380Pack() {
+  const W = 4096;
+  const H = 2048;
+  const HALF_H = H * 0.5;
+  const LENGTH = 72.72;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const emisCanvas = document.createElement('canvas');
+  emisCanvas.width = W;
+  emisCanvas.height = H;
+  const eCtx = emisCanvas.getContext('2d');
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, W, H);
+
+  const WHITE = '#f6f9fd';
+  const JP_RED = '#c8102e';
+  const JP_NAVY = '#0b1e48';
+
+  const drawSide = (yOff, isStarboard) => {
+    const sToX = (s) => (isStarboard ? (1.0 - s / LENGTH) * W : (s / LENGTH) * W);
+    const fracToY = (frac) => yOff + HALF_H * (1.0 - frac);
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, yOff, W, HALF_H);
+    ctx.clip();
+
+    ctx.fillStyle = WHITE;
+    ctx.fillRect(0, yOff, W, HALF_H);
+
+    // Sweeping Japanese Government Crimson-Red Ribbon Wave (matching Mt. Fuji A380 photo!)
+    ctx.fillStyle = JP_RED;
+    ctx.beginPath();
+    ctx.moveTo(sToX(7.5), fracToY(0.32));
+    ctx.bezierCurveTo(sToX(22.0), fracToY(0.42), sToX(34.0), fracToY(0.56), sToX(44.5), fracToY(0.54));
+    ctx.bezierCurveTo(sToX(52.0), fracToY(0.51), sToX(58.0), fracToY(0.34), sToX(64.5), fracToY(0.24));
+    ctx.lineTo(sToX(61.5), fracToY(0.24));
+    ctx.bezierCurveTo(sToX(55.0), fracToY(0.36), sToX(49.0), fracToY(0.46), sToX(42.0), fracToY(0.49));
+    ctx.bezierCurveTo(sToX(31.0), fracToY(0.50), sToX(20.0), fracToY(0.36), sToX(7.5), fracToY(0.32));
+    ctx.closePath();
+    ctx.fill();
+
+    // Bold Serif "JAPAN" + Japanese Flag + "JAPAN AIR SELF-DEFENSE FORCE 0001"
+    ctx.save();
+    ctx.fillStyle = JP_NAVY;
+    ctx.font = '700 138px Georgia, "Times New Roman", serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('JAPAN', sToX(18.5), fracToY(0.565));
+
+    // Small Japanese Flag beside JAPAN wordmark
+    const fx = sToX(26.0);
+    const fy = fracToY(0.565);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(fx - 26, fy - 17, 52, 34);
+    ctx.strokeStyle = 'rgba(0,0,0,0.18)';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(fx - 26, fy - 17, 52, 34);
+    ctx.fillStyle = JP_RED;
+    ctx.beginPath();
+    ctx.arc(fx, fy, 10.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = JP_NAVY;
+    ctx.font = '700 22px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('JAPAN AIR SELF-DEFENSE FORCE', sToX(55.0), fracToY(0.48));
+    ctx.font = '700 32px "Segoe UI", Arial, sans-serif';
+    ctx.fillText('0001', sToX(55.5), fracToY(0.42));
+    ctx.restore();
+
+    let wIdx = 0;
+    const drawWin = (sPos, yFrac, rx = 6.8, ry = 12.2) => {
+      const x = sToX(sPos);
+      const y = fracToY(yFrac);
+      ctx.fillStyle = '#122238';
+      ctx.beginPath();
+      ctx.roundRect(x - rx, y - ry, rx * 2, ry * 2, 5.5);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(180, 194, 212, 0.85)';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      const hVal = Math.abs(Math.sin((++wIdx) * 18.73 + (isStarboard ? 53.7 : 17.3)) * 43758.5453) % 1;
+      const a = hVal < 0.14 ? 0.12 : (0.76 + hVal * 0.24);
+      eCtx.fillStyle = `rgba(255, 224, 162, ${a.toFixed(3)})`;
+      eCtx.beginPath();
+      eCtx.roundRect(x - rx + 1.1, y - ry + 1.1, (rx - 1.1) * 2, (ry - 1.1) * 2, 4.5);
+      eCtx.fill();
+    };
+    for (let s = 8.4; s <= 16.4; s += 0.60) drawWin(s, 0.445);
+    for (let s = 19.6; s <= 31.6; s += 0.60) drawWin(s, 0.445);
+    for (let s = 34.8; s <= 45.2; s += 0.60) drawWin(s, 0.445);
+    for (let s = 48.2; s <= 57.6; s += 0.60) drawWin(s, 0.445);
+    for (let s = 11.6; s <= 21.8; s += 0.62) drawWin(s, 0.675, 6.4, 11.4);
+    for (let s = 25.0; s <= 39.2; s += 0.62) drawWin(s, 0.675, 6.4, 11.4);
+    for (let s = 42.4; s <= 54.4; s += 0.62) drawWin(s, 0.675, 6.4, 11.4);
+
+    ctx.restore();
+  };
+  drawSide(0, false);
+  drawSide(HALF_H, true);
+
+  // Towering Porcelain-White Vertical Tail with Crisp Crimson Rising Sun Roundel!
+  const finCanvas = document.createElement('canvas');
+  finCanvas.width = 1024;
+  finCanvas.height = 1024;
+  const fCtx = finCanvas.getContext('2d');
+  fCtx.fillStyle = WHITE;
+  fCtx.fillRect(0, 0, 1024, 1024);
+  for (const [yOff, isStbd] of [[0, false], [512, true]]) {
+    const cx = isStbd ? 1024 * 0.42 : 1024 * 0.58;
+    const cy = yOff + 512 * 0.52;
+    fCtx.fillStyle = JP_RED;
+    fCtx.beginPath();
+    fCtx.arc(cx, cy, 132, 0, Math.PI * 2);
+    fCtx.fill();
+  }
+
+  const nacCanvas = document.createElement('canvas');
+  nacCanvas.width = 1024;
+  nacCanvas.height = 512;
+  const nCtx = nacCanvas.getContext('2d');
+  nCtx.fillStyle = WHITE;
+  nCtx.fillRect(0, 0, 1024, 512);
+
+  const wlCanvas = document.createElement('canvas');
+  wlCanvas.width = 512;
+  wlCanvas.height = 512;
+  const wCtx = wlCanvas.getContext('2d');
+  wCtx.fillStyle = WHITE;
+  wCtx.fillRect(0, 0, 512, 512);
+
+  return {
+    Fuselage: makeCanvasTexture(canvas, { linear: false, anisotropy: 16 }),
+    FuselageEmissive: makeCanvasTexture(emisCanvas, { linear: false, anisotropy: 16 }),
+    Fin: makeCanvasTexture(finCanvas, { linear: false, anisotropy: 12 }),
+    Nacelle: makeCanvasTexture(nacCanvas, { linear: false, anisotropy: 8 }),
+    Winglet: makeCanvasTexture(wlCanvas, { linear: false, anisotropy: 8 }),
+  };
+}
+
+/**
+ * Extensible Hot-Swappable Airline Livery Registry for Blender Parametric HQ Airframes.
+ * Adding any new airline to the Settings Menu only requires adding an entry here and calling
+ * `applyParametricLivery(root, aircraftId, liveryId, { envMap })` — zero GLB reload!
+ */
+export const PARAMETRIC_LIVERIES = {
+  B787: {
+    american: {
+      id: 'american',
+      airlineCn: '美国航空',
+      airlineEn: 'American Airlines',
+      registration: 'N800AN',
+      fuselagePbr: { roughness: 0.27, metalness: 0.26, clearcoat: 0.42, envMapIntensity: 0.56 },
+      finPbr: { roughness: 0.25, metalness: 0.20, clearcoat: 0.40, envMapIntensity: 0.52 },
+      nacellePbr: { roughness: 0.25, metalness: 0.28, clearcoat: 0.42, envMapIntensity: 0.58 },
+      async buildTextures() {
+        const aaSymbol = await getProcessedEmblem('aa_symbol', aaFlightSymbolUrl, 'aa_symbol');
+        const { albedoCanvas, emissiveCanvas } = paintParametricAAFuselageCanvas(aaSymbol);
+        return {
+          Fuselage: makeCanvasTexture(albedoCanvas, { linear: false, anisotropy: 16 }),
+          FuselageEmissive: makeCanvasTexture(emissiveCanvas, { linear: false, anisotropy: 16 }),
+          Fin: makeCanvasTexture(paintParametricAAFinCanvas(), { linear: false, anisotropy: 12 }),
+          Nacelle: makeCanvasTexture(paintParametricAANacelleCanvas(), { linear: false, anisotropy: 8 }),
+        };
+      },
+    },
+  },
+  B747: {
+    airchina: {
+      id: 'airchina',
+      airlineCn: '中国国际航空',
+      airlineEn: 'Air China',
+      registration: 'B-2487',
+      fuselagePbr: { roughness: 0.25, metalness: 0.14, clearcoat: 0.44, envMapIntensity: 0.54 },
+      finPbr: { roughness: 0.25, metalness: 0.14, clearcoat: 0.40, envMapIntensity: 0.52 },
+      nacellePbr: { roughness: 0.24, metalness: 0.18, clearcoat: 0.42, envMapIntensity: 0.55 },
+      async buildTextures() {
+        const phoenixRed = await getProcessedEmblem('air_china_phoenix_red', airChinaPhoenixUrl, 'air_china_red', [230, 0, 18]);
+        return paintParametricAirChinaB747Pack(phoenixRed);
+      },
+    },
+    lufthansa: {
+      id: 'lufthansa',
+      airlineCn: '汉莎航空 100周年',
+      airlineEn: 'Lufthansa 100 Years',
+      registration: 'D-ABYN',
+      fuselagePbr: { roughness: 0.22, metalness: 0.20, clearcoat: 0.52, envMapIntensity: 0.58 },
+      finPbr: { roughness: 0.22, metalness: 0.20, clearcoat: 0.50, envMapIntensity: 0.56 },
+      nacellePbr: { roughness: 0.24, metalness: 0.18, clearcoat: 0.42, envMapIntensity: 0.55 },
+      async buildTextures() {
+        return paintParametricLufthansaB747Pack();
+      },
+    },
+  },
+  B737: {
+    airchina: {
+      id: 'airchina',
+      airlineCn: '中国国际航空',
+      airlineEn: 'Air China',
+      registration: 'B-5498',
+      fuselagePbr: { roughness: 0.26, metalness: 0.14, clearcoat: 0.42, envMapIntensity: 0.54 },
+      finPbr: { roughness: 0.25, metalness: 0.14, clearcoat: 0.40, envMapIntensity: 0.52 },
+      nacellePbr: { roughness: 0.25, metalness: 0.18, clearcoat: 0.42, envMapIntensity: 0.55 },
+      wingletPbr: { roughness: 0.25, metalness: 0.16, clearcoat: 0.40, envMapIntensity: 0.52 },
+      async buildTextures() {
+        const phoenixRed = await getProcessedEmblem('air_china_phoenix_red', airChinaPhoenixUrl, 'air_china_red', [230, 0, 18]);
+        const { albedoCanvas, emissiveCanvas } = paintParametricAirChinaB737FuselageCanvas(phoenixRed);
+        return {
+          Fuselage: makeCanvasTexture(albedoCanvas, { linear: false, anisotropy: 16 }),
+          FuselageEmissive: makeCanvasTexture(emissiveCanvas, { linear: false, anisotropy: 16 }),
+          Fin: makeCanvasTexture(paintParametricAirChinaB737FinCanvas(phoenixRed), { linear: false, anisotropy: 12 }),
+          Nacelle: makeCanvasTexture(paintParametricAirChinaB737NacelleCanvas(), { linear: false, anisotropy: 8 }),
+          Winglet: makeCanvasTexture(paintParametricAirChinaB737WingletCanvas(), { linear: false, anisotropy: 8 }),
+        };
+      },
+    },
+    ana: {
+      id: 'ana',
+      airlineCn: '全日空',
+      airlineEn: 'All Nippon Airways',
+      registration: 'JA83AN',
+      fuselagePbr: { roughness: 0.26, metalness: 0.16, clearcoat: 0.42, envMapIntensity: 0.54 },
+      finPbr: { roughness: 0.25, metalness: 0.18, clearcoat: 0.42, envMapIntensity: 0.54 },
+      nacellePbr: { roughness: 0.26, metalness: 0.22, clearcoat: 0.38, envMapIntensity: 0.56 },
+      wingletPbr: { roughness: 0.25, metalness: 0.18, clearcoat: 0.40, envMapIntensity: 0.54 },
+      async buildTextures() {
+        return paintParametricANAB737Pack();
+      },
+    },
+  },
+  A380: {
+    qatar: {
+      id: 'qatar',
+      airlineCn: '卡塔尔航空',
+      airlineEn: 'Qatar Airways',
+      registration: 'A7-APA',
+      fuselagePbr: { roughness: 0.24, metalness: 0.24, clearcoat: 0.46, envMapIntensity: 0.56 },
+      finPbr: { roughness: 0.24, metalness: 0.16, clearcoat: 0.44, envMapIntensity: 0.52 },
+      nacellePbr: { roughness: 0.24, metalness: 0.24, clearcoat: 0.44, envMapIntensity: 0.56 },
+      wingletPbr: { roughness: 0.24, metalness: 0.16, clearcoat: 0.42, envMapIntensity: 0.52 },
+      async buildTextures() {
+        const [oryxSilver, oryxBurgundy] = await Promise.all([
+          getProcessedEmblem('qatar_oryx_silver', qatarOryxUrl, 'qatar_oryx_mask', [212, 216, 222]),
+          getProcessedEmblem('qatar_oryx_burgundy', qatarOryxUrl, 'qatar_oryx_mask', [92, 6, 50]),
+        ]);
+        return paintParametricQatarA380Pack(oryxSilver, oryxBurgundy);
+      },
+    },
+    japan: {
+      id: 'japan',
+      airlineCn: '日本政府专机',
+      airlineEn: 'Japan Air Self-Defense Force',
+      registration: '0001',
+      fuselagePbr: { roughness: 0.24, metalness: 0.14, clearcoat: 0.46, envMapIntensity: 0.54 },
+      finPbr: { roughness: 0.24, metalness: 0.14, clearcoat: 0.44, envMapIntensity: 0.52 },
+      nacellePbr: { roughness: 0.24, metalness: 0.18, clearcoat: 0.42, envMapIntensity: 0.54 },
+      wingletPbr: { roughness: 0.24, metalness: 0.16, clearcoat: 0.42, envMapIntensity: 0.52 },
+      async buildTextures() {
+        return paintParametricJapanA380Pack();
+      },
+    },
+  },
+  A350: {
+    korean: {
+      id: 'korean',
+      airlineCn: '大韩航空',
+      airlineEn: 'Korean Air',
+      registration: 'HL8598',
+      fuselagePbr: { roughness: 0.23, metalness: 0.22, clearcoat: 0.48, envMapIntensity: 0.56 },
+      finPbr: { roughness: 0.23, metalness: 0.20, clearcoat: 0.46, envMapIntensity: 0.54 },
+      nacellePbr: { roughness: 0.24, metalness: 0.16, clearcoat: 0.42, envMapIntensity: 0.54 },
+      wingletPbr: { roughness: 0.23, metalness: 0.20, clearcoat: 0.46, envMapIntensity: 0.54 },
+      async buildTextures() {
+        return paintParametricKoreanAirA350Pack();
+      },
+    },
+    csn: {
+      id: 'csn',
+      airlineCn: '中国南方航空',
+      airlineEn: 'China Southern',
+      registration: 'B-308T',
+      fuselagePbr: { roughness: 0.25, metalness: 0.14, clearcoat: 0.44, envMapIntensity: 0.54 },
+      finPbr: { roughness: 0.24, metalness: 0.16, clearcoat: 0.42, envMapIntensity: 0.52 },
+      nacellePbr: { roughness: 0.24, metalness: 0.18, clearcoat: 0.42, envMapIntensity: 0.54 },
+      wingletPbr: { roughness: 0.24, metalness: 0.16, clearcoat: 0.42, envMapIntensity: 0.52 },
+      async buildTextures() {
+        const kapokImg = await getProcessedEmblem('csn_kapok', kapokLogoUrl, 'csn_kapok');
+        return paintParametricChinaSouthernA350Pack(kapokImg);
+      },
+    },
+  },
+  A320: {
+    starflyer: {
+      id: 'starflyer',
+      airlineCn: '星悦航空',
+      airlineEn: 'StarFlyer',
+      registration: 'JA31MC',
+      fuselagePbr: { roughness: 0.22, metalness: 0.18, clearcoat: 0.52, envMapIntensity: 0.58 },
+      finPbr: { roughness: 0.22, metalness: 0.18, clearcoat: 0.50, envMapIntensity: 0.56 },
+      nacellePbr: { roughness: 0.24, metalness: 0.18, clearcoat: 0.42, envMapIntensity: 0.55 },
+      wingletPbr: { roughness: 0.22, metalness: 0.18, clearcoat: 0.48, envMapIntensity: 0.54 },
+      async buildTextures() {
+        return paintParametricStarFlyerA320Pack();
+      },
+    },
+    airchina: {
+      id: 'airchina',
+      airlineCn: '中国国际航空',
+      airlineEn: 'Air China',
+      registration: 'B-328L',
+      fuselagePbr: { roughness: 0.26, metalness: 0.14, clearcoat: 0.42, envMapIntensity: 0.54 },
+      finPbr: { roughness: 0.25, metalness: 0.14, clearcoat: 0.40, envMapIntensity: 0.52 },
+      nacellePbr: { roughness: 0.25, metalness: 0.18, clearcoat: 0.42, envMapIntensity: 0.55 },
+      wingletPbr: { roughness: 0.25, metalness: 0.16, clearcoat: 0.40, envMapIntensity: 0.52 },
+      async buildTextures() {
+        const phoenixRed = await getProcessedEmblem('air_china_phoenix_red', airChinaPhoenixUrl, 'air_china_red', [230, 0, 18]);
+        const { albedoCanvas, emissiveCanvas } = paintParametricAirChinaB737FuselageCanvas(phoenixRed);
+        return {
+          Fuselage: makeCanvasTexture(albedoCanvas, { linear: false, anisotropy: 16 }),
+          FuselageEmissive: makeCanvasTexture(emissiveCanvas, { linear: false, anisotropy: 16 }),
+          Fin: makeCanvasTexture(paintParametricAirChinaB737FinCanvas(phoenixRed), { linear: false, anisotropy: 12 }),
+          Nacelle: makeCanvasTexture(paintParametricAirChinaB737NacelleCanvas(), { linear: false, anisotropy: 8 }),
+          Winglet: makeCanvasTexture(paintParametricAirChinaB737WingletCanvas(), { linear: false, anisotropy: 8 }),
+        };
+      },
+    },
+  },
+};
+
+export function getAvailableLiveries(aircraftId) {
+  if (isAirlinerWithLiveries(aircraftId)) {
+    return AIRLINE_PRESETS;
+  }
+  const map = PARAMETRIC_LIVERIES[aircraftId];
+  return map ? Object.values(map) : [];
+}
+
+/**
+ * Applies (or hot-swaps at runtime!) an airline livery onto a Blender parametric HQ aircraft
+ * by updating ONLY the dedicated `Fuselage`, `Fin`, `Nacelle`, and `Winglet` PBR material slots
+ * while preserving untouched Titanium leading edges, rolled intake lips, chevrons, glass & rotors.
+ */
+export async function applyParametricLivery(root, aircraftId, liveryId, { envMap = null } = {}) {
+  let textures = null;
+  let entry = null;
+
+  // Primary path: Unified 4K PBR Level-Y Livery Engine (all 6 airliners x all 6 preset airlines!)
+  if (isAirlinerWithLiveries(aircraftId) && (!liveryId || AIRLINE_PRESET_MAP[liveryId])) {
+    const resolvedId = liveryId && AIRLINE_PRESET_MAP[liveryId] ? liveryId : AIRLINE_PRESETS[0].id;
+    const pack = await buildUnifiedLiveryPack(aircraftId, resolvedId);
+    if (pack) {
+      textures = pack;
+      entry = pack.preset;
+    }
+  }
+
+  // Fallback path: legacy aircraft-specific registry if a specialty livery ID is passed
+  if (!textures) {
+    const aircraftMap = PARAMETRIC_LIVERIES[aircraftId];
+    if (!aircraftMap) return false;
+    entry = aircraftMap[liveryId] || Object.values(aircraftMap)[0];
+    if (!entry) return false;
+    const cacheKey = `${aircraftId}::${entry.id}`;
+    textures = parametricTextureCache.get(cacheKey);
+    if (!textures) {
+      textures = await entry.buildTextures();
+      parametricTextureCache.set(cacheKey, textures);
+    }
+  }
+
+  const cabinEmissiveMats = [];
+  root.traverse((obj) => {
+    if (!obj.isMesh || !obj.material) return;
+    const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+    for (const m of mats) {
+      if (!m?.name) continue;
+      // Match exact Blender material name (or Blender .001 suffix if any)
+      const baseName = m.name.replace(/\.\d+$/, '');
+      if (baseName === 'Fuselage' && textures.Fuselage) {
+        m.map = textures.Fuselage;
+        m.color.setHex(0xffffff);
+        if (textures.FuselageNormal) {
+          m.normalMap = textures.FuselageNormal;
+          if (m.normalScale) m.normalScale.set(0.38, 0.38);
+          else m.normalScale = new THREE.Vector2(0.38, 0.38);
+        }
+        if (textures.FuselageRoughness) {
+          m.roughnessMap = textures.FuselageRoughness;
+        }
+        if (textures.FuselageEmissive) {
+          m.emissiveMap = textures.FuselageEmissive;
+          if (m.emissive) m.emissive.setHex(0xffffff);
+          else m.emissive = new THREE.Color(0xffffff);
+          m.emissiveIntensity = 0.0; // Driven smoothly by day/dusk/night in ModelLoader.updateVisuals
+          cabinEmissiveMats.push(m);
+        }
+        Object.assign(m, entry.fuselagePbr);
+        if (envMap) m.envMap = envMap;
+        m.needsUpdate = true;
+      } else if (baseName === 'Fin' && textures.Fin) {
+        m.map = textures.Fin;
+        m.color.setHex(0xffffff);
+        Object.assign(m, entry.finPbr);
+        if (envMap) m.envMap = envMap;
+        m.needsUpdate = true;
+      } else if (baseName === 'Nacelle' && textures.Nacelle) {
+        m.map = textures.Nacelle;
+        m.color.setHex(0xffffff);
+        Object.assign(m, entry.nacellePbr);
+        if (envMap) m.envMap = envMap;
+        m.needsUpdate = true;
+      } else if (baseName === 'Winglet' && textures.Winglet) {
+        m.map = textures.Winglet;
+        m.color.setHex(0xffffff);
+        Object.assign(m, entry.wingletPbr || entry.finPbr);
+        if (envMap) m.envMap = envMap;
+        m.needsUpdate = true;
+      }
+    }
+  });
+
+  root.userData.cabinEmissiveMats = cabinEmissiveMats.length ? cabinEmissiveMats : null;
+  root.userData.activeLiveryId = entry.id;
+  return true;
 }

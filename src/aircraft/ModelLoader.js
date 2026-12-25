@@ -3,17 +3,28 @@ import {
   uniform,
   attribute,
   vec3,
+  float,
+  abs,
   max,
   dot,
+  pow,
+  exp,
+  sin,
   mix,
   smoothstep,
+  uv,
+  normalView,
+  positionView,
+  positionViewDirection,
   diffuseColor,
 } from 'three/tsl';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { DEG2RAD, clamp } from '../world/geo.js';
 import { buildDetailedLandingGear, updateDetailedLandingGear } from './LandingGearBuilder.js';
-import { applyAirlineLivery } from './LiveryPainter.js';
+import { applyAirlineLivery, applyParametricLivery } from './LiveryPainter.js';
 import { smoothAircraftNormals, attachA350PrecisionDetails, updateA350PrecisionDetails } from './A350DetailBuilder.js';
+import { upgradeAircraftWings } from './WingDetailBuilder.js';
 
 /**
  * Custom PhysicalLightingModel that injects a gentle, irradiance-aware vertical-stabilizer
@@ -47,6 +58,14 @@ class TailLitPhysicalLightingModel extends THREE.PhysicalLightingModel {
         .mul(finMask.mul(this.tailLightUniforms.uTailLightStrength).mul(tailLiftWeight));
       context.outgoingLight.addAssign(lift);
     }
+    if (this.tailLightUniforms && builder?.hasGeometryAttribute?.('aLogoLight')) {
+      const logoMask = attribute('aLogoLight', 'float');
+      const logoLit = diffuseColor.rgb
+        .add(vec3(0.018, 0.017, 0.015))
+        .mul(this.tailLightUniforms.uLogoLightColor)
+        .mul(logoMask.mul(this.tailLightUniforms.uLogoLightStrength));
+      context.outgoingLight.addAssign(logoLit);
+    }
     super.finish(context, stack, builder);
   }
 }
@@ -70,6 +89,9 @@ class TailLitPhysicalNodeMaterial extends THREE.MeshPhysicalNodeMaterial {
   }
 
   copy(source) {
+    // Three.js r172 MeshPhysicalNodeMaterial.copy() skips MeshPhysicalMaterial.copy(),
+    // dropping roughness/metalness/clearcoat/envMapIntensity/map to defaults on .clone()!
+    THREE.MeshPhysicalMaterial.prototype.copy.call(this, source);
     super.copy(source);
     this._tailLightUniforms = source._tailLightUniforms || null;
     return this;
@@ -87,6 +109,7 @@ class TailLitStandardNodeMaterial extends THREE.MeshStandardNodeMaterial {
   }
 
   copy(source) {
+    THREE.MeshStandardMaterial.prototype.copy.call(this, source);
     super.copy(source);
     this._tailLightUniforms = source._tailLightUniforms || null;
     return this;
@@ -135,22 +158,68 @@ function createLightFlareTexture(coreColor = '#ffffff', glowColor = '#ff3344', s
 }
 
 /**
- * Generates a soft fading volumetric beam texture for night/dusk landing lights.
+ * Builds a WebGPU/TSL volumetric atmospheric scattering material for landing light beams.
+ * Uses view-angle Fresnel silhouette softening (exact 0 at grazing cone edge — zero hard rim!),
+ * soft origin ramp out of the lamp lens, exponential inverse-distance Tyndall attenuation,
+ * subtle animated air-haze shimmer, warm-to-amber color scatter shift, and near-camera safety fade.
  */
-function createBeamGradientTexture() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 64;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  const grad = ctx.createLinearGradient(0, 0, 0, 128);
-  grad.addColorStop(0.0, 'rgba(255, 248, 224, 0.42)');
-  grad.addColorStop(0.35, 'rgba(255, 244, 210, 0.14)');
-  grad.addColorStop(1.0, 'rgba(255, 244, 210, 0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 64, 128);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+function createVolumetricBeamMaterial(
+  uBeamTime,
+  {
+    nearHex = 0xfff8e6,
+    farHex = 0xf4dcac,
+    edgePower = 2.6,
+    coreFalloff = 2.8,
+    tailFadeStart = 0.42,
+    intensity = 0.28,
+  } = {},
+) {
+  const cNear = new THREE.Color(nearHex);
+  const cFar = new THREE.Color(farHex);
+
+  const vUv = uv();
+  // CylinderGeometry: uv.y = 1.0 at lamp lens (y=0 after translate), 0.0 at far end
+  const t = float(1.0).sub(vUv.y);
+
+  // Ultra-soft view-angle Fresnel rim fade so cone edges melt smoothly into night air (zero polygon contour!)
+  const ndotv = abs(dot(normalView.normalize(), positionViewDirection.normalize()));
+  const edgeFade = pow(max(ndotv, float(0.0001)), float(edgePower)).mul(
+    smoothstep(float(0.03), float(0.88), ndotv),
+  );
+
+  // Soft origin ramp from reflector + exponential atmospheric falloff + guaranteed zero at far cap
+  const nearFade = smoothstep(float(0.0), float(0.08), t);
+  const distFade = exp(t.mul(float(-coreFalloff))).mul(
+    smoothstep(float(1.0), float(tailFadeStart), t),
+  );
+
+  // Subtle organic drifting dust / mist Tyndall shimmer
+  const phi = vUv.x.mul(float(Math.PI * 2.0));
+  const hazeWave1 = sin(phi.mul(float(3.0)).add(t.mul(float(5.5))).sub(uBeamTime.mul(float(0.85))));
+  const hazeWave2 = sin(phi.mul(float(5.0)).sub(t.mul(float(9.0))).add(uBeamTime.mul(float(1.30))));
+  const hazeMod = float(0.90).add(hazeWave1.mul(float(0.06))).add(hazeWave2.mul(float(0.04)));
+
+  // Attenuate smoothly when camera passes right through the beam
+  const camFade = smoothstep(float(1.5), float(6.0), positionView.length());
+
+  const beamCol = mix(
+    vec3(cNear.r, cNear.g, cNear.b),
+    vec3(cFar.r, cFar.g, cFar.b),
+    smoothstep(float(0.0), float(0.88), t),
+  );
+  const beamAlpha = edgeFade.mul(nearFade).mul(distFade).mul(hazeMod).mul(camFade).mul(float(intensity));
+
+  const mat = new THREE.MeshBasicNodeMaterial({
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    depthTest: true,
+    side: THREE.DoubleSide,
+    fog: false,
+  });
+  mat.colorNode = beamCol;
+  mat.opacityNode = beamAlpha;
+  return mat;
 }
 
 /**
@@ -476,20 +545,6 @@ function analyzeAirframeGeometry(wrapper, size, isAirliner, colorSampler, fairin
   const dorsalY = midFuselage ? midFuselage.yTop : size.y * 0.55;
   const ventralY = midFuselage ? midFuselage.yBot : size.y * 0.14;
 
-  // Tail cone rear tip
-  let tailConeZ = halfLen * 0.96;
-  let tailConeY = dorsalY * 0.72;
-  let bestZ = -1e9;
-  for (const tri of tris) {
-    for (const p of tri.pts) {
-      if (Math.abs(p[0]) < size.x * 0.03 && p[1] < dorsalY * 1.15 && p[1] > ventralY && p[2] > bestZ) {
-        bestZ = p[2];
-        tailConeY = p[1];
-      }
-    }
-  }
-  if (bestZ > 0) tailConeZ = bestZ;
-
   // Exact wingtip points
   const rTipSlice = slicePlaneX(tris, halfSpan * 0.985, -halfLen, halfLen * 0.75);
   const lTipSlice = slicePlaneX(tris, -halfSpan * 0.985, -halfLen, halfLen * 0.75);
@@ -523,7 +578,6 @@ function analyzeAirframeGeometry(wrapper, size, isAirliner, colorSampler, fairin
     rightNav: rightTipPos,
     leftStrobe: leftStrobePos,
     rightStrobe: rightStrobePos,
-    tailWhite: new THREE.Vector3(0, tailConeY, tailConeZ + 0.05),
     beaconTop: new THREE.Vector3(0, dorsalY + 0.06, -halfLen * 0.08),
     beaconBot: new THREE.Vector3(0, Math.max(0.25, ventralY - 0.04), halfLen * 0.04),
     landingL: landingLightL,
@@ -1328,6 +1382,7 @@ function lerpClipVertex(a, b, t) {
     ln: [lnx / lnLen, lny / lnLen, lnz / lnLen],
     uv: [a.uv[0] + (b.uv[0] - a.uv[0]) * t, a.uv[1] + (b.uv[1] - a.uv[1]) * t],
     fm: a.fm + (b.fm - a.fm) * t,
+    ll: (a.ll ?? 0) + ((b.ll ?? 0) - (a.ll ?? 0)) * t,
   };
 }
 
@@ -1394,12 +1449,13 @@ function triangulateClipPoly(poly, outArr) {
   }
 }
 
-function buildGeometryFromClipTris(tris, { localSpace = true, invPivotMat = null, flipWinding = false, hasNormal = true, hasUv = true, hasFinMask = true } = {}) {
+function buildGeometryFromClipTris(tris, { localSpace = true, invPivotMat = null, flipWinding = false, hasNormal = true, hasUv = true, hasFinMask = true, hasLogoLight = false } = {}) {
   const nVerts = tris.length * 3;
   const posArr = new Float32Array(nVerts * 3);
   const normArr = hasNormal ? new Float32Array(nVerts * 3) : null;
   const uvArr = hasUv ? new Float32Array(nVerts * 2) : null;
   const fmArr = hasFinMask ? new Float32Array(nVerts) : null;
+  const llArr = hasLogoLight ? new Float32Array(nVerts) : null;
 
   const tmpP = new THREE.Vector3();
   const tmpN = new THREE.Vector3();
@@ -1441,6 +1497,9 @@ function buildGeometryFromClipTris(tris, { localSpace = true, invPivotMat = null
       if (fmArr) {
         fmArr[k] = v.fm;
       }
+      if (llArr) {
+        llArr[k] = v.ll ?? 0;
+      }
       k++;
     }
   }
@@ -1451,6 +1510,7 @@ function buildGeometryFromClipTris(tris, { localSpace = true, invPivotMat = null
   else geo.computeVertexNormals();
   if (uvArr) geo.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
   if (fmArr) geo.setAttribute('aFinMask', new THREE.BufferAttribute(fmArr, 1));
+  if (llArr) geo.setAttribute('aLogoLight', new THREE.BufferAttribute(llArr, 1));
   return geo;
 }
 
@@ -1708,6 +1768,7 @@ function carveControlSurfaces(wrapper, size, S) {
     const normAttr = geom.attributes.normal || null;
     const uvAttr = geom.attributes.uv || null;
     const fmAttr = geom.attributes.aFinMask || null;
+    const llAttr = geom.attributes.aLogoLight || null;
     const idxAttr = geom.index;
     const matWorld = mesh.matrixWorld;
     const normalMat = new THREE.Matrix3().getNormalMatrix(matWorld);
@@ -1735,6 +1796,7 @@ function carveControlSurfaces(wrapper, size, S) {
         ln: [lnx, lny, lnz],
         uv: uvAttr ? [uvAttr.getX(i), uvAttr.getY(i)] : [0.5, 0.5],
         fm: fmAttr ? fmAttr.getX(i) : 0,
+        ll: llAttr ? llAttr.getX(i) : 0,
       };
     }
 
@@ -1791,6 +1853,7 @@ function carveControlSurfaces(wrapper, size, S) {
               hasNormal: !!normAttr,
               hasUv: !!uvAttr,
               hasFinMask: !!fmAttr,
+              hasLogoLight: !!llAttr,
               flipWinding,
             };
             reg.buckets.set(meshMat, bucket);
@@ -1812,6 +1875,7 @@ function carveControlSurfaces(wrapper, size, S) {
         hasNormal: !!normAttr,
         hasUv: !!uvAttr,
         hasFinMask: !!fmAttr,
+        hasLogoLight: !!llAttr,
       });
       geom.dispose();
       mesh.geometry = rebuilt;
@@ -1831,6 +1895,7 @@ function carveControlSurfaces(wrapper, size, S) {
         hasNormal: bucket.hasNormal,
         hasUv: bucket.hasUv,
         hasFinMask: bucket.hasFinMask,
+        hasLogoLight: bucket.hasLogoLight,
       });
       parts.push({ geometry: geo, material: bucket.material });
     }
@@ -2357,6 +2422,607 @@ function applyA380WingArch(wrapper, size) {
 }
 
 /**
+ * Builds two seamlessly mated geometries for a real-world airliner tailcone that tapers naturally
+ * straight down into a small, open, hollow circular APU exhaust hole (no protruding skinny pipe):
+ *  1. `outerGeo`: exact fuselage-contour natural taper -> crisp thin opening rim, carrying exact
+ *     fuselage-matched UVs and `aFinMask = 0` so it directly reuses the fuselage's own `srcMat`.
+ *  2. `innerGeo`: deep recessed hollow circular bore with matte vertex-color AO shadow depth.
+ */
+function buildNaturalTailconeApuGeometries({ rootRing, cyExit, zExit, rHole, boreDepth }) {
+  const radialSegs = rootRing.length;
+  const rBore = rHole * 0.85;
+  const lipR = Math.max(0.014, (rHole - rBore) * 0.55);
+  const rLipMid = (rHole + rBore) * 0.5;
+  const stride = radialSegs + 1;
+
+  // --- 1. Outer natural-taper cone + crisp rounded rim (reuses exact fuselage material & UVs) ---
+  const outerRings = [];
+  const taperSteps = 7;
+  for (let s = 0; s <= taperSteps; s++) {
+    const t = s / taperSteps;
+    // Gentle convex aerospace cone taper (no concave bottle-neck, no protruding pipe)
+    const w = Math.pow(t, 0.92);
+    const pts = [];
+    for (let j = 0; j <= radialSegs; j++) {
+      const r0 = rootRing[j % radialSegs];
+      const ang = r0.ang;
+      const zTarget = zExit - lipR;
+      const x = r0.x * (1 - w) + rHole * Math.cos(ang) * w;
+      const y = r0.y * (1 - w) + (cyExit + rHole * Math.sin(ang)) * w;
+      const z = r0.z * (1 - t) + zTarget * t;
+      pts.push({ x, y, z, u: r0.u, v: r0.v });
+    }
+    outerRings.push(pts);
+  }
+
+  // Crisp rounded opening edge curving inward from rHole -> rBore
+  const lipStations = [
+    { z: zExit - lipR * 0.25, r: rHole - lipR * 0.22 },
+    { z: zExit, r: rLipMid },
+    { z: zExit - lipR * 0.28, r: rBore + lipR * 0.22 },
+    { z: zExit - lipR * 1.15, r: rBore },
+  ];
+  for (const st of lipStations) {
+    const pts = [];
+    for (let j = 0; j <= radialSegs; j++) {
+      const r0 = rootRing[j % radialSegs];
+      const ang = r0.ang;
+      pts.push({
+        x: st.r * Math.cos(ang),
+        y: cyExit + st.r * Math.sin(ang),
+        z: st.z,
+        u: r0.u,
+        v: r0.v,
+      });
+    }
+    outerRings.push(pts);
+  }
+
+  const outPos = [];
+  const outCol = [];
+  const outIdx = [];
+  for (let i = 0; i < outerRings.length; i++) {
+    // Gently shade the inward-turned edge of the rim so it flows seamlessly into the hollow dark bore
+    const rimShade =
+      i === outerRings.length - 1 ? 0.52 : i === outerRings.length - 2 ? 0.78 : i === outerRings.length - 3 ? 0.94 : 1.0;
+    for (let j = 0; j <= radialSegs; j++) {
+      const p = outerRings[i][j];
+      const r0 = rootRing[j % radialSegs];
+      outPos.push(p.x, p.y, p.z);
+      outCol.push(r0.cr * rimShade, r0.cg * rimShade, r0.cb * rimShade);
+    }
+  }
+  for (let i = 0; i < outerRings.length - 1; i++) {
+    for (let j = 0; j < radialSegs; j++) {
+      const a = i * stride + j;
+      const b = (i + 1) * stride + j;
+      const c = i * stride + j + 1;
+      const d = (i + 1) * stride + j + 1;
+      outIdx.push(a, c, b, c, d, b);
+    }
+  }
+
+  const outerGeo = new THREE.BufferGeometry();
+  outerGeo.setAttribute('position', new THREE.Float32BufferAttribute(outPos, 3));
+  outerGeo.setAttribute('color', new THREE.Float32BufferAttribute(outCol, 3));
+  outerGeo.setAttribute('aFinMask', new THREE.Float32BufferAttribute(new Float32Array(outPos.length / 3), 1));
+  outerGeo.setIndex(outIdx);
+  outerGeo.computeVertexNormals();
+
+  // Weld seam normals (j=0 and j=radialSegs) & blend root-ring normals with fuselage rim normals
+  const outNorm = outerGeo.attributes.normal;
+  for (let i = 0; i < outerRings.length; i++) {
+    const i0 = i * stride;
+    const i1 = i * stride + radialSegs;
+    const nx = outNorm.getX(i0) + outNorm.getX(i1);
+    const ny = outNorm.getY(i0) + outNorm.getY(i1);
+    const nz = outNorm.getZ(i0) + outNorm.getZ(i1);
+    const len = Math.hypot(nx, ny, nz) || 1;
+    outNorm.setXYZ(i0, nx / len, ny / len, nz / len);
+    outNorm.setXYZ(i1, nx / len, ny / len, nz / len);
+  }
+  for (let j = 0; j <= radialSegs; j++) {
+    const r0 = rootRing[j % radialSegs];
+    if (r0.hasNormal) {
+      const nx = outNorm.getX(j) * 0.45 + r0.nx * 0.55;
+      const ny = outNorm.getY(j) * 0.45 + r0.ny * 0.55;
+      const nz = outNorm.getZ(j) * 0.45 + r0.nz * 0.55;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      outNorm.setXYZ(j, nx / len, ny / len, nz / len);
+    }
+  }
+  outNorm.needsUpdate = true;
+
+  // --- 2. Deep recessed hollow circular interior bore (matte shadowed cavity, non-metallic) ---
+  const zBack = zExit - boreDepth;
+  const boreRings = [
+    { z: zExit - lipR * 0.95, r: rBore * 0.992, ao: 0.44 },
+    { z: zExit - boreDepth * 0.22, r: rBore * 0.992, ao: 0.18 },
+    { z: zExit - boreDepth * 0.58, r: rBore * 0.985, ao: 0.07 },
+    { z: zBack, r: rBore * 0.96, ao: 0.03 },
+  ];
+  const inPos = [];
+  const inCol = [];
+  const inIdx = [];
+  for (let i = 0; i < boreRings.length; i++) {
+    const br = boreRings[i];
+    for (let j = 0; j <= radialSegs; j++) {
+      const ang = rootRing[j % radialSegs].ang;
+      inPos.push(br.r * Math.cos(ang), cyExit + br.r * Math.sin(ang), br.z);
+      inCol.push(br.ao, br.ao, br.ao);
+    }
+  }
+  for (let i = 0; i < boreRings.length - 1; i++) {
+    for (let j = 0; j < radialSegs; j++) {
+      const a = i * stride + j;
+      const b = (i + 1) * stride + j;
+      const c = i * stride + j + 1;
+      const d = (i + 1) * stride + j + 1;
+      inIdx.push(a, c, b, c, d, b);
+    }
+  }
+  const centerIdx = inPos.length / 3;
+  inPos.push(0, cyExit, zBack);
+  inCol.push(0.02, 0.02, 0.02);
+  const lastRing = (boreRings.length - 1) * stride;
+  for (let j = 0; j < radialSegs; j++) {
+    inIdx.push(centerIdx, lastRing + j, lastRing + j + 1);
+  }
+
+  const innerGeo = new THREE.BufferGeometry();
+  innerGeo.setAttribute('position', new THREE.Float32BufferAttribute(inPos, 3));
+  innerGeo.setAttribute('color', new THREE.Float32BufferAttribute(inCol, 3));
+  innerGeo.setIndex(inIdx);
+  innerGeo.computeVertexNormals();
+
+  return { outerGeo, innerGeo };
+}
+
+/**
+ * Opens the sealed/pinched GLB tailcone tip on all airliners and smoothly continues the fuselage
+ * tailcone taper down to a small, open, hollow circular APU exhaust hole using the exact same
+ * fuselage skin material (zero protruding pipe, zero separate metallic material).
+ */
+function attachAirlinerApuExhaust(wrapper, id, size, colorSampler, envMap = null) {
+  wrapper.updateMatrixWorld(true);
+  const tmpV = new THREE.Vector3();
+  const tmpN = new THREE.Vector3();
+
+  // 1. Measure exact aft tailcone tip bounds
+  let maxTailZ = -1e9;
+  const tailMeshes = [];
+  wrapper.traverse((obj) => {
+    if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+    if (obj.name === 'AirlinerApuExhaust' || obj.name === 'AirlinerApuBore') return;
+    tailMeshes.push(obj);
+    const pos = obj.geometry.attributes.position;
+    const matW = obj.matrixWorld;
+    for (let i = 0; i < pos.count; i++) {
+      tmpV.fromBufferAttribute(pos, i).applyMatrix4(matW);
+      if (Math.abs(tmpV.x) < 1.5 && tmpV.y < size.y * 0.58 && tmpV.z > size.z * 0.35) {
+        if (tmpV.z > maxTailZ) maxTailZ = tmpV.z;
+      }
+    }
+  });
+  if (maxTailZ < 0) return;
+
+  // Measure approximate tip center Y at maxTailZ
+  let tipMinY = 1e9, tipMaxY = -1e9, tipMaxX = 0;
+  for (const obj of tailMeshes) {
+    const pos = obj.geometry.attributes.position;
+    const matW = obj.matrixWorld;
+    for (let i = 0; i < pos.count; i++) {
+      tmpV.fromBufferAttribute(pos, i).applyMatrix4(matW);
+      if (tmpV.z > maxTailZ - 0.30 && Math.abs(tmpV.x) < 1.0 && tmpV.y < size.y * 0.58) {
+        if (tmpV.y < tipMinY) tipMinY = tmpV.y;
+        if (tmpV.y > tipMaxY) tipMaxY = tmpV.y;
+        if (Math.abs(tmpV.x) > tipMaxX) tipMaxX = Math.abs(tmpV.x);
+      }
+    }
+  }
+  if (tipMinY > tipMaxY) return;
+  const tipCy = (tipMinY + tipMaxY) * 0.5;
+  const tipRy = (tipMaxY - tipMinY) * 0.5;
+
+  // Per-airliner natural tailcone-to-APU-hole configuration
+  let cfg;
+  if (id === 'B787') {
+    // Replace pinched dark tip (z > 27.55) with natural fuselage continuation straight to a small APU hole
+    cfg = {
+      replacePinchedTip: true,
+      zRingTarget: maxTailZ - 1.56,
+      ringSearchHalf: 0.25,
+      zExit: maxTailZ - 0.02,
+      cyExit: tipCy,
+      rHole: 0.145,
+      boreDepth: 0.78,
+      maxRingAbsX: 0.72,
+      maxRingDy: 0.88,
+    };
+  } else if (id === 'B737') {
+    // Replace dark-navy pinched tip (z > 18.32) with natural fuselage continuation straight to a small APU hole
+    cfg = {
+      replacePinchedTip: true,
+      zRingTarget: maxTailZ - 0.58,
+      ringSearchHalf: 0.18,
+      zExit: maxTailZ + 0.02,
+      cyExit: tipCy,
+      rHole: 0.120,
+      boreDepth: 0.62,
+      maxRingAbsX: 0.48,
+      maxRingDy: 0.72,
+    };
+  } else if (id === 'A320') {
+    cfg = {
+      replacePinchedTip: true,
+      zRingTarget: maxTailZ - 0.09,
+      ringSearchHalf: 0.30,
+      cutMinSlack: 0.03,
+      cutMaxSlack: 0.02,
+      zExit: maxTailZ + 0.16,
+      cyExit: tipCy,
+      rHole: 0.125,
+      boreDepth: 0.64,
+      maxRingAbsX: Math.max(0.35, tipMaxX + 0.12),
+      maxRingDy: Math.max(0.35, tipRy + 0.12),
+      colorSampleZMin: maxTailZ - 1.6,
+      colorSampleZMax: maxTailZ - 0.18,
+    };
+  } else if (id === 'A350') {
+    cfg = {
+      replacePinchedTip: false,
+      zRingTarget: maxTailZ,
+      ringSearchHalf: 0.18,
+      zExit: maxTailZ + 0.66,
+      cyExit: tipCy,
+      rHole: 0.160,
+      boreDepth: 0.88,
+      maxRingAbsX: Math.max(0.58, tipMaxX + 0.14),
+      maxRingDy: Math.max(0.58, tipRy + 0.14),
+      minRimU: 0.80,
+    };
+  } else if (id === 'A380') {
+    cfg = {
+      replacePinchedTip: false,
+      zRingTarget: maxTailZ,
+      ringSearchHalf: 0.18,
+      zExit: maxTailZ + 0.84,
+      cyExit: tipCy,
+      rHole: 0.195,
+      boreDepth: 1.05,
+      maxRingAbsX: Math.max(0.55, tipMaxX + 0.14),
+      maxRingDy: Math.max(0.82, tipRy + 0.14),
+    };
+  } else {
+    const rHole = clamp(size.x * 0.0026, 0.11, 0.20);
+    cfg = {
+      replacePinchedTip: false,
+      zRingTarget: maxTailZ,
+      ringSearchHalf: 0.18,
+      zExit: maxTailZ + rHole * 2.2,
+      cyExit: tipCy,
+      rHole,
+      boreDepth: rHole * 4.5,
+      maxRingAbsX: Math.max(0.45, tipMaxX + 0.12),
+      maxRingDy: Math.max(0.45, tipRy + 0.12),
+    };
+  }
+
+  // 2. Remove sealed rear cap (or pinched tip cone on B787/B737) & capture exact KEPT boundary ring vertices
+  const vA = new THREE.Vector3();
+  const vB = new THREE.Vector3();
+  const vC = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const triN = new THREE.Vector3();
+  const normMat = new THREE.Matrix3();
+
+  const keptRingVerts = [];
+  const fwdColorUvs = [];
+  let srcMat = null;
+
+  for (const obj of tailMeshes) {
+    const geom = obj.geometry;
+    const pos = geom.attributes.position;
+    if (!pos) continue;
+    const uvAttr = geom.attributes.uv;
+    const normAttr = geom.attributes.normal;
+    const matW = obj.matrixWorld;
+    normMat.getNormalMatrix(matW);
+
+    const idxAttr = geom.index;
+    const triCount = idxAttr ? Math.floor(idxAttr.count / 3) : Math.floor(pos.count / 3);
+    const getIdx = idxAttr ? (k) => idxAttr.getX(k) : (k) => k;
+
+    const getMatForTri = (t) => {
+      if (!Array.isArray(obj.material)) return obj.material;
+      if (geom.groups && geom.groups.length > 0) {
+        const triStart = t * 3;
+        for (const g of geom.groups) {
+          if (triStart >= g.start && triStart < g.start + g.count) {
+            return obj.material[g.materialIndex] || obj.material[0];
+          }
+        }
+      }
+      return obj.material[0];
+    };
+
+    const shouldRemoveTri = (t) => {
+      const i0 = getIdx(t * 3);
+      const i1 = getIdx(t * 3 + 1);
+      const i2 = getIdx(t * 3 + 2);
+      vA.fromBufferAttribute(pos, i0).applyMatrix4(matW);
+      vB.fromBufferAttribute(pos, i1).applyMatrix4(matW);
+      vC.fromBufferAttribute(pos, i2).applyMatrix4(matW);
+
+      const minZ = Math.min(vA.z, vB.z, vC.z);
+      const maxZ = Math.max(vA.z, vB.z, vC.z);
+      const cx = (vA.x + vB.x + vC.x) / 3;
+      const cyT = (vA.y + vB.y + vC.y) / 3;
+      if (Math.abs(cx) > cfg.maxRingAbsX || Math.abs(cyT - tipCy) > cfg.maxRingDy) return false;
+
+      if (cfg.replacePinchedTip) {
+        // Remove the pinched/dark aft tailcone segment strictly behind zRingTarget
+        const maxSlack = cfg.cutMaxSlack ?? 0.14;
+        const minSlack = cfg.cutMinSlack ?? 0.14;
+        if (maxZ > cfg.zRingTarget + maxSlack && minZ > cfg.zRingTarget - minSlack) {
+          return true;
+        }
+      } else {
+        // Remove the flat sealed rear end-cap right at maxTailZ
+        if (minZ > maxTailZ - 0.16) {
+          e1.subVectors(vB, vA);
+          e2.subVectors(vC, vA);
+          triN.crossVectors(e1, e2);
+          const nLen = triN.length();
+          if (nLen > 1e-8 && Math.abs(triN.z) / nLen > 0.62) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    let removedCount = 0;
+    const keepFlags = new Uint8Array(triCount);
+    for (let t = 0; t < triCount; t++) {
+      if (shouldRemoveTri(t)) {
+        removedCount++;
+      } else {
+        keepFlags[t] = 1;
+      }
+    }
+
+    // Record exact boundary vertices from KEPT triangles near zRingTarget (so UVs come from the clean forward fuselage!)
+    for (let t = 0; t < triCount; t++) {
+      if (!keepFlags[t]) continue;
+      for (let k = 0; k < 3; k++) {
+        const vi = getIdx(t * 3 + k);
+        tmpV.fromBufferAttribute(pos, vi).applyMatrix4(matW);
+        if (
+          Math.abs(tmpV.z - cfg.zRingTarget) <= cfg.ringSearchHalf &&
+          Math.abs(tmpV.x) <= cfg.maxRingAbsX &&
+          Math.abs(tmpV.y - tipCy) <= cfg.maxRingDy
+        ) {
+          let nx = 0, ny = 0, nz = 0, hasNormal = false;
+          if (normAttr) {
+            tmpN.fromBufferAttribute(normAttr, vi).applyMatrix3(normMat).normalize();
+            nx = tmpN.x; ny = tmpN.y; nz = tmpN.z; hasNormal = true;
+          }
+          keptRingVerts.push({
+            x: tmpV.x,
+            y: tmpV.y,
+            z: tmpV.z,
+            u: uvAttr ? uvAttr.getX(vi) : 0.5,
+            v: uvAttr ? uvAttr.getY(vi) : 0.5,
+            nx, ny, nz, hasNormal,
+          });
+          if (!srcMat) srcMat = getMatForTri(t);
+        }
+        if (
+          uvAttr &&
+          cfg.colorSampleZMin != null &&
+          tmpV.z >= cfg.colorSampleZMin &&
+          tmpV.z <= cfg.colorSampleZMax &&
+          Math.abs(tmpV.x) <= cfg.maxRingAbsX * 2.2 &&
+          Math.abs(tmpV.y - tipCy) <= cfg.maxRingDy * 2.2
+        ) {
+          fwdColorUvs.push([uvAttr.getX(vi), uvAttr.getY(vi)]);
+        }
+      }
+    }
+
+    if (removedCount === 0) continue;
+
+    if (idxAttr) {
+      const newIndices = [];
+      if (geom.groups && geom.groups.length > 0) {
+        const newGroups = [];
+        for (const g of geom.groups) {
+          const gStart = newIndices.length;
+          const tStart = Math.floor(g.start / 3);
+          const tEnd = Math.floor((g.start + g.count) / 3);
+          for (let t = tStart; t < tEnd; t++) {
+            if (keepFlags[t]) {
+              newIndices.push(idxAttr.getX(t * 3), idxAttr.getX(t * 3 + 1), idxAttr.getX(t * 3 + 2));
+            }
+          }
+          newGroups.push({ start: gStart, count: newIndices.length - gStart, materialIndex: g.materialIndex });
+        }
+        geom.clearGroups();
+        for (const g of newGroups) geom.addGroup(g.start, g.count, g.materialIndex);
+      } else {
+        for (let t = 0; t < triCount; t++) {
+          if (keepFlags[t]) {
+            newIndices.push(idxAttr.getX(t * 3), idxAttr.getX(t * 3 + 1), idxAttr.getX(t * 3 + 2));
+          }
+        }
+      }
+      geom.setIndex(newIndices);
+    } else {
+      const newIndices = [];
+      for (let t = 0; t < triCount; t++) {
+        if (keepFlags[t]) {
+          newIndices.push(t * 3, t * 3 + 1, t * 3 + 2);
+        }
+      }
+      geom.setIndex(newIndices);
+    }
+  }
+
+  if (keptRingVerts.length < 6 || !srcMat) return;
+
+  // 3. Reconstruct exact smooth 32-station root contour & UVs around the fuselage opening ring
+  let rMinY = 1e9, rMaxY = -1e9;
+  for (const p of keptRingVerts) {
+    if (p.y < rMinY) rMinY = p.y;
+    if (p.y > rMaxY) rMaxY = p.y;
+  }
+  const ringCy = (rMinY + rMaxY) * 0.5;
+  const radialSegs = 32;
+
+  // Keep only the outermost ring vertices at each angle (ignores any inner/duplicate vertices)
+  const annotated = keptRingVerts.map((p) => {
+    const dx = p.x;
+    const dy = p.y - ringCy;
+    let ang = Math.atan2(dy, dx);
+    if (ang < 0) ang += Math.PI * 2;
+    return { ...p, ang, rad: Math.hypot(dx, dy) };
+  });
+
+  // Filter to vertices close to the aft-most z of the kept ring so we hug the exact opening rim
+  let maxKeptZ = -1e9;
+  for (const p of annotated) if (p.z > maxKeptZ) maxKeptZ = p.z;
+  let rimPts = annotated.filter((p) => p.z >= maxKeptZ - 0.14 && p.rad > 0.04);
+  if (cfg.minRimU != null) {
+    const filteredByU = rimPts.filter((p) => p.u >= cfg.minRimU);
+    if (filteredByU.length >= 8) rimPts = filteredByU;
+  }
+  const pool = rimPts.length >= 8 ? rimPts : annotated;
+
+  const zShift = cfg.rootZShift ?? -0.015;
+  const rPad = cfg.rootRadialPad ?? 0.003;
+  const rootRing = [];
+  for (let j = 0; j < radialSegs; j++) {
+    const ang = (j / radialSegs) * Math.PI * 2;
+    // Find nearest angular vertices on left & right of `ang` to interpolate exact fuselage contour
+    let bestNeg = null, bestNegD = 1e9;
+    let bestPos = null, bestPosD = 1e9;
+    for (const p of pool) {
+      let d = p.ang - ang;
+      if (d > Math.PI) d -= Math.PI * 2;
+      if (d < -Math.PI) d += Math.PI * 2;
+      if (d <= 0 && -d < bestNegD) { bestNegD = -d; bestNeg = p; }
+      if (d >= 0 && d < bestPosD) { bestPosD = d; bestPos = p; }
+    }
+    const pA = bestNeg || bestPos;
+    const pB = bestPos || bestNeg;
+    const span = bestNegD + bestPosD;
+    const frac = span > 1e-6 ? bestNegD / span : 0;
+    const pick = bestNegD <= bestPosD ? pA : pB;
+
+    const ix = pA.x * (1 - frac) + pB.x * frac;
+    const iy = pA.y * (1 - frac) + pB.y * frac;
+    const iz = (pA.z * (1 - frac) + pB.z * frac) + zShift;
+    const dcx = ix;
+    const dcy = iy - ringCy;
+    const len = Math.hypot(dcx, dcy) || 1;
+    rootRing.push({
+      ang,
+      x: ix + (dcx / len) * rPad,
+      y: iy + (dcy / len) * rPad,
+      z: iz,
+      // Use nearest vertex UV directly (avoids interpolating across UV island seams!)
+      u: pick.u,
+      v: pick.v,
+      nx: pick.nx,
+      ny: pick.ny,
+      nz: pick.nz,
+      hasNormal: pick.hasNormal,
+    });
+  }
+
+  // Sample clean per-angle linear RGB color from the fuselage's exact texture at each ring vertex
+  // (using vertex colors eliminates atlas UV-island seam streaks completely while keeping 100% identical fuselage color!)
+  const sampleOne = (u, v) => (colorSampler ? colorSampler.sampleColor(srcMat, [[u, v]]) : new THREE.Color(0xe8edf3));
+  const overrideCol =
+    fwdColorUvs.length > 0 && colorSampler ? colorSampler.sampleColor(srcMat, fwdColorUvs) : null;
+  const rawCols = overrideCol ? rootRing.map(() => overrideCol.clone()) : rootRing.map((r0) => sampleOne(r0.u, r0.v));
+  // Compute median luminance across the ring so any stray dark seam pixel on a bright fuselage is cleanly rejected
+  const lums = rawCols.map((c) => 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b).sort((a, b) => a - b);
+  const medianLum = lums[Math.floor(lums.length * 0.5)] || 0.5;
+  const cleanCols = rawCols.map((c, idx) => {
+    const lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    if (lum < medianLum * 0.35 && medianLum > 0.15) {
+      // Stray dark seam/background pixel -> inherit nearest clean neighbor color
+      for (let off = 1; off <= 4; off++) {
+        const cL = rawCols[(idx - off + radialSegs) % radialSegs];
+        const cR = rawCols[(idx + off) % radialSegs];
+        const lL = 0.2126 * cL.r + 0.7152 * cL.g + 0.0722 * cL.b;
+        const lR = 0.2126 * cR.r + 0.7152 * cR.g + 0.0722 * cR.b;
+        if (lL >= medianLum * 0.35) return cL.clone();
+        if (lR >= medianLum * 0.35) return cR.clone();
+      }
+    }
+    return c.clone();
+  });
+  for (let j = 0; j < radialSegs; j++) {
+    rootRing[j].cr = cleanCols[j].r;
+    rootRing[j].cg = cleanCols[j].g;
+    rootRing[j].cb = cleanCols[j].b;
+  }
+
+  const { outerGeo, innerGeo } = buildNaturalTailconeApuGeometries({
+    rootRing,
+    cyExit: cfg.cyExit,
+    zExit: cfg.zExit,
+    rHole: cfg.rHole,
+    boreDepth: cfg.boreDepth,
+  });
+
+  // Outer tapered tailcone matches the fuselage's EXACT PBR lacquer & shader (TailLitPhysicalNodeMaterial)
+  // When srcMat uses roughnessMap/metalnessMap (e.g. A350), use the calibrated painted-skin scalars instead of 1.0!
+  const outerMat = new TailLitPhysicalNodeMaterial(
+    {
+      name: 'AirlinerApuFuselageSkinMat',
+      color: new THREE.Color(0xffffff),
+      vertexColors: true,
+      roughness: srcMat.roughnessMap ? 0.40 : (typeof srcMat.roughness === 'number' ? srcMat.roughness : 0.42),
+      metalness: srcMat.metalnessMap ? 0.09 : (typeof srcMat.metalness === 'number' ? srcMat.metalness : 0.10),
+      clearcoat: typeof srcMat.clearcoat === 'number' ? srcMat.clearcoat : 0.36,
+      clearcoatRoughness: typeof srcMat.clearcoatRoughness === 'number' ? srcMat.clearcoatRoughness : 0.24,
+      ior: typeof srcMat.ior === 'number' ? srcMat.ior : 1.52,
+      envMap: srcMat.envMap || envMap || null,
+      envMapIntensity: typeof srcMat.envMapIntensity === 'number' ? srcMat.envMapIntensity : 0.40,
+      shadowSide: THREE.BackSide,
+    },
+    srcMat._tailLightUniforms || null,
+  );
+  const outerMesh = new THREE.Mesh(outerGeo, outerMat);
+  outerMesh.name = 'AirlinerApuExhaust';
+  outerMesh.castShadow = true;
+  outerMesh.receiveShadow = true;
+
+  // Inner hollow exhaust cavity: matte non-metallic shadowed interior (NO metallic material)
+  const innerMat = new THREE.MeshStandardMaterial({
+    name: 'AirlinerApuBoreMat',
+    color: 0x242830,
+    roughness: 0.96,
+    metalness: 0.0,
+    vertexColors: true,
+    envMap: envMap || srcMat.envMap || null,
+    envMapIntensity: 0.12,
+  });
+  const innerMesh = new THREE.Mesh(innerGeo, innerMat);
+  innerMesh.name = 'AirlinerApuBore';
+  innerMesh.castShadow = false;
+  innerMesh.receiveShadow = true;
+
+  wrapper.add(outerMesh, innerMesh);
+  wrapper.updateMatrixWorld(true);
+}
+
+/**
  * Loads & caches aircraft .glb models, normalizes scale to meters, computes exact
  * surface coordinates & livery-matched skin materials via triangle+UV slicing,
  * mounts flush optical-flare aviation lights, and builds seamless 3D animated
@@ -2365,6 +3031,9 @@ function applyA380WingArch(wrapper, size) {
 export class AircraftModelLoader {
   constructor() {
     this.loader = new GLTFLoader();
+    this.dracoLoader = new DRACOLoader();
+    this.dracoLoader.setDecoderPath('./assets/draco/');
+    this.loader.setDRACOLoader(this.dracoLoader);
     this.specs = null;
     this.defaultAircraftId = 'B787';
     this.cache = new Map();
@@ -2372,8 +3041,11 @@ export class AircraftModelLoader {
     this.envMap = null;
     this.tailLightUniforms = {
       uTailLightColor: uniform(new THREE.Color(0xf4f8ff)),
-      uTailLightStrength: uniform(0.26),
+      uTailLightStrength: uniform(0.24),
+      uLogoLightColor: uniform(new THREE.Color(0xfff1d4)),
+      uLogoLightStrength: uniform(0.08),
     };
+    this.beamTimeUniform = uniform(0.0);
 
     this.flareTextures = {
       red: createLightFlareTexture('#fff0f2', 'rgba(255, 32, 48, 0.92)', true),
@@ -2381,8 +3053,34 @@ export class AircraftModelLoader {
       white: createLightFlareTexture('#ffffff', 'rgba(210, 235, 255, 0.88)', true),
       strobe: createLightFlareTexture('#ffffff', 'rgba(220, 245, 255, 0.96)', true),
       warm: createLightFlareTexture('#fffdf5', 'rgba(255, 230, 170, 0.92)', true),
-      beam: createBeamGradientTexture(),
     };
+
+    // Shared dual-layer volumetric landing-beam materials (tight core + wide misty scatter sheath)
+    this.landingBeamCoreMat = createVolumetricBeamMaterial(this.beamTimeUniform, {
+      nearHex: 0xfff8e6,
+      farHex: 0xf4dcac,
+      edgePower: 2.6,
+      coreFalloff: 2.8,
+      tailFadeStart: 0.42,
+      intensity: 0.28,
+    });
+    this.landingBeamSheathMat = createVolumetricBeamMaterial(this.beamTimeUniform, {
+      nearHex: 0xffecc8,
+      farHex: 0xe6cfa0,
+      edgePower: 3.8,
+      coreFalloff: 3.6,
+      tailFadeStart: 0.28,
+      intensity: 0.13,
+    });
+    // Shared soft upward-diffusing volumetric beam material for left/right Tail Logo Floodlights
+    this.logoBeamMat = createVolumetricBeamMaterial(this.beamTimeUniform, {
+      nearHex: 0xfff4de,
+      farHex: 0xf2d9a8,
+      edgePower: 2.3,
+      coreFalloff: 3.3,
+      tailFadeStart: 0.30,
+      intensity: 0.075,
+    });
   }
 
   async loadSpecs() {
@@ -2423,10 +3121,16 @@ export class AircraftModelLoader {
     for (const r of rootObjects) applyTo(r);
   }
 
-  /** Updates subtle vertical-stabilizer sky-bounce & night logo-light illumination for all airliners. */
-  setTailLighting(colorHexOrColor, strength = 0.26) {
+  /** Updates vertical-stabilizer sky-bounce & bottom-up diffuse tail logo floodlight illumination for all airliners. */
+  setTailLighting(colorHexOrColor, strength = 0.24, logoColorHex = '#fff1d4', logoStrength = null) {
     this.tailLightUniforms.uTailLightColor.value.set(colorHexOrColor);
     this.tailLightUniforms.uTailLightStrength.value = strength;
+    if (logoColorHex) {
+      this.tailLightUniforms.uLogoLightColor.value.set(logoColorHex);
+    }
+    if (typeof logoStrength === 'number') {
+      this.tailLightUniforms.uLogoLightStrength.value = logoStrength;
+    }
   }
 
   _patchTailFinMaterial(material) {
@@ -2437,42 +3141,271 @@ export class AircraftModelLoader {
   }
 
   /**
-   * Computes a smooth per-vertex vertical-stabilizer mask (0 on fuselage/wings -> 1 on fin)
-   * and patches airliner materials with a gentle, irradiance-aware tail lighting lift.
+   * Computes:
+   *  1) `aFinMask`: smooth vertical-stabilizer sky-bounce mask (0 on fuselage/wings -> 1 on fin)
+   *  2) `aLogoLight`: physically-based bottom-up diffuse Tail Logo Floodlight irradiance cast by
+   *     left & right horizontal-stabilizer-mounted logo lamps (brightest at fin base, smoothly dimming
+   *     toward the fin tip with broad Lambertian diffuse spread illuminating the airline logo on both sides!)
+   * Returns exact 3D left/right lamp anchors & aim targets for flush optical fixtures + soft volumetric wash.
    */
   _applyTailFinLighting(wrapper, size, dorsalY, vFinSkinMat) {
     wrapper.updateMatrixWorld(true);
     const halfLen = size.z * 0.5;
-    const finH = Math.max(1.5, size.y - dorsalY);
-    const yStart = dorsalY - 0.15;
-    const yEnd = dorsalY + Math.max(1.1, finH * 0.18);
-    const zStart = halfLen * 0.25;
-    const zEnd = halfLen * 0.48;
-    const xInner = size.x * 0.04;
-    const xOuter = size.x * 0.08;
 
     const smoothstep = (e0, e1, x) => {
       const t = clamp((x - e0) / Math.max(1e-5, e1 - e0), 0, 1);
       return t * t * (3 - 2 * t);
     };
 
+    // Detect if a mesh belongs to a parametric VerticalFin / Rudder node or uses the Fin material
+    const isNamedFinMesh = (obj) => {
+      let cur = obj;
+      while (cur && cur !== wrapper) {
+        const nm = cur.name || '';
+        if (nm.includes('VerticalFin') || nm === 'Rudder' || nm.startsWith('Rudder_')) return true;
+        cur = cur.parent;
+      }
+      const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+      for (const m of mats) {
+        const bn = (m?.name || '').replace(/\.\d+$/, '');
+        if (bn === 'Fin') return true;
+      }
+      return false;
+    };
+
     const tmp = new THREE.Vector3();
+    const tmpN = new THREE.Vector3();
+    const normMat = new THREE.Matrix3();
+
+    // Pass 1: Measure exact vertical stabilizer geometry (works on B747 hump, A380 double-deck, narrowbody & legacy!)
+    let hasExplicitFin = false;
+    let finYMax = -Infinity;
+    let finZMin = Infinity;
+    let finZMax = -Infinity;
+
+    wrapper.traverse((obj) => {
+      if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+      if (isNamedFinMesh(obj)) hasExplicitFin = true;
+    });
+
     wrapper.traverse((obj) => {
       if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
       const geom = obj.geometry;
       const pos = geom.attributes.position;
-      const mask = new Float32Array(pos.count);
+      const matWorld = obj.matrixWorld;
+      const explicit = isNamedFinMesh(obj);
+      if (hasExplicitFin && !explicit) return;
+
+      for (let i = 0; i < pos.count; i++) {
+        tmp.fromBufferAttribute(pos, i).applyMatrix4(matWorld);
+        if (!hasExplicitFin) {
+          if (tmp.y < dorsalY - 0.15 || tmp.z < halfLen * 0.25 || Math.abs(tmp.x) > size.x * 0.055) continue;
+        }
+        if (tmp.y > finYMax) finYMax = tmp.y;
+        if (tmp.z < finZMin) finZMin = tmp.z;
+        if (tmp.z > finZMax) finZMax = tmp.z;
+      }
+    });
+
+    if (!Number.isFinite(finYMax)) {
+      finYMax = size.y;
+      finZMin = halfLen * 0.35;
+      finZMax = halfLen * 0.96;
+    }
+
+    // Measure actual tailcone dorsal spine height directly beneath the vertical fin (crucial for B747!)
+    let tailSpineY = -Infinity;
+    const zSpineMin = finZMin + (finZMax - finZMin) * 0.10;
+    const zSpineMax = finZMax - (finZMax - finZMin) * 0.05;
+    wrapper.traverse((obj) => {
+      if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+      if (hasExplicitFin && isNamedFinMesh(obj)) return;
+      const pos = obj.geometry.attributes.position;
       const matWorld = obj.matrixWorld;
       for (let i = 0; i < pos.count; i++) {
         tmp.fromBufferAttribute(pos, i).applyMatrix4(matWorld);
-        const yF = smoothstep(yStart, yEnd, tmp.y);
-        if (yF <= 0) continue;
-        const zF = smoothstep(zStart, zEnd, tmp.z);
-        if (zF <= 0) continue;
-        const xF = 1.0 - smoothstep(xInner, xOuter, Math.abs(tmp.x));
-        mask[i] = yF * zF * xF;
+        if (tmp.z < zSpineMin || tmp.z > zSpineMax) continue;
+        if (Math.abs(tmp.x) > Math.max(0.65, size.x * 0.018)) continue;
+        if (tmp.y > finYMax - 1.5) continue;
+        if (tmp.y > tailSpineY) tailSpineY = tmp.y;
       }
+    });
+    if (!Number.isFinite(tailSpineY) || tailSpineY < size.y * 0.15) {
+      tailSpineY = dorsalY;
+    }
+
+    const finH = Math.max(2.0, finYMax - tailSpineY);
+
+    // Pass 2: Measure fin lower-base & upper-tip chord centers + exact horizontal stabilizer surface height for lamps
+    let finZBaseMin = Infinity;
+    let finZBaseMax = -Infinity;
+    let finZTopSum = 0;
+    let finZTopCnt = 0;
+    const baseBandHi = tailSpineY + finH * 0.26;
+    const topBandLo = finYMax - finH * 0.22;
+
+    wrapper.traverse((obj) => {
+      if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+      const explicit = isNamedFinMesh(obj);
+      if (hasExplicitFin && !explicit) return;
+      const pos = obj.geometry.attributes.position;
+      const matWorld = obj.matrixWorld;
+      for (let i = 0; i < pos.count; i++) {
+        tmp.fromBufferAttribute(pos, i).applyMatrix4(matWorld);
+        if (!hasExplicitFin && (tmp.y < tailSpineY - 0.15 || tmp.z < halfLen * 0.25 || Math.abs(tmp.x) > size.x * 0.055)) {
+          continue;
+        }
+        if (tmp.y >= tailSpineY - 0.1 && tmp.y <= baseBandHi) {
+          if (tmp.z < finZBaseMin) finZBaseMin = tmp.z;
+          if (tmp.z > finZBaseMax) finZBaseMax = tmp.z;
+        }
+        if (tmp.y >= topBandLo) {
+          finZTopSum += tmp.z;
+          finZTopCnt++;
+        }
+      }
+    });
+
+    if (!Number.isFinite(finZBaseMin)) {
+      finZBaseMin = finZMin;
+      finZBaseMax = finZMax;
+    }
+    const finBaseChord = Math.max(2.5, finZBaseMax - finZBaseMin);
+    const finZBaseMid = 0.5 * (finZBaseMin + finZBaseMax);
+    const finZTopMid = finZTopCnt > 0 ? finZTopSum / finZTopCnt : finZBaseMid + finBaseChord * 0.22;
+
+    // Measure fin root half-thickness near lampZ so left/right lamps hug the exact fin-fuselage root fillet!
+    const lampZ = finZBaseMid + finBaseChord * 0.04;
+    let finRootHalfX = 0.0;
+    wrapper.traverse((obj) => {
+      if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+      const explicit = isNamedFinMesh(obj);
+      if (hasExplicitFin && !explicit) return;
+      const pos = obj.geometry.attributes.position;
+      const matWorld = obj.matrixWorld;
+      for (let i = 0; i < pos.count; i++) {
+        tmp.fromBufferAttribute(pos, i).applyMatrix4(matWorld);
+        if (!hasExplicitFin && (tmp.y < tailSpineY - 0.15 || tmp.z < halfLen * 0.25 || Math.abs(tmp.x) > size.x * 0.055)) {
+          continue;
+        }
+        if (tmp.y >= tailSpineY - 0.10 && tmp.y <= tailSpineY + Math.max(0.85, finH * 0.12)) {
+          if (Math.abs(tmp.z - lampZ) < finBaseChord * 0.28) {
+            if (Math.abs(tmp.x) > finRootHalfX) finRootHalfX = Math.abs(tmp.x);
+          }
+        }
+      }
+    });
+    if (finRootHalfX < 0.12) finRootHalfX = clamp(finBaseChord * 0.045, 0.22, 0.52);
+
+    // Mount left & right Tail Logo Lights directly at the vertical-stabilizer root fillet on the dorsal fuselage shoulder
+    const lampX = finRootHalfX + clamp(finH * 0.032, 0.16, 0.42);
+    let rootSkinY = -Infinity;
+    wrapper.traverse((obj) => {
+      if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+      if (hasExplicitFin && isNamedFinMesh(obj)) return;
+      const pos = obj.geometry.attributes.position;
+      const matWorld = obj.matrixWorld;
+      for (let i = 0; i < pos.count; i++) {
+        tmp.fromBufferAttribute(pos, i).applyMatrix4(matWorld);
+        if (Math.abs(Math.abs(tmp.x) - lampX) > 0.35) continue;
+        if (Math.abs(tmp.z - lampZ) > 0.85) continue;
+        if (tmp.y > tailSpineY + 0.50 || tmp.y < tailSpineY - 2.20) continue;
+        if (tmp.y > rootSkinY) rootSkinY = tmp.y;
+      }
+    });
+
+    const lampY = Number.isFinite(rootSkinY) ? rootSkinY + 0.03 : tailSpineY - 0.06;
+    const tailLogoL = new THREE.Vector3(-lampX, lampY, lampZ);
+    const tailLogoR = new THREE.Vector3(lampX, lampY, lampZ);
+    const finMidZ = 0.55 * finZBaseMid + 0.45 * finZTopMid;
+    const finTargetL = new THREE.Vector3(-lampX * 0.78, tailSpineY + finH * 0.55, finMidZ);
+    const finTargetR = new THREE.Vector3(lampX * 0.78, tailSpineY + finH * 0.55, finMidZ);
+
+    // Pass 3: Write `aFinMask` (uniform subtle sky-bounce) AND `aLogoLight` (physical bottom-up diffuse floodlight)
+    const yStart = tailSpineY - 0.15;
+    const yEnd = tailSpineY + Math.max(1.0, finH * 0.16);
+    const zStart = halfLen * 0.25;
+    const zEnd = halfLen * 0.48;
+    const xInner = size.x * 0.04;
+    const xOuter = size.x * 0.08;
+
+    const evalLampIrrad = (px, py, pz, nx, ny, nz, lampPos, hFrac) => {
+      const sideSign = lampPos.x >= 0 ? 1.0 : -1.0;
+      // Left lamp illuminates left face of fin, right lamp illuminates right face, smooth wrap across leading edge
+      const sideGate = smoothstep(-0.14, 0.22, nx * sideSign);
+      if (sideGate <= 1e-4) return 0;
+
+      const vx = lampPos.x - px;
+      const vy = lampPos.y - py;
+      const vz = lampPos.z - pz;
+      const dist = Math.hypot(vx, vy, vz) || 1e-4;
+      const lx = vx / dist;
+      const ly = vy / dist;
+      const lz = vz / dist;
+
+      // Inverse-square + smooth vertical fade: brightest at fin root base, progressively dimming toward the top!
+      const dNorm = dist / finH;
+      const invSq = 1.0 / (0.34 + 1.38 * dNorm * dNorm);
+      const topFalloff = 1.0 - 0.58 * Math.pow(hFrac, 1.15);
+
+      // Broad, soft chordwise diffuse floodlight fan covering the entire airline logo cleanly
+      const zAim = lampZ * (1.0 - hFrac) + finZTopMid * hFrac;
+      const beamHalfW = finBaseChord * (0.46 + 0.34 * hFrac);
+      const dz = (pz - zAim) / beamHalfW;
+      const coneSpread = Math.exp(-0.46 * dz * dz);
+
+      const ndotl = clamp(nx * lx + ny * ly + nz * lz, 0, 1);
+      const diffuseInc = 0.58 + 0.42 * Math.pow(ndotl, 0.50);
+
+      return invSq * topFalloff * coneSpread * diffuseInc * sideGate;
+    };
+
+    wrapper.traverse((obj) => {
+      if (!obj.isMesh || !obj.geometry?.attributes?.position) return;
+      const geom = obj.geometry;
+      const pos = geom.attributes.position;
+      const normAttr = geom.attributes.normal || null;
+      const mask = new Float32Array(pos.count);
+      const logoLight = new Float32Array(pos.count);
+      const matWorld = obj.matrixWorld;
+      normMat.getNormalMatrix(matWorld);
+      const explicitFin = isNamedFinMesh(obj);
+
+      for (let i = 0; i < pos.count; i++) {
+        tmp.fromBufferAttribute(pos, i).applyMatrix4(matWorld);
+        let finWeight = 0;
+        if (hasExplicitFin) {
+          if (explicitFin) {
+            finWeight = smoothstep(tailSpineY - 0.35, tailSpineY + 0.20, tmp.y);
+          }
+        } else {
+          const yF = smoothstep(yStart, yEnd, tmp.y);
+          if (yF > 0) {
+            const zF = smoothstep(zStart, zEnd, tmp.z);
+            if (zF > 0) {
+              const xF = 1.0 - smoothstep(xInner, xOuter, Math.abs(tmp.x));
+              finWeight = yF * zF * xF;
+            }
+          }
+        }
+        if (finWeight <= 0) continue;
+
+        mask[i] = finWeight;
+
+        if (normAttr) {
+          tmpN.fromBufferAttribute(normAttr, i).applyMatrix3(normMat).normalize();
+        } else {
+          tmpN.set(tmp.x >= 0 ? 1 : -1, 0, 0);
+        }
+
+        const hFrac = clamp((tmp.y - tailSpineY) / finH, 0, 1);
+        const irradL = evalLampIrrad(tmp.x, tmp.y, tmp.z, tmpN.x, tmpN.y, tmpN.z, tailLogoL, hFrac);
+        const irradR = evalLampIrrad(tmp.x, tmp.y, tmp.z, tmpN.x, tmpN.y, tmpN.z, tailLogoR, hFrac);
+        logoLight[i] = clamp((irradL + irradR) * finWeight, 0, 1.25);
+      }
+
       geom.setAttribute('aFinMask', new THREE.BufferAttribute(mask, 1));
+      geom.setAttribute('aLogoLight', new THREE.BufferAttribute(logoLight, 1));
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
       for (const m of mats) {
         this._patchTailFinMaterial(m);
@@ -2482,6 +3415,8 @@ export class AircraftModelLoader {
     if (vFinSkinMat) {
       this._patchTailFinMaterial(vFinSkinMat);
     }
+
+    return { tailLogoL, tailLogoR, finTargetL, finTargetR, finH };
   }
 
   getAllSpecs() {
@@ -2493,11 +3428,31 @@ export class AircraftModelLoader {
     if (this.cache.has(key)) return this.cache.get(key);
 
     const spec = this.getSpec(id);
-    const url = './' + (useNoLogo && spec.nologoModelPath ? spec.nologoModelPath : spec.modelPath);
+    const useHQ = !useNoLogo && Boolean(spec.hqModelPath);
+    const url = './' + (useHQ ? spec.hqModelPath : useNoLogo && spec.nologoModelPath ? spec.nologoModelPath : spec.modelPath);
 
     const promise = (async () => {
-      const gltf = await this.loader.loadAsync(url);
+      let gltf;
+      try {
+        gltf = await this.loader.loadAsync(url);
+      } catch (err) {
+        if (useHQ) {
+          console.warn(`HQ model load failed for ${id}, falling back to standard model:`, err);
+          gltf = await this.loader.loadAsync('./' + spec.modelPath);
+        } else {
+          throw err;
+        }
+      }
       const raw = gltf.scene;
+
+      // Detect Blender parametric HQ airframe (preserves calibrated metallic/glass PBR & native hinged parts!)
+      let parametricNode = null;
+      raw.traverse((obj) => {
+        if (!parametricNode && obj.userData?.parametricAirframe) {
+          parametricNode = obj;
+        }
+      });
+      const isParametricHQ = Boolean(parametricNode);
 
       raw.traverse((obj) => {
         if (obj.isMesh) {
@@ -2506,8 +3461,65 @@ export class AircraftModelLoader {
           if (obj.material) {
             const upgradeToClearCoat = (m) => {
               if (!m) return m;
-              // Upgrade standard airliner skin to TailLitPhysicalNodeMaterial with authentic aviation ClearCoat lacquer
               let target = m;
+              if (isParametricHQ) {
+                const baseName = (m.name || '').replace(/\.\d+$/, '');
+                const isBareMetal =
+                  baseName === 'Titanium' ||
+                  baseName === 'Alloy' ||
+                  baseName === 'Thermal' ||
+                  baseName === 'ApuMetal' ||
+                  baseName === 'Chevron';
+                const isInletAlloy = baseName === 'InletAlloy';
+                const isGlass = baseName === 'Glass';
+                const isZorroMask = baseName === 'ZorroMask';
+                const isMatte = baseName === 'Seal' || baseName === 'Rubber';
+                const isLamp = baseName.startsWith('Mat_Nav');
+                const envIntensity = isBareMetal ? 1.05 : isInletAlloy ? 0.82 : isGlass ? 0.45 : isZorroMask ? 0.24 : isMatte ? 0.22 : 0.56;
+                const clearcoatVal = isGlass ? 0.62 : isZorroMask ? 0.22 : isMatte ? 0.0 : isInletAlloy ? 0.08 : isBareMetal ? 0.16 : 0.36;
+                const clearcoatRough = isGlass ? 0.08 : isZorroMask ? 0.24 : isInletAlloy ? 0.30 : isBareMetal ? 0.14 : 0.20;
+
+                if ((m.isMeshStandardMaterial || m.isMeshPhysicalMaterial) && !m.isNodeMaterial) {
+                  const phys = new TailLitPhysicalNodeMaterial(
+                    {
+                      name: m.name,
+                      color: m.color ? m.color.clone() : new THREE.Color(0xffffff),
+                      map: m.map || null,
+                      normalMap: m.normalMap || null,
+                      normalScale: m.normalScale ? m.normalScale.clone() : new THREE.Vector2(1, 1),
+                      roughnessMap: m.roughnessMap || null,
+                      metalnessMap: m.metalnessMap || null,
+                      aoMap: m.aoMap || null,
+                      aoMapIntensity: m.aoMapIntensity ?? 1,
+                      // Cockpit Glass must stay strictly dark (zero interior glow at night)
+                      emissive: isGlass ? new THREE.Color(0x000000) : (m.emissive ? m.emissive.clone() : new THREE.Color(0x000000)),
+                      emissiveMap: isGlass ? null : (m.emissiveMap || null),
+                      emissiveIntensity: isGlass ? 0 : (m.emissiveIntensity ?? (isLamp ? 2.5 : 1)),
+                      transparent: m.transparent,
+                      opacity: m.opacity,
+                      alphaTest: m.alphaTest,
+                      side: m.side,
+                      vertexColors: m.vertexColors,
+                      roughness: typeof m.roughness === 'number' ? m.roughness : 0.32,
+                      metalness: typeof m.metalness === 'number' ? m.metalness : 0.16,
+                      clearcoat: clearcoatVal,
+                      clearcoatRoughness: clearcoatRough,
+                      ior: 1.52,
+                    },
+                    this.tailLightUniforms,
+                  );
+                  phys.userData = { ...m.userData };
+                  m.dispose();
+                  target = phys;
+                }
+                target.envMap = this.envMap;
+                target.envMapIntensity = envIntensity;
+                target.shadowSide = THREE.BackSide;
+                target.needsUpdate = true;
+                return target;
+              }
+
+              // Legacy low-poly GLB upgrade to TailLitPhysicalNodeMaterial with aviation ClearCoat lacquer
               if ((m.isMeshStandardMaterial || m.isMeshPhysicalMaterial) && !m.isNodeMaterial) {
                 const phys = new TailLitPhysicalNodeMaterial(
                   {
@@ -2567,7 +3579,8 @@ export class AircraftModelLoader {
       const wrapper = new THREE.Group();
       const alignGroup = new THREE.Group();
       const isAirliner = id !== 'EVTOL' && id !== 'drone';
-      if (isAirliner) {
+      // Parametric Blender models already export directly into Three.js aircraft frame (-Z nose, +X starboard, +Y up)
+      if (isAirliner && !isParametricHQ) {
         alignGroup.rotation.y = Math.PI / 2;
       }
       alignGroup.add(raw);
@@ -2590,13 +3603,157 @@ export class AircraftModelLoader {
       scaledBox.getSize(scaledSize);
 
       // Lift airliner body by realistic engine-to-runway ground clearance so y = 0 is the exact tire contact plane
-      const groundClearance = isAirliner ? clamp(scaledSize.y * 0.088, 1.0, 1.85) : 0;
+      const groundClearance = isParametricHQ
+        ? (typeof parametricNode.userData?.groundClearance === 'number'
+            ? parametricNode.userData.groundClearance
+            : 1.12)
+        : isAirliner
+          ? clamp(scaledSize.y * 0.088, 1.0, 1.85)
+          : 0;
       alignGroup.position.set(-scaledCenter.x, -scaledBox.min.y + groundClearance, -scaledCenter.z);
       wrapper.updateMatrixWorld(true);
+
+      // Fast, clean assembly path for Blender parametric HQ airframes (no low-poly slicing/carving hacks!)
+      if (isParametricHQ) {
+        await applyParametricLivery(wrapper, id, spec.defaultLivery || 'american', { envMap: this.envMap });
+        wrapper.updateMatrixWorld(true);
+
+        const rawAnchors =
+          typeof parametricNode.userData?.anchors === 'string'
+            ? JSON.parse(parametricNode.userData.anchors)
+            : parametricNode.userData?.anchors || {};
+
+        const toWorld = (arr, fallback) => {
+          const v = Array.isArray(arr) ? new THREE.Vector3(arr[0], arr[1], arr[2]) : fallback.clone();
+          return v.applyMatrix4(parametricNode.matrixWorld);
+        };
+        const toWorldY = (yVal, fallbackY) => {
+          if (typeof yVal !== 'number') return fallbackY;
+          return new THREE.Vector3(0, yVal, 0).applyMatrix4(parametricNode.matrixWorld).y;
+        };
+        const toWorldZ = (zVal, fallbackZ) => {
+          if (typeof zVal !== 'number') return fallbackZ;
+          return new THREE.Vector3(0, 0, zVal).applyMatrix4(parametricNode.matrixWorld).z;
+        };
+
+        const dorsalY = toWorldY(rawAnchors.dorsalY, scaledSize.y * 0.45);
+        const lights = {
+          leftNav: toWorld(rawAnchors.leftNav, new THREE.Vector3(-scaledSize.x * 0.49, scaledSize.y * 0.4, 8)),
+          rightNav: toWorld(rawAnchors.rightNav, new THREE.Vector3(scaledSize.x * 0.49, scaledSize.y * 0.4, 8)),
+          leftStrobe: toWorld(rawAnchors.leftStrobe, new THREE.Vector3(-scaledSize.x * 0.50, scaledSize.y * 0.41, 9.5)),
+          rightStrobe: toWorld(rawAnchors.rightStrobe, new THREE.Vector3(scaledSize.x * 0.50, scaledSize.y * 0.41, 9.5)),
+          beaconTop: toWorld(rawAnchors.beaconTop, new THREE.Vector3(0, dorsalY + 0.06, -4)),
+          beaconBot: toWorld(rawAnchors.beaconBot, new THREE.Vector3(0, groundClearance + 0.4, 0)),
+          landingL: toWorld(rawAnchors.landingL, new THREE.Vector3(-3.6, groundClearance + 1.8, -10)),
+          landingR: toWorld(rawAnchors.landingR, new THREE.Vector3(3.6, groundClearance + 1.8, -10)),
+        };
+
+        const gearMounts = {
+          noseAttachY: toWorldY(rawAnchors.noseAttachY, groundClearance + 1.25),
+          noseSkinY: toWorldY(rawAnchors.noseSkinY, groundClearance + 1.12),
+          noseAttachZ: toWorldZ(rawAnchors.noseAttachZ, -scaledSize.z * 0.375),
+          mainAttachY: toWorldY(rawAnchors.mainAttachY, groundClearance + 2.40),
+          mainBellyAttachY: toWorldY(rawAnchors.mainBellyAttachY, groundClearance + 1.85),
+          mainBellySkinY: toWorldY(rawAnchors.mainBellySkinY, groundClearance + 0.72),
+          mainAttachZ: toWorldZ(rawAnchors.mainAttachZ, -1.56),
+        };
+
+        // Pick clean Porcelain/Wing material for landing-gear doors so they match the composite underbelly
+        let gearDoorMat = null;
+        wrapper.traverse((obj) => {
+          if (gearDoorMat || !obj.isMesh || !obj.material) return;
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (m?.name?.startsWith('Porcelain') || m?.name?.startsWith('Wing')) {
+              gearDoorMat = m;
+              break;
+            }
+          }
+        });
+
+        const tailLogoRig = this._applyTailFinLighting(wrapper, scaledSize, dorsalY, null);
+        lights.tailLogoL = tailLogoRig.tailLogoL;
+        lights.tailLogoR = tailLogoRig.tailLogoR;
+        lights.finTargetL = tailLogoRig.finTargetL;
+        lights.finTargetR = tailLogoRig.finTargetR;
+        lights.finH = tailLogoRig.finH;
+
+        return {
+          template: wrapper,
+          size: scaledSize,
+          geometryData: {
+            lights,
+            dorsalY,
+            gearMounts,
+            surfaces: null,
+            gearDoorMat,
+          },
+          fairingTemplates: { fixedFairings: [], hingedFairings: [] },
+          carvedSurfaces: null,
+          isAirliner,
+          isParametricHQ: true,
+        };
+      }
 
       // Apply smooth angle-weighted normals across UV seams on A350 (eliminates 467 faceted rib creases!)
       if (id === 'A350') {
         smoothAircraftNormals(wrapper, 44);
+      }
+
+      // Relax B787.glb's slightly pinched dorsal centerline ridge (±0.21m crown has 2x steeper normal
+      // curvature than the adjacent fuselage cylinder, causing a faint specular Mach-band along x=0)
+      if (id === 'B787') {
+        wrapper.updateMatrixWorld(true);
+        const tmpV = new THREE.Vector3();
+        const tmpN = new THREE.Vector3();
+        const invMatWorld = new THREE.Matrix4();
+        const normMat = new THREE.Matrix3();
+        const invNormMat = new THREE.Matrix3();
+        const yMinCrown = scaledSize.y * 0.34;
+        const yMaxCrown = scaledSize.y * 0.56;
+        const zFinCut = scaledSize.z * 0.24;
+
+        wrapper.traverse((obj) => {
+          if (!obj.isMesh || !obj.geometry?.attributes?.position || !obj.geometry?.attributes?.normal) return;
+          const pos = obj.geometry.attributes.position;
+          const norm = obj.geometry.attributes.normal;
+          const matWorld = obj.matrixWorld;
+          invMatWorld.copy(matWorld).invert();
+          normMat.getNormalMatrix(matWorld);
+          invNormMat.copy(normMat).invert();
+
+          let modifiedPos = false;
+          let modifiedNorm = false;
+
+          for (let i = 0; i < pos.count; i++) {
+            tmpV.fromBufferAttribute(pos, i).applyMatrix4(matWorld);
+            if (Math.abs(tmpV.x) > 0.36 || tmpV.y < yMinCrown || tmpV.y > yMaxCrown || tmpV.z > zFinCut) continue;
+
+            tmpN.fromBufferAttribute(norm, i).applyMatrix3(normMat).normalize();
+            if (tmpN.y < 0.78) continue;
+
+            // Smooth lateral normal slope to match the true ~3.25m fuselage crown radius (eliminates x=0 crease)
+            const targetNx = clamp(tmpV.x / 3.25, -0.14, 0.14);
+            const blend = 1.0 - clamp(Math.abs(tmpV.x) / 0.36, 0, 1);
+            tmpN.x = tmpN.x * (1 - blend * 0.85) + targetNx * (blend * 0.85);
+            const remSq = Math.max(0.01, 1.0 - tmpN.x * tmpN.x - tmpN.z * tmpN.z);
+            const worldNy = Math.sqrt(remSq);
+            tmpN.y = worldNy;
+            tmpN.normalize().applyMatrix3(invNormMat).normalize();
+            norm.setXYZ(i, tmpN.x, tmpN.y, tmpN.z);
+            modifiedNorm = true;
+
+            // Gently relax the 1.1cm pinched apex on the exact centerline (|x| < 3cm) onto the circular arc
+            if (Math.abs(tmpV.x) < 0.03 && worldNy > 0.88 && tmpV.z < scaledSize.z * 0.18) {
+              tmpV.y -= 0.011;
+              tmpV.applyMatrix4(invMatWorld);
+              pos.setXYZ(i, tmpV.x, tmpV.y, tmpV.z);
+              modifiedPos = true;
+            }
+          }
+          if (modifiedNorm) norm.needsUpdate = true;
+          if (modifiedPos) pos.needsUpdate = true;
+        });
       }
 
       // Apply iconic Airbus A380-800 gull-wing upward arch (steep belly-to-engine rise curving gently to wingtips)
@@ -2624,9 +3781,25 @@ export class AircraftModelLoader {
         this.tailLightUniforms,
       );
 
-      // Apply subtle, smoothly-feathered vertical stabilizer lighting lift across all airliners
+      // Upgrade BOTH upper & lower main wings on all airliners to dedicated 2048x2048 PBR wing textures
+      // aligned 100% with the exact 3D wing planform and control-surface hinge coordinates BEFORE carving!
+      if (isAirliner && geometryData.surfaces) {
+        upgradeAircraftWings(wrapper, id, scaledSize, {
+          surfaces: geometryData.surfaces,
+          fairingData,
+          envMap: this.envMap,
+          createMaterial: (params) => new TailLitPhysicalNodeMaterial(params, this.tailLightUniforms),
+        });
+      }
+
+      // Apply smooth vertical stabilizer lighting + bottom-up diffuse tail logo floodlights across all airliners
       if (isAirliner) {
-        this._applyTailFinLighting(wrapper, scaledSize, geometryData.dorsalY, geometryData.surfaces?.materials?.vFinSkinMat);
+        const tailLogoRig = this._applyTailFinLighting(wrapper, scaledSize, geometryData.dorsalY, geometryData.surfaces?.materials?.vFinSkinMat);
+        geometryData.lights.tailLogoL = tailLogoRig.tailLogoL;
+        geometryData.lights.tailLogoR = tailLogoRig.tailLogoR;
+        geometryData.lights.finTargetL = tailLogoRig.finTargetL;
+        geometryData.lights.finTargetR = tailLogoRig.finTargetR;
+        geometryData.lights.finH = tailLogoRig.finH;
       }
 
       // Surgically carve flaps, ailerons, elevators & rudder directly out of GLB meshes (zero ghost duplicate when deflected!)
@@ -2634,6 +3807,11 @@ export class AircraftModelLoader {
         isAirliner && geometryData.surfaces
           ? carveControlSurfaces(wrapper, scaledSize, geometryData.surfaces)
           : null;
+
+      // Open the sealed GLB tailcone tip and attach a small, hollow, fuselage-matched APU exhaust pipe on all airliners
+      if (isAirliner) {
+        attachAirlinerApuExhaust(wrapper, id, scaledSize, this.colorSampler, this.envMap);
+      }
 
       // Bind every detached flap-track fairing as ONE unbroken solid body hinged at its leading tip
       // (or mounted directly to flap.pivot if entirely aft of hinge) — zero break, zero poke-through!
@@ -2652,13 +3830,6 @@ export class AircraftModelLoader {
   _createAviationLamp({ position, colorHex, flareTex, lensRadius = 0.14, flareScale = 2.4 }) {
     const group = new THREE.Group();
     group.position.copy(position);
-
-    const bezel = new THREE.Mesh(
-      new THREE.CylinderGeometry(lensRadius * 1.25, lensRadius * 1.4, lensRadius * 0.5, 10),
-      new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.8, roughness: 0.35 }),
-    );
-    bezel.rotation.x = Math.PI / 2;
-    group.add(bezel);
 
     const lensMat = new THREE.MeshBasicMaterial({ color: colorHex });
     const lens = new THREE.Mesh(new THREE.SphereGeometry(lensRadius, 10, 8), lensMat);
@@ -2680,13 +3851,94 @@ export class AircraftModelLoader {
     return { group, lens, flare, flareMat, baseFlareScale: flareScale };
   }
 
-  async createInstance(id, { isNpc = false, useNoLogo = false } = {}) {
+  /** Hot-swaps the airline livery on an active Blender parametric HQ aircraft without reloading geometry. */
+  async setAircraftLivery(root, aircraftId, liveryId) {
+    if (!root?.userData?.isParametricHQ) return false;
+    return applyParametricLivery(root, aircraftId, liveryId, { envMap: this.envMap });
+  }
+
+  async createInstance(id, { isNpc = false, useNoLogo = false, liveryId = null } = {}) {
     await this.loadSpecs();
-    const { template, size, geometryData, fairingTemplates, carvedSurfaces, isAirliner } = await this._loadTemplate(id, useNoLogo);
+    const {
+      template,
+      size,
+      geometryData,
+      fairingTemplates,
+      carvedSurfaces,
+      isAirliner,
+      isParametricHQ = false,
+    } = await this._loadTemplate(id, useNoLogo);
 
     const root = new THREE.Group();
     root.name = `Aircraft_${id}${isNpc ? '_NPC' : '_Player'}`;
-    root.add(template.clone(true));
+    const body = template.clone(true);
+    root.add(body);
+
+    // Clone livery-swappable materials per instance and bind native Blender hinged control surfaces & 3D fan rotors
+    const parametricControls = [];
+    const parametricRotors = [];
+    const cabinEmissiveMats = [];
+    if (isParametricHQ) {
+      const clonedLiveryMats = new Map();
+      const swapClone = (m) => {
+        if (!m?.name) return m;
+        const baseName = m.name.replace(/\.\d+$/, '');
+        if (baseName !== 'Fuselage' && baseName !== 'Fin' && baseName !== 'Nacelle' && baseName !== 'Winglet') return m;
+        if (!clonedLiveryMats.has(m)) {
+          const cloned = m.clone();
+          if (baseName === 'Fuselage' && cloned.emissiveMap) {
+            cabinEmissiveMats.push(cloned);
+          }
+          clonedLiveryMats.set(m, cloned);
+        }
+        return clonedLiveryMats.get(m);
+      };
+
+      body.traverse((obj) => {
+        if (obj.isMesh && obj.material) {
+          obj.material = Array.isArray(obj.material) ? obj.material.map(swapClone) : swapClone(obj.material);
+        }
+        if (obj.userData?.hinge && obj.userData?.controlType) {
+          const h = obj.userData.hinge;
+          const axis = new THREE.Vector3(h[0], h[1], h[2]).normalize();
+          parametricControls.push({
+            node: obj,
+            type: obj.userData.controlType,
+            side: obj.userData.controlSide || 'C',
+            spoilerIndex: obj.userData.spoilerIndex || 0,
+            rollSpoiler: Boolean(obj.userData.rollSpoiler),
+            axis,
+            basePos: obj.position.clone(),
+            baseQuat: obj.quaternion.clone(),
+          });
+        } else if (obj.userData?.controlType === 'reverser' && obj.userData?.slideAxis) {
+          const sa = obj.userData.slideAxis;
+          parametricControls.push({
+            node: obj,
+            type: 'reverser',
+            side: obj.userData.controlSide || 'C',
+            slideAxis: new THREE.Vector3(sa[0], sa[1], sa[2]).normalize(),
+            slideDist: Number(obj.userData.slideDist) || 0.68,
+            basePos: obj.position.clone(),
+            baseQuat: obj.quaternion.clone(),
+          });
+        }
+        // Match ONLY parent rotor nodes carrying glTF extras.rotorAxis (never multi-material child
+        // primitives Rotor_L_1..4, which previously got opposite spinSign and cancelled Rotor_L to 0!)
+        if (obj.userData?.rotorAxis) {
+          const side = obj.userData?.rotorSide || (obj.name?.endsWith('_L') ? 'L' : 'R');
+          parametricRotors.push({
+            node: obj,
+            side,
+            spinSign: 1,
+          });
+        }
+      });
+
+      if (liveryId) {
+        await applyParametricLivery(root, id, liveryId, { envMap: this.envMap });
+      }
+    }
 
     const L = geometryData.lights;
     const lensR = clamp(size.x * 0.0028, 0.06, 0.18);
@@ -2706,13 +3958,6 @@ export class AircraftModelLoader {
       flareTex: this.flareTextures.green,
       lensRadius: lensR,
       flareScale: flareS * 0.95,
-    });
-    const tailWhite = this._createAviationLamp({
-      position: L.tailWhite,
-      colorHex: 0xf8fafc,
-      flareTex: this.flareTextures.white,
-      lensRadius: lensR * 0.9,
-      flareScale: flareS * 0.85,
     });
     const beaconTop = this._createAviationLamp({
       position: L.beaconTop,
@@ -2757,23 +4002,81 @@ export class AircraftModelLoader {
       flareScale: flareS * 1.3,
     });
 
-    const beamLen = clamp(size.z * 0.85, 16, 48);
-    const beamGeo = new THREE.ConeGeometry(beamLen * 0.14, beamLen, 14, 1, true);
-    beamGeo.translate(0, -beamLen * 0.5, 0);
-    beamGeo.rotateX(Math.PI / 2 + 0.08);
-    const beamMat = new THREE.MeshBasicMaterial({
-      map: this.flareTextures.beam,
-      color: 0xfff6d8,
-      transparent: true,
-      opacity: 0.28,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-    const beamL = new THREE.Mesh(beamGeo, beamMat);
-    const beamR = new THREE.Mesh(beamGeo, beamMat);
+    const beamLen = clamp(size.z * 0.95, 22, 58);
+    // High-segment open frustums (starting from real lamp lens radius instead of a pinched cone apex)
+    const coreGeo = new THREE.CylinderGeometry(lensR * 1.15, beamLen * 0.145, beamLen, 36, 1, true);
+    coreGeo.translate(0, -beamLen * 0.5, 0);
+    coreGeo.rotateX(Math.PI / 2 + 0.08);
+
+    const sheathLen = beamLen * 1.08;
+    const sheathGeo = new THREE.CylinderGeometry(lensR * 2.2, sheathLen * 0.28, sheathLen, 36, 1, true);
+    sheathGeo.translate(0, -sheathLen * 0.5, 0);
+    sheathGeo.rotateX(Math.PI / 2 + 0.08);
+
+    const beamL = new THREE.Group();
+    const beamLCore = new THREE.Mesh(coreGeo, this.landingBeamCoreMat);
+    const beamLSheath = new THREE.Mesh(sheathGeo, this.landingBeamSheathMat);
+    beamLCore.renderOrder = 4;
+    beamLSheath.renderOrder = 3;
+    beamL.add(beamLSheath, beamLCore);
+
+    const beamR = new THREE.Group();
+    const beamRCore = new THREE.Mesh(coreGeo, this.landingBeamCoreMat);
+    const beamRSheath = new THREE.Mesh(sheathGeo, this.landingBeamSheathMat);
+    beamRCore.renderOrder = 4;
+    beamRSheath.renderOrder = 3;
+    beamR.add(beamRSheath, beamRCore);
+
     landL.group.add(beamL);
     landR.group.add(beamR);
+
+    // 1b. Left & Right Tail Logo Floodlights (flush at vertical-stabilizer root fillet — ZERO black bezel,
+    // casting soft upward diffuse illumination across both sides of the vertical stabilizer & airline logo!)
+    let logoLampL = null;
+    let logoLampR = null;
+    let logoBeamL = null;
+    let logoBeamR = null;
+    if (isAirliner && L.tailLogoL && L.tailLogoR) {
+      const logoLensR = clamp(lensR * 0.48, 0.038, 0.085);
+      const logoFlareS = clamp(flareS * 0.52, 0.55, 1.60);
+      logoLampL = this._createAviationLamp({
+        position: L.tailLogoL,
+        colorHex: 0xfff3d8,
+        flareTex: this.flareTextures.warm,
+        lensRadius: logoLensR,
+        flareScale: logoFlareS,
+      });
+      logoLampR = this._createAviationLamp({
+        position: L.tailLogoR,
+        colorHex: 0xfff3d8,
+        flareTex: this.flareTextures.warm,
+        lensRadius: logoLensR,
+        flareScale: logoFlareS,
+      });
+      // Hide bright lens sphere in clear daytime so fuselage root stays 100% seamless; glow emerges at dusk/night!
+      logoLampL.lens.visible = false;
+      logoLampR.lens.visible = false;
+
+      // Soft wide upward diffuse volumetric light wash aimed from each fin-root lamp upward along the fin face
+      const finH = L.finH || Math.max(4.5, size.y * 0.5);
+      const logoBeamLen = clamp(finH * 0.88, 4.0, 12.2);
+      const logoConeGeo = new THREE.CylinderGeometry(logoLensR * 1.35, logoBeamLen * 0.52, logoBeamLen, 32, 1, true);
+      logoConeGeo.translate(0, -logoBeamLen * 0.5, 0);
+
+      const orientCone = (originPos, targetPos) => {
+        const cone = new THREE.Mesh(logoConeGeo, this.logoBeamMat);
+        cone.renderOrder = 3;
+        const dir = new THREE.Vector3().subVectors(targetPos, originPos).normalize();
+        cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, -1, 0), dir);
+        cone.visible = false;
+        return cone;
+      };
+      logoBeamL = orientCone(L.tailLogoL, L.finTargetL || new THREE.Vector3(L.tailLogoL.x, L.tailLogoL.y + finH * 0.55, L.tailLogoL.z));
+      logoBeamR = orientCone(L.tailLogoR, L.finTargetR || new THREE.Vector3(L.tailLogoR.x, L.tailLogoR.y + finH * 0.55, L.tailLogoR.z));
+      logoLampL.group.add(logoBeamL);
+      logoLampR.group.add(logoBeamR);
+      root.add(logoLampL.group, logoLampR.group);
+    }
 
     // Real forward runway-illuminating landing SpotLight for player aircraft (active at dusk/night with gear down)
     let landingSpot = null;
@@ -2790,7 +4093,6 @@ export class AircraftModelLoader {
     root.add(
       navLeft.group,
       navRight.group,
-      tailWhite.group,
       beaconTop.group,
       beaconBot.group,
       strobeL.group,
@@ -2806,9 +4108,13 @@ export class AircraftModelLoader {
         aircraftId: id,
         size,
         noseAttachY: geometryData.gearMounts.noseAttachY,
+        noseSkinY: geometryData.gearMounts.noseSkinY,
+        noseAttachZ: geometryData.gearMounts.noseAttachZ,
         mainAttachY: geometryData.gearMounts.mainAttachY,
+        mainBellyAttachY: geometryData.gearMounts.mainBellyAttachY,
+        mainBellySkinY: geometryData.gearMounts.mainBellySkinY,
         mainAttachZ: geometryData.gearMounts.mainAttachZ,
-        skinMaterial: geometryData.surfaces?.materials?.wingSkinMat,
+        skinMaterial: geometryData.gearDoorMat || geometryData.surfaces?.materials?.wingSkinMat,
         warmFlareTex: this.flareTextures.warm,
       });
       root.add(gearRig.root);
@@ -2857,7 +4163,6 @@ export class AircraftModelLoader {
     root.userData.aircraftLights = {
       navLeft,
       navRight,
-      tailWhite,
       beaconTop,
       beaconBot,
       strobeL,
@@ -2866,11 +4171,23 @@ export class AircraftModelLoader {
       landR,
       beamL,
       beamR,
+      logoLampL,
+      logoLampR,
+      logoBeamL,
+      logoBeamR,
+      beamTimeUniform: this.beamTimeUniform,
       landingSpot,
       phaseOffset: Math.random() * 6.28,
     };
     root.userData.gearRig = gearRig;
     root.userData.controlRig = controlRig;
+    root.userData.parametricControls = parametricControls.length ? parametricControls : null;
+    root.userData.parametricRotors = parametricRotors.length ? parametricRotors : null;
+    if (!root.userData.cabinEmissiveMats && cabinEmissiveMats.length) {
+      root.userData.cabinEmissiveMats = cabinEmissiveMats;
+    }
+    root.userData.isParametricHQ = isParametricHQ;
+    root.userData.aircraftId = id;
     root.userData.a350Details = a350Details;
     root.userData.contactShadow = contactShadow;
     root.userData.size = size;
@@ -3286,6 +4603,7 @@ export class AircraftModelLoader {
       groundSpeedMs = 0,
       onGround = true,
       lightsBoost = false,
+      timeOfDay = null,
       flapAngleDeg = 0,
       speedbrakePos = 0,
       ctrlPitch = 0,
@@ -3313,7 +4631,6 @@ export class AircraftModelLoader {
 
       info.navLeft.flareMat.opacity = 0.75 * envBoost;
       info.navRight.flareMat.opacity = 0.75 * envBoost;
-      info.tailWhite.flareMat.opacity = 0.68 * envBoost;
 
       info.beaconTop.flare.visible = beaconFlash > 0.05;
       info.beaconBot.flare.visible = beaconFlash > 0.05;
@@ -3335,12 +4652,52 @@ export class AircraftModelLoader {
       info.landR.flareMat.opacity = showLanding ? (lightsBoost ? 0.95 : 0.45) : 0;
       info.beamL.visible = showLanding && lightsBoost;
       info.beamR.visible = showLanding && lightsBoost;
+      if (info.beamTimeUniform && lightsBoost) {
+        info.beamTimeUniform.value = elapsedSec;
+      }
+      // Left & Right Tail Logo Floodlights (bottom-up diffuse illumination from vertical-fin root fillet)
+      if (info.logoLampL && info.logoLampR) {
+        const isNight = timeOfDay === 'night';
+        const isTwilight = timeOfDay === 'dusk' || timeOfDay === 'dawn';
+        const logoActive = isNight || isTwilight || lightsBoost;
+        const flareOp = isNight ? 0.62 : isTwilight ? 0.42 : lightsBoost ? 0.55 : 0.0;
+        info.logoLampL.lens.visible = logoActive;
+        info.logoLampR.lens.visible = logoActive;
+        info.logoLampL.flare.visible = flareOp > 0.05;
+        info.logoLampR.flare.visible = flareOp > 0.05;
+        info.logoLampL.flareMat.opacity = flareOp;
+        info.logoLampR.flareMat.opacity = flareOp;
+        if (info.logoBeamL && info.logoBeamR) {
+          info.logoBeamL.visible = logoActive;
+          info.logoBeamR.visible = logoActive;
+        }
+      }
       if (info.landingSpot) {
         const spotOn = showLanding && lightsBoost && enableLandingSpot && aglM < 130;
         info.landingSpot.visible = spotOn;
         if (spotOn) {
           const altAtten = clamp(1 - aglM / 130, 0.15, 1.0);
           info.landingSpot.intensity = 120 * altAtten;
+        }
+      }
+    }
+
+    // 1a-cabin. Night & dusk passenger cabin window interior glow (cockpit Glass remains strictly dark!)
+    const cabinMats = mesh?.userData?.cabinEmissiveMats;
+    if (cabinMats) {
+      const targetCabinGlow =
+        timeOfDay === 'night'
+          ? 1.75
+          : timeOfDay === 'dusk'
+            ? 0.90
+            : timeOfDay === 'day'
+              ? 0.0
+              : lightsBoost
+                ? 1.55
+                : 0.0;
+      for (const cm of cabinMats) {
+        if (Math.abs((cm.emissiveIntensity ?? 0) - targetCabinGlow) > 0.005) {
+          cm.emissiveIntensity = targetCabinGlow;
         }
       }
     }
@@ -3359,6 +4716,83 @@ export class AircraftModelLoader {
     // 1c. Animate spinning 3D Rolls-Royce Trent XWB fan blades on A350
     if (mesh?.userData?.a350Details) {
       updateA350PrecisionDetails(mesh.userData.a350Details, dt, n1Pct);
+    }
+
+    // 1c-hq. Animate native Blender parametric 3D turbofan rotors (both L & R GEnx-1B fans!)
+    // Smooth throttle-coupled N1 RPM curve:
+    //   - Engine off / crashed (n1 <= 2%): stopped
+    //   - Ground Idle (n1 ~ 22%, throttle 0%): slow, graceful ~1.7 rad/s (~0.27 rev/s) so blades & spinner spiral are clearly visible
+    //   - Climb / TOGA (n1 ~ 95..100%): fast ~36 rad/s turbofan spin scaling smoothly with spooled N1!
+    const pRotors = mesh?.userData?.parametricRotors;
+    if (pRotors) {
+      const clampedN1 = clamp(n1Pct, 0, 110);
+      let omegaRadS = 0;
+      if (clampedN1 > 2) {
+        const idleBlend = clamp(clampedN1 / 22, 0, 1);
+        const powerFrac = clamp((clampedN1 - 22) / 78, 0, 1.15);
+        omegaRadS = idleBlend * 1.70 + Math.pow(powerFrac, 1.55) * 34.5;
+      }
+      const dTheta = omegaRadS * Math.min(dt, 0.05);
+      for (const r of pRotors) {
+        r.node.rotation.z = (r.node.rotation.z + dTheta * r.spinSign) % (Math.PI * 2);
+      }
+    }
+
+    // 1c-ctrl. Animate native Blender parametric hinged control surfaces (flaps, spoilers, ailerons, elevators, rudder)
+    const pCtrls = mesh?.userData?.parametricControls;
+    if (pCtrls) {
+      const qTmp = new THREE.Quaternion();
+      // Calibrated mechanical droop (0.72x): compensates for inherent ~9 deg supercritical upper-skin TE slope
+      // and wing sweep projection so detents 10/20/30/40 visually match real Boeing 787-8 Flaps (7..29 deg max)!
+      const flapRad = clamp(flapAngleDeg, 0, 40) * 0.72 * DEG2RAD;
+      const ailRad = clamp(ctrlRoll, -1, 1) * 18 * DEG2RAD;
+      const elevRad = -clamp(ctrlPitch, -1, 1) * 20 * DEG2RAD;
+      const rudRad = clamp(ctrlYaw, -1, 1) * 24 * DEG2RAD;
+      // Boeing 787 Speedbrakes / Spoilers:
+      // - Ground rollout full deploy: ~54 deg; In-flight speedbrake deploy: ~45 deg
+      // - Roll-assist multifunctional outboard spoilers (3..7) also lift asymmetrically on significant roll input
+      const spMaxDeg = onGround ? 54 : 45;
+      const spBaseDeg = clamp(speedbrakePos, 0, 1) * spMaxDeg;
+      const spRollR = Math.max(0, Math.abs(ctrlRoll) > 0.12 ? ctrlRoll : 0) * 20;
+      const spRollL = Math.max(0, Math.abs(ctrlRoll) > 0.12 ? -ctrlRoll : 0) * 20;
+
+      const flapFrac = clamp(flapAngleDeg / 40, 0, 1);
+      const revFrac = clamp(reversePos, 0, 1);
+      for (const c of pCtrls) {
+        if (c.type === 'reverser') {
+          // Authentic GEnx-1B translating thrust reverser sleeve slides aft exposing 3D cascade vanes!
+          c.node.position.copy(c.basePos).addScaledVector(c.slideAxis, revFrac * c.slideDist);
+          continue;
+        }
+        let ang = 0;
+        if (c.type === 'flap') {
+          // Right-hand rule around +X-aligned swept hinge: +angle rotates trailing edge (+Z) DOWNWARD (-Y)!
+          ang = flapRad;
+          // Authentic subtle Boeing 787 Fowler flap aft-and-downward translation on deployment (zero exposed cliff!)
+          c.node.position.set(
+            c.basePos.x,
+            c.basePos.y - flapFrac * 0.11,
+            c.basePos.z + flapFrac * 0.24,
+          );
+        } else if (c.type === 'spoiler') {
+          // Negative angle around +X-aligned swept hinge rotates trailing edge (+Z) UPWARD (+Y)!
+          const rollAdd = c.rollSpoiler ? (c.side === 'R' ? spRollR : spRollL) : 0;
+          const spDeg = Math.min(58, spBaseDeg + rollAdd);
+          ang = -spDeg * DEG2RAD;
+        } else if (c.type === 'aileron') {
+          ang = c.side === 'R' ? -ailRad : ailRad;
+        } else if (c.type === 'elevator') {
+          ang = elevRad;
+        } else if (c.type === 'rudder') {
+          ang = rudRad;
+        }
+        if (Math.abs(ang) > 1e-4) {
+          qTmp.setFromAxisAngle(c.axis, ang);
+          c.node.quaternion.copy(c.baseQuat).multiply(qTmp);
+        } else {
+          c.node.quaternion.copy(c.baseQuat);
+        }
+      }
     }
 
     // 1d. Keep soft ground-hugging Contact AO shadow flush on the tarmac (even during takeoff pitch/bank) & fade smoothly with AGL

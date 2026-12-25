@@ -1,11 +1,12 @@
+import { CONTINENT_ORDER, CHINA_STATE_ORDER } from '../world/airports.js';
+import { AIRLINE_PRESETS, getPresetAirlineById, isAirlinerWithLiveries } from '../aircraft/LiveryPainter.js';
+
 /**
- * ESC Game Options Menu (Page 1 = 游戏选项, Page 2 = 按键与系统).
- * Page 1 controls:
- *  - 游戏场景选择: 起飞 / 高空巡航 / 五边进近 / 突发险情 / 机场盘旋
- *  - 机场选择: 北京 & 河北机场列表 + 跑道选择 + 机型选择
- *  - 时间选择: 黎明 / 白天 / 黄昏 / 夜晚
- *  - 天气模拟: 晴天 / 阴天 / 雨天 / 雪天 / 大风
- *  - 游戏视角: 尾随 / 环绕 / 地面塔台 / 驾驶舱
+ * Fullscreen ESC Game Options Menu:
+ *  - Page 1: 游戏选项 (Scenario, Aircraft, Time, Weather, Camera, Quality + Multi-Level Global Airport & World Wonders Browser)
+ *  - Page 2: 机型选择
+ *  - Page 3: 飞行任务制定
+ *  - Page 4: 按键与系统
  */
 const PROVINCE_BADGE_CLASS = {
   北京: 'prov-bj',
@@ -13,6 +14,10 @@ const PROVINCE_BADGE_CLASS = {
   河北: 'prov-hb',
   山西: 'prov-sx',
   山东: 'prov-sd',
+  四川: 'prov-sc',
+  云南: 'prov-yn',
+  西藏: 'prov-xz',
+  世界奇观: 'prov-world',
 };
 
 const CATEGORY_CN = {
@@ -31,6 +36,73 @@ const APPROACH_TYPE_DESC = {
   crosswind_circling: '强侧风 / 盘旋换端进近（进阶）：18 kt 强侧风下过场盘旋切换至跑道反端，蟹形偏流修正着陆。',
 };
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function highlightText(text, tokens) {
+  const safe = escapeHtml(text);
+  if (!tokens || tokens.length === 0) return safe;
+  const pattern = tokens.map(escapeRegExp).filter(Boolean).join('|');
+  if (!pattern) return safe;
+  return safe.replace(new RegExp(`(${pattern})`, 'gi'), '<mark class="ap-hl">$1</mark>');
+}
+
+function sortContinents(names) {
+  return [...names].sort((a, b) => {
+    const ia = CONTINENT_ORDER.indexOf(a);
+    const ib = CONTINENT_ORDER.indexOf(b);
+    if (ia !== -1 || ib !== -1) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+    return a.localeCompare(b, 'zh-CN');
+  });
+}
+
+function sortCountries(entries) {
+  return [...entries].sort((a, b) => {
+    if (a.name === '中国' && b.name !== '中国') return -1;
+    if (b.name === '中国' && a.name !== '中国') return 1;
+    if (a.minPriority !== b.minPriority) return a.minPriority - b.minPriority;
+    return a.name.localeCompare(b.name, 'zh-CN');
+  });
+}
+
+function sortStates(entries, country) {
+  return [...entries].sort((a, b) => {
+    if (country === '中国') {
+      const ia = CHINA_STATE_ORDER.indexOf(a.name);
+      const ib = CHINA_STATE_ORDER.indexOf(b.name);
+      if (ia !== -1 || ib !== -1) return (ia === -1 ? 999 : ia) - (ib === -1 ? 999 : ib);
+    }
+    if (a.minPriority !== b.minPriority) return a.minPriority - b.minPriority;
+    return a.name.localeCompare(b.name, 'zh-CN');
+  });
+}
+
+function groupByKey(list, keyFn) {
+  const map = new Map();
+  for (const item of list) {
+    const key = keyFn(item) || '其他';
+    let bucket = map.get(key);
+    if (!bucket) {
+      bucket = { name: key, items: [], minPriority: item.priority ?? 999 };
+      map.set(key, bucket);
+    }
+    bucket.items.push(item);
+    if ((item.priority ?? 999) < bucket.minPriority) {
+      bucket.minPriority = item.priority ?? 999;
+    }
+  }
+  return Array.from(map.values());
+}
+
 export class MenuUI {
   constructor(callbacks) {
     this.callbacks = callbacks;
@@ -45,22 +117,70 @@ export class MenuUI {
       airportIcao: 'ZBAA',
       runwayIndex: 0,
       aircraftId: 'B787',
+      liveryId: 'american',
       useNoLogo: false,
       timeOfDay: 'day',
       weather: 'clear',
       cameraMode: 'chase',
       qualityPreset: 'high',
-      provinceFilter: 'all', // 'all' | '北京' | '天津' | '河北' | '山西' | '山东'
+    };
+
+    // Multi-level airport & world wonders browser state
+    this.browse = {
+      mode: 'region', // 'region' | 'wonders'
+      continent: 'all',
+      country: 'all',
+      state: 'all',
+      city: 'all',
+      wonderCountry: 'all',
+      searchQuery: '',
     };
 
     this.elOverlay = document.getElementById('esc-menu-overlay');
     this.elAirportList = document.getElementById('menu-airport-list');
     this.elRunwaySelect = document.getElementById('menu-runway-select');
-    this.elAircraftQuick = document.getElementById('menu-aircraft-quick');
     this.elHangarGrid = document.getElementById('menu-hangar-grid');
+    this.elLiverySection = document.getElementById('menu-livery-section');
+    this.elLiveryGrid = document.getElementById('menu-livery-grid');
+    this.elLiveryActiveBadge = document.getElementById('menu-livery-active-badge');
+    this.elLiveryHint = document.getElementById('menu-livery-hint');
     this.elApproachWrap = document.getElementById('menu-approach-sub');
     this.elApproachDesc = document.getElementById('menu-approach-desc');
     this.elEmergencyWrap = document.getElementById('menu-emergency-sub');
+
+    // Multi-level browser elements
+    this.elSearchInput = document.getElementById('menu-airport-search');
+    this.elSearchClear = document.getElementById('menu-airport-search-clear');
+    this.elCountRegion = document.getElementById('ap-count-region');
+    this.elCountWonders = document.getElementById('ap-count-wonders');
+    this.elBrowserRegion = document.getElementById('ap-browser-region');
+    this.elBrowserWonders = document.getElementById('ap-browser-wonders');
+    this.elSearchPanel = document.getElementById('ap-search-panel');
+    this.elSearchSummary = document.getElementById('ap-search-summary');
+    this.elSearchScopeBtn = document.getElementById('btn-ap-search-scope');
+    this.elSearchResults = document.getElementById('ap-search-results');
+
+    this.elListContinent = document.getElementById('ap-list-continent');
+    this.elListCountry = document.getElementById('ap-list-country');
+    this.elListState = document.getElementById('ap-list-state');
+    this.elCityChips = document.getElementById('ap-city-chips');
+    this.elCntContinent = document.getElementById('ap-cnt-continent');
+    this.elCntCountry = document.getElementById('ap-cnt-country');
+    this.elCntState = document.getElementById('ap-cnt-state');
+    this.elCntAirport = document.getElementById('ap-cnt-airport');
+    this.elAirportsColTitle = document.getElementById('ap-airports-col-title');
+
+    this.elListWonderCountry = document.getElementById('ap-list-wonder-country');
+    this.elListWonderItems = document.getElementById('ap-list-wonder-items');
+    this.elCntWonderCountry = document.getElementById('ap-cnt-wonder-country');
+    this.elCntWonderItem = document.getElementById('ap-cnt-wonder-item');
+    this.elWondersColTitle = document.getElementById('ap-wonders-col-title');
+
+    this.elSelectedCode = document.getElementById('ap-selected-code');
+    this.elSelectedName = document.getElementById('ap-selected-name');
+    this.elSelectedPath = document.getElementById('ap-selected-path');
+    this.elSelectedMeta = document.getElementById('ap-selected-meta');
+    this.elLocateBtn = document.getElementById('btn-ap-locate-selected');
 
     this._bindEvents();
   }
@@ -70,8 +190,25 @@ export class MenuUI {
     this.aircraftSpecs = aircraftSpecs;
     Object.assign(this.state, initialState);
 
+    // Default the multi-level browser to the currently active airport's hierarchy path
+    const activeAp = this._getSelectedAirport();
+    if (activeAp) {
+      this.browse.continent = activeAp.continent || 'all';
+      this.browse.country = activeAp.country || 'all';
+      this.browse.state = activeAp.state || 'all';
+      this.browse.city = 'all';
+    }
+
+    if (this.elCountRegion) this.elCountRegion.textContent = String(this.airports.length);
+    if (this.elCountWonders) {
+      const wonderCount = this.airports.filter((a) => a.isWorldWonder).length;
+      this.elCountWonders.textContent = String(wonderCount);
+    }
+
     this._renderAircraftOptions();
-    this._renderAirportList();
+    this._renderLiveryOptions();
+    this._renderAirportBrowser();
+    this._renderSelectedSummary();
     this._renderRunwayOptions();
     this._syncButtonSelections();
   }
@@ -113,8 +250,12 @@ export class MenuUI {
     if (el3d) el3d.checked = Boolean(show3D);
   }
 
+  _getSelectedAirport() {
+    return this.airports.find((a) => a.icao === this.state.airportIcao) || this.airports[0] || null;
+  }
+
   _bindEvents() {
-    // Menu Tabs (Page 1 = 游戏选项, Page 2 = 飞行任务制定, Page 3 = 按键与系统)
+    // Menu Tabs (1. 游戏选项 / 2. 机型选择 / 3. 飞行任务制定 / 4. 按键与系统)
     document.querySelectorAll('.menu-tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const tab = btn.dataset.tab;
@@ -149,12 +290,63 @@ export class MenuUI {
       });
     });
 
-    // Airport province filter (全部 / 北京 / 天津 / 河北 / 山西 / 山东)
-    document.querySelectorAll('[data-province]').forEach((btn) => {
+    // Airport top-level classification tabs (行政区划 vs 世界奇观)
+    document.querySelectorAll('[data-ap-mode]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.state.provinceFilter = btn.dataset.province;
-        document.querySelectorAll('[data-province]').forEach((b) => b.classList.toggle('active', b === btn));
-        this._renderAirportList();
+        const mode = btn.dataset.apMode;
+        if (this.browse.mode === mode) return;
+        this.browse.mode = mode;
+        this._syncModeTabs();
+        this._renderAirportBrowser();
+      });
+    });
+
+    // Keyword search input
+    this.elSearchInput?.addEventListener('input', (e) => {
+      this.browse.searchQuery = e.target.value;
+      this.elSearchClear?.classList.toggle('hidden', !this.browse.searchQuery.trim());
+      this._renderAirportBrowser();
+    });
+
+    this.elSearchInput?.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape' && this.browse.searchQuery.trim()) {
+        e.preventDefault();
+        e.stopPropagation();
+        this._clearSearch();
+      }
+    });
+
+    this.elSearchClear?.addEventListener('click', () => {
+      this._clearSearch();
+      this.elSearchInput?.focus();
+    });
+
+    // Switch search scope when 0 matches in Wonders but matches exist in Regions
+    this.elSearchScopeBtn?.addEventListener('click', () => {
+      this.browse.mode = 'region';
+      this._syncModeTabs();
+      this._renderAirportBrowser();
+    });
+
+    // Locate currently selected airport in the directory tree
+    this.elLocateBtn?.addEventListener('click', () => {
+      const ap = this._getSelectedAirport();
+      if (!ap) return;
+      this._clearSearch(false);
+      if (this.browse.mode === 'wonders' && ap.isWorldWonder) {
+        this.browse.wonderCountry = ap.country || 'all';
+      } else {
+        this.browse.mode = 'region';
+        this.browse.continent = ap.continent || 'all';
+        this.browse.country = ap.country || 'all';
+        this.browse.state = ap.state || 'all';
+        this.browse.city = 'all';
+      }
+      this._syncModeTabs();
+      this._renderAirportBrowser();
+      requestAnimationFrame(() => {
+        const selCard = this.elOverlay?.querySelector('.airport-card.selected');
+        selCard?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       });
     });
 
@@ -168,8 +360,10 @@ export class MenuUI {
       btn.addEventListener('click', () => {
         this.state.useNoLogo = btn.dataset.livery === 'nologo';
         this._syncButtonSelections();
+        this._renderLiveryOptions();
+        this._renderAircraftOptions();
         if (this.callbacks.onAircraftChange) {
-          this.callbacks.onAircraftChange(this.state.aircraftId, this.state.useNoLogo);
+          this.callbacks.onAircraftChange(this.state.aircraftId, this.state.useNoLogo, this.state.liveryId);
         }
       });
     });
@@ -222,7 +416,7 @@ export class MenuUI {
       this.callbacks.onResume();
     });
 
-    // Page 2 settings toggles
+    // Page 4 settings toggles
     document.getElementById('opt-hud-overlay')?.addEventListener('change', (e) => {
       this.callbacks.onToggleHudOverlay(e.target.checked);
     });
@@ -234,9 +428,6 @@ export class MenuUI {
     });
     document.getElementById('opt-npc-labels')?.addEventListener('change', (e) => {
       this.callbacks.onToggleNpcLabels(e.target.checked);
-    });
-    document.getElementById('opt-buildings-enabled')?.addEventListener('change', (e) => {
-      this.callbacks.onToggleBuildings?.(e.target.checked);
     });
     document.getElementById('opt-roads-enabled')?.addEventListener('change', (e) => {
       this.callbacks.onToggleRoads?.(e.target.checked);
@@ -252,32 +443,520 @@ export class MenuUI {
     });
   }
 
-  _renderAircraftOptions() {
-    const selectAircraft = (id) => {
-      this.state.aircraftId = id;
-      this._renderAircraftOptions();
-      if (this.callbacks.onAircraftChange) {
-        this.callbacks.onAircraftChange(id, this.state.useNoLogo);
-      }
-    };
+  _clearSearch(rerender = true) {
+    this.browse.searchQuery = '';
+    if (this.elSearchInput) this.elSearchInput.value = '';
+    this.elSearchClear?.classList.add('hidden');
+    if (rerender) this._renderAirportBrowser();
+  }
 
-    // 1. Page 1 compact quick-pick buttons
-    if (this.elAircraftQuick) {
-      this.elAircraftQuick.innerHTML = '';
-      for (const s of this.aircraftSpecs) {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'acft-quick-btn' + (s.id === this.state.aircraftId ? ' active' : '');
-        const cat = CATEGORY_CN[s.category] || s.category;
-        const liveryTag = s.livery ? ` · ${s.livery}` : '';
-        btn.innerHTML = `<span class="aq-id">${s.id}</span><span class="aq-cat">${cat}</span>`;
-        btn.title = `${s.name}${liveryTag} · 翼展 ${s.geometry.targetWingspanMeters}m`;
-        btn.addEventListener('click', () => selectAircraft(s.id));
-        this.elAircraftQuick.appendChild(btn);
+  _syncModeTabs() {
+    document.querySelectorAll('[data-ap-mode]').forEach((b) => {
+      const active = b.dataset.apMode === this.browse.mode;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+  }
+
+  _selectAirport(ap) {
+    this.state.airportIcao = ap.icao;
+    this.state.runwayIndex = 0;
+    this._renderSelectedSummary();
+    this._renderRunwayOptions();
+    this._renderAirportBrowser();
+    this.callbacks.onAirportPreview?.(ap);
+  }
+
+  _renderSelectedSummary() {
+    const ap = this._getSelectedAirport();
+    if (!ap) return;
+    const iataBadge = ap.iata ? `/${ap.iata}` : '';
+    if (this.elSelectedCode) this.elSelectedCode.textContent = `${ap.icao}${iataBadge}`;
+    if (this.elSelectedName) this.elSelectedName.textContent = ap.cnName;
+    if (this.elSelectedPath) {
+      const pathParts = [ap.continent, ap.country, ap.state];
+      if (ap.city && ap.city !== ap.state) pathParts.push(ap.city);
+      const wonderSuffix = ap.isWorldWonder ? ` · 世界奇观` : '';
+      this.elSelectedPath.textContent = `${pathParts.filter(Boolean).join(' / ')}${wonderSuffix}`;
+    }
+    if (this.elSelectedMeta) {
+      const elevText = ap.elevationM != null ? `海拔 ${Math.round(ap.elevationM)}m` : '海拔 --';
+      const latStr = `${Math.abs(ap.lat).toFixed(2)}°${ap.lat >= 0 ? 'N' : 'S'}`;
+      const lonStr = `${Math.abs(ap.lon).toFixed(2)}°${ap.lon >= 0 ? 'E' : 'W'}`;
+      this.elSelectedMeta.textContent = `${elevText} · ${latStr}, ${lonStr}`;
+    }
+  }
+
+  _renderAirportBrowser() {
+    const query = this.browse.searchQuery.trim();
+    if (query) {
+      this.elBrowserRegion?.classList.add('hidden');
+      this.elBrowserWonders?.classList.add('hidden');
+      this.elSearchPanel?.classList.remove('hidden');
+      this._renderSearchResults(query);
+      return;
+    }
+
+    this.elSearchPanel?.classList.add('hidden');
+    if (this.browse.mode === 'wonders') {
+      this.elBrowserRegion?.classList.add('hidden');
+      this.elBrowserWonders?.classList.remove('hidden');
+      this._renderWondersBrowser();
+    } else {
+      this.elBrowserWonders?.classList.add('hidden');
+      this.elBrowserRegion?.classList.remove('hidden');
+      this._renderRegionBrowser();
+    }
+  }
+
+  _createNavItem(label, count, isActive, onClick, isWonder = false) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'ap-nav-item' + (isWonder ? ' is-wonder' : '') + (isActive ? ' active' : '');
+    btn.innerHTML = `<span class="ap-nav-name">${escapeHtml(label)}</span><span class="ap-nav-cnt">${count}</span>`;
+    btn.title = `${label} (${count})`;
+    btn.addEventListener('click', onClick);
+    return btn;
+  }
+
+  _createAirportCard(ap, opts = {}) {
+    const { showPath = false, wonderStyle = false, highlightTokens = null } = opts;
+    const card = document.createElement('button');
+    card.type = 'button';
+    const isSelected = ap.icao === this.state.airportIcao;
+    card.className =
+      'airport-card' +
+      (isSelected ? ' selected' : '') +
+      (wonderStyle || ap.isWorldWonder ? ' is-wonder-card' : '');
+
+    const rwyMaxM = Math.round(Math.max(...ap.runways.map((r) => r.lengthM)));
+    const iataBadge = ap.iata ? `/${ap.iata}` : '';
+    const codeHtml = highlightText(`${ap.icao}${iataBadge}`, highlightTokens);
+    const nameHtml = highlightText(ap.cnName, highlightTokens);
+
+    let badgeHtml = '';
+    if (ap.isWorldWonder) {
+      const wonderLbl = ap.wonderTag || '世界奇观';
+      badgeHtml += `<span class="ap-prov prov-world">${highlightText(wonderLbl, highlightTokens)}</span>`;
+    }
+    if (wonderStyle) {
+      badgeHtml += `<span class="ap-prov prov-intl">${highlightText(ap.country || '', highlightTokens)}</span>`;
+    } else if (!ap.isWorldWonder) {
+      const provClass = PROVINCE_BADGE_CLASS[ap.state] || PROVINCE_BADGE_CLASS[ap.province] || 'prov-intl';
+      const tagLabel = ap.city && ap.city !== ap.state ? ap.city : ap.state || ap.province || '';
+      badgeHtml += `<span class="ap-prov ${provClass}">${highlightText(tagLabel, highlightTokens)}</span>`;
+    }
+
+    let pathLineHtml = '';
+    if (showPath || wonderStyle) {
+      const parts = [ap.continent, ap.country, ap.state];
+      if (ap.city && ap.city !== ap.state) parts.push(ap.city);
+      const pathStr = parts.filter(Boolean).join(' · ');
+      pathLineHtml = `<div class="ap-path-line">${highlightText(pathStr, highlightTokens)}</div>`;
+    }
+
+    const elevStr = ap.elevationM != null ? ` · 海拔 ${Math.round(ap.elevationM)}m` : '';
+    card.innerHTML = `
+      <div class="ap-card-top">
+        <span class="ap-code">${codeHtml}</span>
+        <span class="ap-badges">${badgeHtml}</span>
+      </div>
+      <div class="ap-cn" title="${escapeHtml(ap.cnName)}">${nameHtml}</div>
+      ${pathLineHtml}
+      <div class="ap-meta">${ap.runways.length}条跑道 · 最长 ${rwyMaxM}m${elevStr}</div>
+    `;
+    card.addEventListener('click', () => this._selectAirport(ap));
+    return card;
+  }
+
+  /** Mode 1: 4-level administrative region browser (洲 -> 国家 -> 省/州 -> 城市/机场) */
+  _renderRegionBrowser() {
+    const all = this.airports;
+
+    // Level 1: Continent (洲)
+    const continentGroups = groupByKey(all, (a) => a.continent || '亚洲');
+    const orderedContinents = sortContinents(continentGroups.map((g) => g.name)).map((name) =>
+      continentGroups.find((g) => g.name === name),
+    );
+    if (this.browse.continent !== 'all' && !orderedContinents.some((g) => g.name === this.browse.continent)) {
+      this.browse.continent = 'all';
+    }
+
+    if (this.elListContinent) {
+      this.elListContinent.innerHTML = '';
+      this.elListContinent.appendChild(
+        this._createNavItem('全部洲', all.length, this.browse.continent === 'all', () => {
+          this.browse.continent = 'all';
+          this.browse.country = 'all';
+          this.browse.state = 'all';
+          this.browse.city = 'all';
+          this._renderRegionBrowser();
+        }),
+      );
+      for (const g of orderedContinents) {
+        this.elListContinent.appendChild(
+          this._createNavItem(g.name, g.items.length, this.browse.continent === g.name, () => {
+            this.browse.continent = g.name;
+            this.browse.country = 'all';
+            this.browse.state = 'all';
+            this.browse.city = 'all';
+            this._renderRegionBrowser();
+          }),
+        );
+      }
+    }
+    if (this.elCntContinent) this.elCntContinent.textContent = `${orderedContinents.length} 洲`;
+
+    const inContinent =
+      this.browse.continent === 'all' ? all : all.filter((a) => (a.continent || '亚洲') === this.browse.continent);
+
+    // Level 2: Country (国家)
+    const countryGroups = sortCountries(groupByKey(inContinent, (a) => a.country || '中国'));
+    if (this.browse.country !== 'all' && !countryGroups.some((g) => g.name === this.browse.country)) {
+      this.browse.country = 'all';
+    }
+
+    if (this.elListCountry) {
+      this.elListCountry.innerHTML = '';
+      this.elListCountry.appendChild(
+        this._createNavItem('全部国家', inContinent.length, this.browse.country === 'all', () => {
+          this.browse.country = 'all';
+          this.browse.state = 'all';
+          this.browse.city = 'all';
+          this._renderRegionBrowser();
+        }),
+      );
+      for (const g of countryGroups) {
+        this.elListCountry.appendChild(
+          this._createNavItem(g.name, g.items.length, this.browse.country === g.name, () => {
+            this.browse.country = g.name;
+            this.browse.state = 'all';
+            this.browse.city = 'all';
+            this._renderRegionBrowser();
+          }),
+        );
+      }
+    }
+    if (this.elCntCountry) this.elCntCountry.textContent = `${countryGroups.length} 国`;
+
+    const inCountry =
+      this.browse.country === 'all' ? inContinent : inContinent.filter((a) => (a.country || '中国') === this.browse.country);
+
+    // Level 3: State / Province (省 / 州)
+    const stateGroups = sortStates(
+      groupByKey(inCountry, (a) => a.state || a.province || '其他'),
+      this.browse.country,
+    );
+    if (this.browse.state !== 'all' && !stateGroups.some((g) => g.name === this.browse.state)) {
+      this.browse.state = 'all';
+    }
+
+    if (this.elListState) {
+      this.elListState.innerHTML = '';
+      this.elListState.appendChild(
+        this._createNavItem('全部省 / 州', inCountry.length, this.browse.state === 'all', () => {
+          this.browse.state = 'all';
+          this.browse.city = 'all';
+          this._renderRegionBrowser();
+        }),
+      );
+      for (const g of stateGroups) {
+        this.elListState.appendChild(
+          this._createNavItem(g.name, g.items.length, this.browse.state === g.name, () => {
+            this.browse.state = g.name;
+            this.browse.city = 'all';
+            this._renderRegionBrowser();
+          }),
+        );
+      }
+    }
+    if (this.elCntState) this.elCntState.textContent = `${stateGroups.length} 项`;
+
+    const inState =
+      this.browse.state === 'all'
+        ? inCountry
+        : inCountry.filter((a) => (a.state || a.province || '其他') === this.browse.state);
+
+    // Level 4: Cities & Airports (城市 / 机场)
+    const cityGroups = groupByKey(inState, (a) => a.city || a.state || a.province || '其他').sort(
+      (a, b) => a.minPriority - b.minPriority || a.name.localeCompare(b.name, 'zh-CN'),
+    );
+    if (this.browse.city !== 'all' && !cityGroups.some((g) => g.name === this.browse.city)) {
+      this.browse.city = 'all';
+    }
+
+    // Quick city filter bar when multiple cities exist in the active scope
+    if (this.elCityChips) {
+      this.elCityChips.innerHTML = '';
+      if (cityGroups.length > 1) {
+        this.elCityChips.classList.remove('hidden');
+        const allChip = document.createElement('button');
+        allChip.type = 'button';
+        allChip.className = 'ap-city-chip' + (this.browse.city === 'all' ? ' active' : '');
+        allChip.textContent = `全部城市 (${inState.length})`;
+        allChip.addEventListener('click', () => {
+          this.browse.city = 'all';
+          this._renderRegionBrowser();
+        });
+        this.elCityChips.appendChild(allChip);
+
+        for (const cg of cityGroups) {
+          const chip = document.createElement('button');
+          chip.type = 'button';
+          chip.className = 'ap-city-chip' + (this.browse.city === cg.name ? ' active' : '');
+          chip.textContent = `${cg.name} (${cg.items.length})`;
+          chip.addEventListener('click', () => {
+            this.browse.city = cg.name;
+            this._renderRegionBrowser();
+          });
+          this.elCityChips.appendChild(chip);
+        }
+      } else {
+        this.elCityChips.classList.add('hidden');
       }
     }
 
-    // 2. Page 2 detailed Hangar cards
+    const visibleGroups =
+      this.browse.city === 'all' ? cityGroups : cityGroups.filter((g) => g.name === this.browse.city);
+    const totalVisible = visibleGroups.reduce((sum, g) => sum + g.items.length, 0);
+
+    if (this.elAirportsColTitle) {
+      const scopeParts = [
+        this.browse.continent !== 'all' ? this.browse.continent : null,
+        this.browse.country !== 'all' ? this.browse.country : null,
+        this.browse.state !== 'all' ? this.browse.state : null,
+        this.browse.city !== 'all' ? this.browse.city : null,
+      ].filter(Boolean);
+      this.elAirportsColTitle.textContent =
+        scopeParts.length > 0 ? `城市 / 机场 · ${scopeParts.join(' / ')}` : '城市 / 机场 · 全部';
+    }
+    if (this.elCntAirport) this.elCntAirport.textContent = `${totalVisible} 个机场`;
+
+    if (this.elAirportList) {
+      this.elAirportList.innerHTML = '';
+      if (totalVisible === 0) {
+        this.elAirportList.innerHTML = '<div class="ap-empty-state">当前分类下暂无机场</div>';
+        return;
+      }
+
+      const showPath = this.browse.country === 'all' || this.browse.state === 'all';
+      for (const cg of visibleGroups) {
+        const groupEl = document.createElement('div');
+        groupEl.className = 'ap-city-group';
+
+        const header = document.createElement('div');
+        header.className = 'ap-city-group-head';
+        const sample = cg.items[0];
+        const prefix =
+          this.browse.state === 'all' && sample?.state && sample.state !== cg.name
+            ? `${sample.state} · `
+            : '';
+        header.innerHTML = `<span>${escapeHtml(prefix + cg.name)}</span><small>${cg.items.length}</small>`;
+        groupEl.appendChild(header);
+
+        const grid = document.createElement('div');
+        grid.className = 'ap-city-grid';
+        for (const ap of cg.items) {
+          grid.appendChild(this._createAirportCard(ap, { showPath }));
+        }
+        groupEl.appendChild(grid);
+        this.elAirportList.appendChild(groupEl);
+      }
+    }
+  }
+
+  /** Mode 2: World Wonders grouped by Country (国家 -> 世界奇观) */
+  _renderWondersBrowser() {
+    const wonders = this.airports.filter((a) => a.isWorldWonder);
+    const countryGroups = sortCountries(groupByKey(wonders, (a) => a.country || '其他'));
+
+    if (this.browse.wonderCountry !== 'all' && !countryGroups.some((g) => g.name === this.browse.wonderCountry)) {
+      this.browse.wonderCountry = 'all';
+    }
+
+    if (this.elListWonderCountry) {
+      this.elListWonderCountry.innerHTML = '';
+      this.elListWonderCountry.appendChild(
+        this._createNavItem(
+          '全部国家',
+          wonders.length,
+          this.browse.wonderCountry === 'all',
+          () => {
+            this.browse.wonderCountry = 'all';
+            this._renderWondersBrowser();
+          },
+          true,
+        ),
+      );
+      for (const g of countryGroups) {
+        this.elListWonderCountry.appendChild(
+          this._createNavItem(
+            g.name,
+            g.items.length,
+            this.browse.wonderCountry === g.name,
+            () => {
+              this.browse.wonderCountry = g.name;
+              this._renderWondersBrowser();
+            },
+            true,
+          ),
+        );
+      }
+    }
+    if (this.elCntWonderCountry) this.elCntWonderCountry.textContent = `${countryGroups.length} 国`;
+
+    const visibleWonders =
+      this.browse.wonderCountry === 'all'
+        ? wonders
+        : wonders.filter((a) => (a.country || '其他') === this.browse.wonderCountry);
+
+    if (this.elWondersColTitle) {
+      this.elWondersColTitle.textContent =
+        this.browse.wonderCountry === 'all'
+          ? '世界奇观 · 全部国家'
+          : `世界奇观 · ${this.browse.wonderCountry}`;
+    }
+    if (this.elCntWonderItem) this.elCntWonderItem.textContent = `${visibleWonders.length} 处`;
+
+    if (this.elListWonderItems) {
+      this.elListWonderItems.innerHTML = '';
+      if (visibleWonders.length === 0) {
+        this.elListWonderItems.innerHTML = '<div class="ap-empty-state">该国家下暂未收录世界奇观</div>';
+        return;
+      }
+      for (const ap of visibleWonders) {
+        this.elListWonderItems.appendChild(this._createAirportCard(ap, { wonderStyle: true, showPath: true }));
+      }
+    }
+  }
+
+  /** Keyword search across Continent / Country / State / City / Airport Name / ICAO / IATA / Wonder */
+  _renderSearchResults(rawQuery) {
+    const tokens = rawQuery
+      .toLowerCase()
+      .split(/\s+/)
+      .filter(Boolean);
+
+    const matchesAll = this.airports.filter((ap) => {
+      const hay = ap.searchText || `${ap.icao} ${ap.iata} ${ap.cnName} ${ap.name}`.toLowerCase();
+      return tokens.every((t) => hay.includes(t));
+    });
+
+    const isWondersScope = this.browse.mode === 'wonders';
+    const results = isWondersScope ? matchesAll.filter((ap) => ap.isWorldWonder) : matchesAll;
+
+    if (this.elSearchSummary) {
+      const scopeLabel = isWondersScope ? '世界奇观' : '全部机场';
+      this.elSearchSummary.textContent = `在「${scopeLabel}」中找到 ${results.length} 个匹配结果（关键字：“${rawQuery}”）`;
+    }
+
+    if (this.elSearchScopeBtn) {
+      if (isWondersScope && results.length === 0 && matchesAll.length > 0) {
+        this.elSearchScopeBtn.textContent = `在行政区划中找到 ${matchesAll.length} 个结果 · 切换查看`;
+        this.elSearchScopeBtn.classList.remove('hidden');
+      } else {
+        this.elSearchScopeBtn.classList.add('hidden');
+      }
+    }
+
+    if (this.elSearchResults) {
+      this.elSearchResults.innerHTML = '';
+      if (results.length === 0) {
+        this.elSearchResults.innerHTML =
+          '<div class="ap-empty-state">未找到匹配的机场或世界奇观，请尝试搜索洲、国家、省/州、城市、机场名称或 ICAO/IATA 代码。</div>';
+        return;
+      }
+      for (const ap of results) {
+        this.elSearchResults.appendChild(
+          this._createAirportCard(ap, {
+            showPath: true,
+            wonderStyle: isWondersScope && ap.isWorldWonder,
+            highlightTokens: tokens,
+          }),
+        );
+      }
+    }
+  }
+
+  _renderLiveryOptions() {
+    if (!this.elLiveryGrid) return;
+    const supportsLivery = isAirlinerWithLiveries(this.state.aircraftId);
+    const activePreset = getPresetAirlineById(this.state.liveryId) || AIRLINE_PRESETS[0];
+
+    if (this.elLiverySection) {
+      this.elLiverySection.classList.toggle('is-disabled', !supportsLivery);
+    }
+    if (this.elLiveryActiveBadge) {
+      if (!supportsLivery) {
+        this.elLiveryActiveBadge.textContent = `${this.state.aircraftId} · 通用机身`;
+      } else if (this.state.useNoLogo) {
+        this.elLiveryActiveBadge.textContent = `${this.state.aircraftId} · 无 Logo 素模`;
+      } else {
+        const reg = activePreset.registrations?.[this.state.aircraftId] || '';
+        this.elLiveryActiveBadge.textContent = `${this.state.aircraftId} · ${activePreset.airlineCn}${reg ? ` (${reg})` : ''}`;
+      }
+    }
+    if (this.elLiveryHint) {
+      this.elLiveryHint.textContent = !supportsLivery
+        ? '当前为非客机平台，切换至任一商业客机即可自由搭配 6 家航司涂装'
+        : this.state.useNoLogo
+          ? '当前处于素模模式，点击下方任意航司涂装可立即启用标准涂装'
+          : '支持任意商业客机自由搭配 6 家航空公司真实涂装 · 实时热切换';
+    }
+
+    this.elLiveryGrid.innerHTML = '';
+    for (const preset of AIRLINE_PRESETS) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      const isSelected = supportsLivery && !this.state.useNoLogo && preset.id === activePreset.id;
+      card.className = 'livery-card' + (isSelected ? ' selected' : '');
+      card.disabled = !supportsLivery;
+      const swatchHtml = (preset.swatch || ['#fff', '#0ea5e9', '#ef4444'])
+        .map((c) => `<span style="background:${c}"></span>`)
+        .join('');
+      card.innerHTML = `
+        <div class="livery-swatch">${swatchHtml}</div>
+        <div class="livery-card-top">
+          <span class="livery-cn">${escapeHtml(preset.airlineCn)}</span>
+          <span class="livery-iata">${escapeHtml(preset.iata)}</span>
+        </div>
+        <div class="livery-en">${escapeHtml(preset.airlineEn)}</div>
+      `;
+      card.addEventListener('click', () => {
+        if (!supportsLivery) return;
+        this.state.liveryId = preset.id;
+        this.state.useNoLogo = false;
+        this._syncButtonSelections();
+        this._renderLiveryOptions();
+        this._renderAircraftOptions();
+        if (this.callbacks.onLiveryChange) {
+          this.callbacks.onLiveryChange(this.state.aircraftId, this.state.liveryId);
+        } else if (this.callbacks.onAircraftChange) {
+          this.callbacks.onAircraftChange(this.state.aircraftId, false, this.state.liveryId);
+        }
+      });
+      this.elLiveryGrid.appendChild(card);
+    }
+  }
+
+  _renderAircraftOptions() {
+    const selectAircraft = (id) => {
+      this.state.aircraftId = id;
+      // Keep the user's chosen airline livery if valid, or fall back to aircraft's default preset
+      if (isAirlinerWithLiveries(id) && !getPresetAirlineById(this.state.liveryId)) {
+        const spec = this.aircraftSpecs.find((x) => x.id === id);
+        this.state.liveryId = spec?.defaultLivery || AIRLINE_PRESETS[0].id;
+      }
+      this._renderLiveryOptions();
+      this._renderAircraftOptions();
+      if (this.callbacks.onAircraftChange) {
+        this.callbacks.onAircraftChange(id, this.state.useNoLogo, this.state.liveryId);
+      }
+    };
+
+    const activePreset = getPresetAirlineById(this.state.liveryId) || AIRLINE_PRESETS[0];
+
+    // Page 2 detailed Hangar cards
     if (this.elHangarGrid) {
       this.elHangarGrid.innerHTML = '';
       for (const s of this.aircraftSpecs) {
@@ -290,6 +969,13 @@ export class MenuUI {
         const cruiseKmh = Math.round(s.physics.cruiseSpeedMs * 3.6);
         const thrustKn = Math.round(s.physics.maxThrustN / 1000);
         const vtolTag = s.physics.vtol ? '<span class="hc-vtol">VTOL 垂直起降</span>' : '';
+        const liverySubtitle = isAirlinerWithLiveries(s.id)
+          ? isSel
+            ? this.state.useNoLogo
+              ? '无 Logo 素模'
+              : `${activePreset.airlineCn} · ${activePreset.airlineEn}`
+            : s.livery || ''
+          : '';
         card.innerHTML = `
           <div class="hc-top">
             <div>
@@ -299,7 +985,7 @@ export class MenuUI {
             </div>
             <span class="hc-status">${isSel ? '当前执飞' : '点击切换'}</span>
           </div>
-          <div class="hc-name">${s.name}${s.livery ? ` · ${s.livery}` : ''}</div>
+          <div class="hc-name">${s.name}${liverySubtitle ? ` · ${liverySubtitle}` : ''}</div>
           <div class="hc-specs">
             <div><span>翼展 / 机长</span><b>${s.geometry.targetWingspanMeters}m / ${s.geometry.targetLengthMeters}m</b></div>
             <div><span>巡航速度</span><b>${cruiseKt} KT (${cruiseKmh} km/h)</b></div>
@@ -313,43 +999,9 @@ export class MenuUI {
     }
   }
 
-  _renderAirportList() {
-    if (!this.elAirportList) return;
-    this.elAirportList.innerHTML = '';
-
-    const list = this.airports.filter(
-      (a) => this.state.provinceFilter === 'all' || a.province === this.state.provinceFilter,
-    );
-
-    for (const ap of list) {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = 'airport-card' + (ap.icao === this.state.airportIcao ? ' selected' : '');
-      const rwyMaxM = Math.round(Math.max(...ap.runways.map((r) => r.lengthM)));
-      const iataBadge = ap.iata ? `/${ap.iata}` : '';
-      const provClass = PROVINCE_BADGE_CLASS[ap.province] || 'prov-hb';
-      card.innerHTML = `
-        <div class="ap-card-top">
-          <span class="ap-code">${ap.icao}${iataBadge}</span>
-          <span class="ap-prov ${provClass}">${ap.province}</span>
-        </div>
-        <div class="ap-cn">${ap.cnName}</div>
-        <div class="ap-meta">${ap.runways.length}条跑道 · 最长 ${rwyMaxM}m</div>
-      `;
-      card.addEventListener('click', () => {
-        this.state.airportIcao = ap.icao;
-        this.state.runwayIndex = 0;
-        this._renderAirportList();
-        this._renderRunwayOptions();
-        this.callbacks.onAirportPreview?.(ap);
-      });
-      this.elAirportList.appendChild(card);
-    }
-  }
-
   _renderRunwayOptions() {
     if (!this.elRunwaySelect) return;
-    const ap = this.airports.find((a) => a.icao === this.state.airportIcao) || this.airports[0];
+    const ap = this._getSelectedAirport();
     this.elRunwaySelect.innerHTML = '';
     if (!ap) return;
     ap.runways.forEach((r, idx) => {

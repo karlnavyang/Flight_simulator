@@ -7,7 +7,7 @@
 | 目录 | 用途 | 文件数 | 占用体积 |
 | :--- | :--- | ---: | ---: |
 | `model/` | 7 款飞机 3D 模型（`.glb`，含标准与无 Logo 版） | 16 | 2.90 MB |
-| `terrain/` | 京津冀晋鲁离线高程瓦片、卫星贴图及全球/区域机场跑道数据 | 5,507 | 203.53 MB |
+| `terrain/` | 京津冀晋鲁及川藏滇离线高程、卫星、VIIRS夜光瓦片及商用机场跑道数据 | 15,782 | ~676 MB |
 | `aircraft/` | 机型物理、气动、几何缩放与相机配置 | 2 | 0.01 MB |
 | `environment/` | 天空光照预设、云层/水面/跑道沥青贴图及跑道标线生成器 | 7 | 0.24 MB |
 | `hud/` | Canvas 2D 航空 HUD 抬头显示模块与调试预览页 | 4 | 0.02 MB |
@@ -46,12 +46,15 @@ Flight Simulator/
 │   │   ├── airports.csv                     # 全球所有机场数据，86,483 条 (12.18 MB)
 │   │   ├── runways.csv                      # 全球所有跑道数据，49,942 条 (3.90 MB)
 │   │   ├── navaids.csv                      # 全球导航台 VOR/NDB/ILS/DME 数据 (1.45 MB)
-│   │   ├── north_china_shandong_airports.json # 京津冀晋鲁 47 座大中型/定期航线机场 JSON，已过滤小型通用机场 (35,000 bytes)
+│   │   ├── north_china_shandong_airports.json # 京津冀晋鲁 28 座商业航班民航机场 JSON，北京仅保留首都与大兴，已过滤小型通用/非商业机场 (26,738 bytes)
+│   │   ├── southwest_china_airports.json    # 川藏滇 40 座商业航班民航机场 JSON（四川 17、云南 15、西藏 8），已过滤小型通用/非商业机场 (30,672 bytes)
 │   │   └── china_airports.json              # 中国全境 789 座机场与跑道结构化 JSON (424,652 bytes)
-│   ├── elevation/                           # AWS Terrarium 高程瓦片（2,750 份 PNG，140.17 MB）
-│   │   └── {z}/{x}/{y}.png                  # z=6..10 京津冀晋鲁全境；z=11..12 大北京；z=11..14 十大枢纽机场近景
-│   └── satellite/                           # ESRI World Imagery 卫星贴图（2,750 份 JPG，45.38 MB）
-│       └── {z}/{x}/{y}.jpg                  # 与 elevation/{z}/{x}/{y}.png 一一对应
+│   ├── elevation/                           # AWS Terrarium 高程瓦片（7,627 份 PNG，498.94 MB）
+│   │   └── {z}/{x}/{y}.png                  # z=6..10 华北/山东/川藏滇全境；z=11..12 重点城市群；z=11..14 26座枢纽与高原奇观机场近景
+│   ├── satellite/                           # ESRI World Imagery 卫星贴图（7,627 份 JPG，128.42 MB）
+│   │   └── {z}/{x}/{y}.jpg                  # 与 elevation/{z}/{x}/{y}.png 一一对应
+│   └── nightlights/                         # NASA GIBS VIIRS Black Marble 夜间灯光贴图（520 份 PNG，30.83 MB）
+│       └── 8/{x}/{y}.png                    # z=8 覆盖华北/山东、川藏滇与世界奇观区域
 │
 ├── aircraft/                                # 机型物理与气动参数
 │   ├── aircraft_specs.json                  # 7 款机型的质量、推力、速度包线、升阻力系数及缩放参数
@@ -89,4 +92,4 @@ Flight Simulator/
 
 1. **高程解码**：`terrain/elevation/{z}/{x}/{y}.png` 使用 Terrarium 编码，真实海拔（米）为 `R * 256 + G + B / 256 - 32768`。
 2. **模型尺寸归一化**：`model/*.glb` 原始导出尺度各不相同，加载后需用 Three.js `Box3` 计算实际包围盒并结合 `aircraft/aircraft_specs.json` 中的 `targetWingspanMeters` 缩放到统一米制世界尺度。
-3. **机场数据检索**：开发京津冀晋鲁起降时优先读取 `terrain/airports/north_china_shandong_airports.json`（内含 `ZBAA`、`ZBAD`、`ZBTJ`、`ZBSJ`、`ZBYN`、`ZSJN`、`ZSQD` 等 47 座大中型/定期航线机场与跑道起止经纬度及真航向，已忽略小型通用机场）；全球扩展时再读取 `airports.csv` / `runways.csv`。
+3. **机场数据检索与创建规范**：开发京津冀晋鲁起降时优先读取 `terrain/airports/north_china_shandong_airports.json`（内含 `ZBAA`、`ZBAD`、`ZBTJ`、`ZBSJ`、`ZBYN`、`ZSJN`、`ZSQD` 等 28 座可起降商业航班的民航机场，其中北京仅保留首都与大兴两座大型商业机场）；以后扩展其它地区或全球机场数据时，统一仅创建能起降定期商业航班的民航机场（`scheduled_service = true`），不创建小型通用机场或非商业/军用场站。

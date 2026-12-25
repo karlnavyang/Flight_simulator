@@ -391,8 +391,8 @@ export class MissionPlannerUI {
         const nextTileX = cTile.x - dx / scalePx;
         const nextTileY = cTile.y - dy / scalePx;
         const ll = tileToLatLon(nextTileX, nextTileY, tileZ);
-        this.centerLat = clamp(ll.lat, 35.5, 43.2);
-        this.centerLon = clamp(ll.lon, 112.8, 120.5);
+        this.centerLat = clamp(ll.lat, -70.0, 75.0);
+        this.centerLon = clamp(ll.lon, -175.0, 175.0);
         this.render();
         return;
       }

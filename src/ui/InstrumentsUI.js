@@ -20,7 +20,6 @@ const TIME_LABELS = {
 const CAMERA_LABELS = {
   chase: '尾随视角',
   orbit: '环绕视角',
-  tower: '地面塔台',
   cockpit: '驾驶舱',
 };
 
@@ -359,6 +358,7 @@ export class InstrumentsUI {
   update({
     physics,
     spec,
+    liveryLabel = '',
     airport,
     runwaysLocal,
     destRunwaysLocal = [],
@@ -376,6 +376,7 @@ export class InstrumentsUI {
     viewportH,
     landingGuidance = null,
     activeRunwayIndex = 0,
+    has3DCockpit = false,
   }) {
     const iasMs = physics.iasMs ?? physics.airspeedMs;
     const iasKt = iasMs * MS_TO_KT;
@@ -388,7 +389,9 @@ export class InstrumentsUI {
     const spdLimitKt = physics.overspeedLimitKt || Math.round(physics.getSpeedLimits(physics.altitudeM).activeLimitKt);
 
     // 1. Top-Left Telemetry Display
-    this.elAcftBadge.textContent = `${spec.id} · ${spec.name}`;
+    this.elAcftBadge.textContent = liveryLabel
+      ? `${spec.id} · ${spec.name} · ${liveryLabel}`
+      : `${spec.id} · ${spec.name}`;
     this.elAirportBadge.textContent = `${airport.icao} ${airport.cnName}`;
     this.elScenarioBadge.textContent =
       scenario === 'approach'
@@ -504,9 +507,9 @@ export class InstrumentsUI {
       this.elEmergencyBox.classList.remove('active');
     }
 
-    // Cockpit window frame overlay
+    // Cockpit window frame overlay (only shown as fallback when no 3D cockpit is active)
     if (this.elCockpitFrame) {
-      this.elCockpitFrame.classList.toggle('active', cameraMode === 'cockpit');
+      this.elCockpitFrame.classList.toggle('active', cameraMode === 'cockpit' && !has3DCockpit);
     }
 
     // 2. Control Panel (Panel 3)

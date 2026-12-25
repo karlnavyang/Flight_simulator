@@ -2,17 +2,16 @@ import * as THREE from 'three/webgpu';
 import { DEG2RAD, clamp } from '../world/geo.js';
 
 /**
- * Handles the 4 required game camera views:
+ * Handles the 3 flight camera views:
  * - 'chase'   (尾随视角)
  * - 'orbit'   (环绕视角)
- * - 'tower'   (地面塔台视角)
  * - 'cockpit' (驾驶舱视角)
  */
 export class CameraController {
   constructor(camera, domElement) {
     this.camera = camera;
     this.domElement = domElement;
-    this.mode = 'chase'; // 'chase' | 'orbit' | 'tower' | 'cockpit'
+    this.mode = 'chase'; // 'chase' | 'orbit' | 'cockpit'
 
     // Orbit / Chase mouse look state
     this.orbitYaw = 0.45;
@@ -105,23 +104,22 @@ export class CameraController {
   }
 
   setMode(mode) {
-    this.mode = mode;
-    if (mode === 'chase') {
+    const valid = mode === 'orbit' || mode === 'cockpit' ? mode : 'chase';
+    this.mode = valid;
+    if (valid === 'chase') {
       this.chaseYawOffset = 0;
       this.chasePitchOffset = 0;
-    } else if (mode === 'cockpit') {
+    } else if (valid === 'cockpit') {
       this.cockpitLookYaw = 0;
       this.cockpitLookPitch = 0;
     }
-    if (mode !== 'tower') {
-      this.camera.fov = mode === 'cockpit' ? 68 : 60;
-      this.camera.updateProjectionMatrix();
-    }
+    this.camera.fov = valid === 'cockpit' ? 68 : 60;
+    this.camera.updateProjectionMatrix();
     this._initialized = false;
   }
 
   cycleMode() {
-    const order = ['chase', 'orbit', 'tower', 'cockpit'];
+    const order = ['chase', 'orbit', 'cockpit'];
     const idx = order.indexOf(this.mode);
     const next = order[(idx + 1) % order.length];
     this.setMode(next);
@@ -132,20 +130,22 @@ export class CameraController {
     this.shakeIntensity = Math.min(1.5, Math.max(this.shakeIntensity, amount));
   }
 
-  snapToTarget(aircraftMesh, spec, towerPos) {
+  snapToTarget(aircraftMesh, spec) {
     this.chaseYawOffset = 0;
     this.chasePitchOffset = 0;
     this._initialized = false;
-    this.update(1, aircraftMesh, spec, towerPos, true);
+    this.update(1, aircraftMesh, spec, true);
   }
 
-  update(dt, aircraftMesh, spec, towerPos, immediate = false) {
+  update(dt, aircraftMesh, spec, immediate = false, cockpit3D = null) {
     if (!aircraftMesh || !spec) return;
     aircraftMesh.updateMatrixWorld(true);
 
     const g = spec.geometry;
     const acPos = aircraftMesh.position;
     const acQuat = aircraftMesh.quaternion;
+    let targetNear = 0.8;
+    let targetFov = this.mode === 'cockpit' ? 68 : 60;
 
     if (this.mode === 'chase') {
       const dist = (g.chaseCameraDistance || 80) * this.chaseZoom;
@@ -208,33 +208,33 @@ export class CameraController {
       this.camera.position.copy(this.smoothedPos);
       this.camera.up.set(0, 1, 0);
       this.camera.lookAt(this.smoothedLook);
-    } else if (this.mode === 'tower') {
-      const tPos = towerPos || new THREE.Vector3(250, 75, 0);
-      this.camera.position.copy(tPos);
-      this.camera.up.set(0, 1, 0);
-
-      const lookTarget = acPos.clone().add(new THREE.Vector3(0, g.targetHeightMeters * 0.25, 0));
-      this.smoothedLook.lerp(lookTarget, immediate || !this._initialized ? 1 : clamp(1 - Math.exp(-10 * dt), 0, 1));
-      this.camera.lookAt(this.smoothedLook);
-
-      // Dynamic telephoto FOV zoom based on distance from ATC tower
-      const dist = tPos.distanceTo(acPos);
-      const targetFov = clamp(56 - (dist - 350) * 0.011, 14, 58);
-      if (Math.abs(this.camera.fov - targetFov) > 0.15) {
-        this.camera.fov += (targetFov - this.camera.fov) * clamp(dt * 4, 0, 1);
-        this.camera.updateProjectionMatrix();
-      }
     } else if (this.mode === 'cockpit') {
-      const off = g.cockpitOffset || [0, 3.5, -24];
-      const localEye = new THREE.Vector3(off[0], off[1] + 0.6, off[2] - 1.0);
+      const seatCfg = cockpit3D ? cockpit3D.getSeatCameraConfig(aircraftMesh, spec) : null;
+      let localEye;
+      let basePitchRad = 0;
+      if (seatCfg) {
+        localEye = seatCfg.localEye;
+        basePitchRad = seatCfg.pitchOffsetRad;
+        targetNear = 0.06;
+        targetFov = seatCfg.fov;
+      } else {
+        const off = g.cockpitOffset || [0, 3.5, -24];
+        localEye = new THREE.Vector3(off[0], off[1] + 0.6, off[2] - 1.0);
+      }
       const worldEye = localEye.clone().applyMatrix4(aircraftMesh.matrixWorld);
 
       const lookQuat = acQuat.clone();
-      const headEuler = new THREE.Euler(this.cockpitLookPitch, this.cockpitLookYaw, 0, 'YXZ');
+      const headEuler = new THREE.Euler(basePitchRad + this.cockpitLookPitch, this.cockpitLookYaw, 0, 'YXZ');
       lookQuat.multiply(new THREE.Quaternion().setFromEuler(headEuler));
 
       this.camera.position.copy(worldEye);
       this.camera.quaternion.copy(lookQuat);
+    }
+
+    if (Math.abs(this.camera.near - targetNear) > 0.005 || Math.abs(this.camera.fov - targetFov) > 0.1) {
+      this.camera.near = targetNear;
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
     }
 
     // Apply decaying trauma camera shake on hard landing, turbulence, overload, or crash

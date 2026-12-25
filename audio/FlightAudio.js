@@ -23,7 +23,6 @@ export class FlightAudio {
     this.activeProfile = null;
     this.started = false;
     this.muted = false;
-    this._voiceDucked = false;
     this._lastWarnAt = 0;
   }
 
@@ -261,9 +260,9 @@ export class FlightAudio {
       this.masterGain.gain.value = this.muted ? 0 : 0.72;
       this.masterGain.connect(this.ctx.destination);
 
-      // Dedicated ambient bus for engine + core harmonic + wind so cockpit voice can duck it cleanly
+      // Ambient bus for engine + core harmonic + wind (kept steady at 1.0, never ducked by voice)
       this.ambientGain = this.ctx.createGain();
-      this.ambientGain.gain.value = this._voiceDucked ? 0.16 : 1.0;
+      this.ambientGain.gain.value = 1.0;
       this.ambientGain.connect(this.masterGain);
     }
     if (this.ctx.state === 'suspended') {
@@ -370,19 +369,6 @@ export class FlightAudio {
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.72, this.ctx.currentTime, 0.05);
     }
-  }
-
-  /**
-   * Smoothly ducks engine & wind ambient mix while cockpit speech is active so Web Speech API
-   * voice callouts (capped at volume 1.0) remain crisp and intelligible even at TOGA takeoff thrust.
-   */
-  setVoiceDucking(active) {
-    this._voiceDucked = Boolean(active);
-    if (!this.ambientGain || !this.ctx) return;
-    const now = this.ctx.currentTime;
-    const target = this._voiceDucked ? 0.16 : 1.0;
-    const timeConst = this._voiceDucked ? 0.04 : 0.3;
-    this.ambientGain.gain.setTargetAtTime(target, now, timeConst);
   }
 
   update({

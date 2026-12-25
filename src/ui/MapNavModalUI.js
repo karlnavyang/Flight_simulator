@@ -266,8 +266,8 @@ export class MapNavModalUI {
           const scalePx = 256 * Math.pow(2, this.zoom - tileZ);
           const cTile = latLonToTileFloat(this.centerLat, this.centerLon, tileZ);
           const ll = tileToLatLon(cTile.x - dx / scalePx, cTile.y - dy / scalePx, tileZ);
-          this.centerLat = clamp(ll.lat, 34.0, 44.0);
-          this.centerLon = clamp(ll.lon, 110.0, 123.0);
+          this.centerLat = clamp(ll.lat, -70.0, 75.0);
+          this.centerLon = clamp(ll.lon, -175.0, 175.0);
           this._renderCurrent();
           return;
         }
@@ -336,8 +336,8 @@ export class MapNavModalUI {
             const newCenterTileX = pTile.x - (mx - this._mapViewW * 0.5) / tilePx;
             const newCenterTileY = pTile.y - (my - this._mapViewH * 0.5) / tilePx;
             const cLL = tileToLatLon(newCenterTileX, newCenterTileY, tileZ);
-            this.centerLat = clamp(cLL.lat, 34.0, 44.0);
-            this.centerLon = clamp(cLL.lon, 110.0, 123.0);
+            this.centerLat = clamp(cLL.lat, -70.0, 75.0);
+            this.centerLon = clamp(cLL.lon, -175.0, 175.0);
           }
           this._updateMapToolbar();
           this._renderCurrent();

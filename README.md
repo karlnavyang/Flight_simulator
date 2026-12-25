@@ -1,4 +1,4 @@
-# 京津冀晋鲁三维飞行模拟器 · Flight Simulator
+# 三维飞行模拟器 · Flight Simulator
 
 基于 **Three.js + Vite** 构建的离线三维飞行模拟器，完整集成京津冀晋鲁地区离线 Terrarium 高程地形、ESRI 卫星影像、真实民航机场跑道、多机型 3D 气动模型、NPC 实时空域交通、ILS 五边进近辅助与放大地图/机载导航系统。
 

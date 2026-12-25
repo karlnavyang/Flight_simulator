@@ -53,6 +53,23 @@ const URBAN_ZONES = [
   { lat: 40.811, lon: 114.886, radiusKm: 6.5, maxH: 78, density: 0.9, glass: 0.24 },    // Zhangjiakou
   { lat: 36.625, lon: 114.539, radiusKm: 8.5, maxH: 90, density: 0.95, glass: 0.28 },   // Handan
   { lat: 40.952, lon: 117.963, radiusKm: 5.5, maxH: 65, density: 0.85, glass: 0.22 },   // Chengde
+  // Major Sichuan, Yunnan & Tibet Cities
+  { lat: 30.658, lon: 104.066, radiusKm: 16.0, maxH: 155, density: 1.25, glass: 0.52 }, // Chengdu Core (Tianfu Sq / Chunxi)
+  { lat: 30.574, lon: 104.068, radiusKm: 6.0, maxH: 175, density: 1.30, glass: 0.64 },  // Chengdu High-Tech / Financial City
+  { lat: 30.405, lon: 104.075, radiusKm: 6.5, maxH: 120, density: 1.10, glass: 0.48 },  // Chengdu Tianfu New Area
+  { lat: 31.467, lon: 104.742, radiusKm: 7.0, maxH: 85, density: 0.95, glass: 0.30 },   // Mianyang
+  { lat: 28.752, lon: 104.643, radiusKm: 6.5, maxH: 82, density: 0.95, glass: 0.28 },   // Yibin
+  { lat: 28.872, lon: 105.442, radiusKm: 6.5, maxH: 82, density: 0.95, glass: 0.28 },   // Luzhou
+  { lat: 30.838, lon: 106.111, radiusKm: 6.5, maxH: 80, density: 0.92, glass: 0.26 },   // Nanchong
+  { lat: 27.895, lon: 102.264, radiusKm: 5.5, maxH: 72, density: 0.88, glass: 0.25 },   // Xichang
+  { lat: 25.039, lon: 102.718, radiusKm: 13.5, maxH: 145, density: 1.18, glass: 0.45 }, // Kunming Core
+  { lat: 24.880, lon: 102.833, radiusKm: 6.5, maxH: 105, density: 1.05, glass: 0.38 },  // Kunming Chenggong
+  { lat: 26.872, lon: 100.230, radiusKm: 5.5, maxH: 42, density: 0.85, glass: 0.16 },   // Lijiang
+  { lat: 25.606, lon: 100.268, radiusKm: 6.0, maxH: 68, density: 0.90, glass: 0.24 },   // Dali Xiaguan
+  { lat: 22.008, lon: 100.797, radiusKm: 5.0, maxH: 64, density: 0.88, glass: 0.24 },   // Xishuangbanna Jinghong
+  { lat: 29.653, lon: 91.117, radiusKm: 7.5, maxH: 52, density: 0.92, glass: 0.18 },    // Lhasa Valley
+  { lat: 29.267, lon: 88.881, radiusKm: 4.5, maxH: 40, density: 0.80, glass: 0.14 },    // Shigatse
+  { lat: 29.649, lon: 94.361, radiusKm: 4.0, maxH: 38, density: 0.78, glass: 0.14 },    // Nyingchi Bayi
 ];
 
 // Historic Inner Beijing height-limit zone (Forbidden City & Old Hutong Core)

@@ -62,7 +62,6 @@ export class CockpitVoice {
     this._speakTimer = null;
     this._speakScheduledAt = 0;
     this._utterWatchdog = null;
-    this._duckReleaseTimer = null;
 
     if (this._speechSupported) {
       this._pickVoice();
@@ -191,21 +190,6 @@ export class CockpitVoice {
     }
   }
 
-  _setEngineDucked(ducked) {
-    clearTimeout(this._duckReleaseTimer);
-    this._duckReleaseTimer = null;
-    if (ducked) {
-      this.flightAudio?.setVoiceDucking?.(true);
-    } else {
-      this._duckReleaseTimer = setTimeout(() => {
-        this._duckReleaseTimer = null;
-        if (!this._speaking && this._speechQueue.length === 0) {
-          this.flightAudio?.setVoiceDucking?.(false);
-        }
-      }, 140);
-    }
-  }
-
   stopAllSpeech() {
     this._speechQueue.length = 0;
     this._speaking = false;
@@ -215,9 +199,6 @@ export class CockpitVoice {
     this._speakScheduledAt = 0;
     clearTimeout(this._utterWatchdog);
     this._utterWatchdog = null;
-    clearTimeout(this._duckReleaseTimer);
-    this._duckReleaseTimer = null;
-    this.flightAudio?.setVoiceDucking?.(false);
     if (this._speechSupported) {
       try {
         window.speechSynthesis.cancel();
@@ -519,7 +500,6 @@ export class CockpitVoice {
         clearTimeout(this._utterWatchdog);
         this._utterWatchdog = null;
       }
-      this._setEngineDucked(true);
       clearTimeout(this._speakTimer);
       const waitMs = Math.max(30, delayMs);
       this._speakScheduledAt = now + waitMs;
@@ -534,7 +514,6 @@ export class CockpitVoice {
     this._speechQueue.push(item);
 
     if (!this._speaking) {
-      this._setEngineDucked(true);
       // Respect an already-pending delayed critical/tone-preceded slot (e.g. Cavalry Charge)
       if (this._speakTimer && this._speakScheduledAt > now + 10) {
         return;
@@ -548,10 +527,7 @@ export class CockpitVoice {
   _pumpQueue() {
     this._speakTimer = null;
     this._speakScheduledAt = 0;
-    if (!this._speechSupported || !this.enabled || this.muted) {
-      this._setEngineDucked(false);
-      return;
-    }
+    if (!this._speechSupported || !this.enabled || this.muted) return;
     if (this._speaking || this._speechQueue.length === 0) return;
 
     const synth = window.speechSynthesis;
@@ -571,7 +547,6 @@ export class CockpitVoice {
 
     this._speaking = true;
     this._currentPriority = item.priority;
-    this._setEngineDucked(true);
 
     let finished = false;
     const finish = () => {
@@ -583,14 +558,12 @@ export class CockpitVoice {
       this._currentPriority = 0;
       if (this._speechQueue.length > 0) {
         this._speakTimer = setTimeout(() => this._pumpQueue(), 30);
-      } else {
-        this._setEngineDucked(false);
       }
     };
 
     utter.onend = finish;
     utter.onerror = finish;
-    // Watchdog prevents stuck speech/ducking if OS TTS drops the onend callback
+    // Watchdog prevents stuck speech queue if OS TTS drops the onend callback
     clearTimeout(this._utterWatchdog);
     this._utterWatchdog = setTimeout(finish, 5500);
 

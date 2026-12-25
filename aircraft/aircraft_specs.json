@@ -11,20 +11,22 @@
   "aircraft": {
     "B787": {
       "id": "B787",
-      "name": "Boeing 787-9 Dreamliner",
+      "name": "Boeing 787-8 Dreamliner",
       "livery": "美国航空 · American Airlines",
+      "defaultLivery": "american",
       "category": "widebody_airliner",
+      "hqModelPath": "model/B787_hq.glb",
       "modelPath": "model/B787.glb",
       "nologoModelPath": "model/B787_nologo.glb",
       "audioProfile": "jet",
       "geometry": {
         "targetWingspanMeters": 60.12,
-        "targetLengthMeters": 62.81,
-        "targetHeightMeters": 17.02,
+        "targetLengthMeters": 64.52,
+        "targetHeightMeters": 16.92,
         "wheelBaseHeightMeters": 4.2,
-        "chaseCameraDistance": 95,
+        "chaseCameraDistance": 96,
         "chaseCameraHeight": 20,
-        "cockpitOffset": [0, 3.8, -26.5]
+        "cockpitOffset": [0, 3.8, -27.7]
       },
       "physics": {
         "massKg": 210000,
@@ -52,11 +54,58 @@
         "vtol": false
       }
     },
+    "B747": {
+      "id": "B747",
+      "name": "Boeing 747-8 Intercontinental",
+      "livery": "中国国际航空 · Air China",
+      "defaultLivery": "airchina",
+      "category": "super_heavy_airliner",
+      "hqModelPath": "model/B747_hq.glb",
+      "modelPath": "model/B747_hq.glb",
+      "nologoModelPath": "model/B747_hq.glb",
+      "audioProfile": "jet",
+      "geometry": {
+        "targetWingspanMeters": 68.4,
+        "targetLengthMeters": 76.25,
+        "targetHeightMeters": 19.35,
+        "wheelBaseHeightMeters": 4.9,
+        "chaseCameraDistance": 112,
+        "chaseCameraHeight": 24,
+        "cockpitOffset": [0, 7.6, -32.4]
+      },
+      "physics": {
+        "massKg": 395000,
+        "wingAreaM2": 554,
+        "maxThrustN": 1184000,
+        "cruiseSpeedMs": 256,
+        "maxSpeedMs": 302,
+        "vmoKt": 365,
+        "mmo": 0.92,
+        "vleKt": 320,
+        "vfeKt": [365, 255, 225, 195, 175],
+        "stallSpeedMs": 70,
+        "takeoffSpeedMs": 80,
+        "landingSpeedMs": 74,
+        "serviceCeilingM": 13100,
+        "maxClimbRateMs": 16,
+        "cl0": 0.29,
+        "clAlpha": 4.75,
+        "cd0": 0.023,
+        "inducedDragK": 0.046,
+        "pitchRateDegS": 16,
+        "rollRateDegS": 27,
+        "yawRateDegS": 4.0,
+        "damping": 2.3,
+        "vtol": false
+      }
+    },
     "B737": {
       "id": "B737",
       "name": "Boeing 737-800",
-      "livery": "中国国际航空 · Air China",
+      "livery": "中国南方航空 · China Southern",
+      "defaultLivery": "csn",
       "category": "narrowbody_airliner",
+      "hqModelPath": "model/B737_hq.glb",
       "modelPath": "model/B737.glb",
       "nologoModelPath": "model/B737_nologo.glb",
       "audioProfile": "jet",
@@ -67,7 +116,7 @@
         "wheelBaseHeightMeters": 3.0,
         "chaseCameraDistance": 62,
         "chaseCameraHeight": 14,
-        "cockpitOffset": [0, 2.8, -16.8]
+        "cockpitOffset": [0, 2.75, -16.9]
       },
       "physics": {
         "massKg": 70500,
@@ -98,7 +147,10 @@
     "A320": {
       "id": "A320",
       "name": "Airbus A320neo",
+      "livery": "全日空 ANA · All Nippon Airways",
+      "defaultLivery": "ana",
       "category": "narrowbody_airliner",
+      "hqModelPath": "model/A320_hq.glb",
       "modelPath": "model/A320.glb",
       "nologoModelPath": "model/A320_nologo.glb",
       "audioProfile": "jet",
@@ -109,7 +161,7 @@
         "wheelBaseHeightMeters": 3.0,
         "chaseCameraDistance": 60,
         "chaseCameraHeight": 14,
-        "cockpitOffset": [0, 2.7, -15.8]
+        "cockpitOffset": [0, 2.75, -16.1]
       },
       "physics": {
         "massKg": 68000,
@@ -140,8 +192,10 @@
     "A350": {
       "id": "A350",
       "name": "Airbus A350-900",
-      "livery": "中国南方航空 · China Southern",
+      "livery": "中华航空 · China Airlines",
+      "defaultLivery": "chinaairlines",
       "category": "widebody_airliner",
+      "hqModelPath": "model/A350_hq.glb",
       "modelPath": "model/A350.glb",
       "nologoModelPath": "model/A350_nologo.glb",
       "audioProfile": "jet",
@@ -183,8 +237,10 @@
     "A380": {
       "id": "A380",
       "name": "Airbus A380-800",
-      "livery": "卡塔尔航空 · Qatar Airways",
+      "livery": "阿联酋航空 · Emirates",
+      "defaultLivery": "emirates",
       "category": "super_heavy_airliner",
+      "hqModelPath": "model/A380_hq.glb",
       "modelPath": "model/A380.glb",
       "nologoModelPath": "model/A380_nologo.glb",
       "audioProfile": "jet",

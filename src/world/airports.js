@@ -6,7 +6,76 @@ const PROVINCE_BY_REGION = {
   'CN-13': '河北',
   'CN-14': '山西',
   'CN-37': '山东',
+  'CN-51': '四川',
+  'CN-53': '云南',
+  'CN-54': '西藏',
 };
+
+/** Canonical display order for continents as the global airport database grows. */
+export const CONTINENT_ORDER = ['亚洲', '欧洲', '北美洲', '南美洲', '大洋洲', '非洲', '南极洲'];
+
+/** Canonical display order for domestic Chinese provinces/municipalities. */
+export const CHINA_STATE_ORDER = [
+  '北京', '天津', '河北', '山西', '山东',
+  '上海', '江苏', '浙江', '安徽', '福建', '江西',
+  '河南', '湖北', '湖南', '广东', '广西', '海南',
+  '重庆', '四川', '贵州', '云南', '西藏',
+  '陕西', '甘肃', '青海', '宁夏', '新疆',
+  '辽宁', '吉林', '黑龙江', '内蒙古',
+  '香港', '澳门', '台湾',
+];
+
+const COUNTRY_SEARCH_ALIASES = {
+  中国: 'china cn zhongguo',
+  奥地利: 'austria at osterreich alps 阿尔卑斯',
+  瑞士: 'switzerland ch schweiz alps matterhorn 阿尔卑斯 马特洪峰',
+  尼泊尔: 'nepal np himalaya everest 喜马拉雅 珠峰 珠穆朗玛峰',
+};
+
+const CONTINENT_SEARCH_ALIASES = {
+  亚洲: 'asia yazhou',
+  欧洲: 'europe ouzhou',
+  北美洲: 'north america beimeizhou',
+  南美洲: 'south america nanmeizhou',
+  大洋洲: 'oceania dayangzhou',
+  非洲: 'africa feizhou',
+};
+
+const STATE_SEARCH_ALIASES = {
+  北京: 'beijing bj peking',
+  天津: 'tianjin tj',
+  河北: 'hebei hb',
+  山西: 'shanxi sx',
+  山东: 'shandong sd',
+  四川: 'sichuan sc chuan shu chengdu jiuzhai daocheng kangding 成都 九寨 稻城 康定',
+  云南: 'yunnan yn dian kunming lijiang dali shangrila xishuangbanna 昆明 丽江 大理 香格里拉 版纳',
+  西藏: 'tibet xizang xz lhasa nyingchi shigatse qamdo ngari everest 拉萨 林芝 日喀则 昌都 阿里 珠峰',
+  蒂罗尔州: 'tyrol tirol',
+  瓦莱州: 'valais wallis',
+  科西省: 'koshi province 1',
+};
+
+function buildAirportSearchText(ap) {
+  return [
+    ap.icao,
+    ap.iata,
+    ap.cnName,
+    ap.name,
+    ap.continent,
+    CONTINENT_SEARCH_ALIASES[ap.continent] || '',
+    ap.country,
+    COUNTRY_SEARCH_ALIASES[ap.country] || '',
+    ap.state,
+    STATE_SEARCH_ALIASES[ap.state] || '',
+    ap.city,
+    ap.province,
+    ap.wonderTag || '',
+    ap.isWorldWonder ? '世界奇观 wonder scenic landmark' : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+}
 
 /**
  * Bilingual Chinese names, priority ordering, real-world terminal side/style,
@@ -19,6 +88,7 @@ const AIRPORT_CN_META = {
   ZBAA: {
     cnName: '北京首都国际机场',
     province: '北京',
+    city: '北京',
     priority: 1,
     featured: true,
     archStyle: 'zbaa_hub',
@@ -27,6 +97,7 @@ const AIRPORT_CN_META = {
   ZBAD: {
     cnName: '北京大兴国际机场',
     province: '北京',
+    city: '北京',
     priority: 2,
     featured: true,
     archStyle: 'zbad_hub',
@@ -35,6 +106,7 @@ const AIRPORT_CN_META = {
   ZBTJ: {
     cnName: '天津滨海国际机场',
     province: '天津',
+    city: '天津',
     priority: 3,
     featured: true,
     archStyle: 'regional_modern',
@@ -43,6 +115,7 @@ const AIRPORT_CN_META = {
   ZBSJ: {
     cnName: '石家庄正定国际机场',
     province: '河北',
+    city: '石家庄',
     priority: 4,
     featured: true,
     archStyle: 'regional_modern',
@@ -51,6 +124,7 @@ const AIRPORT_CN_META = {
   ZBYN: {
     cnName: '太原武宿国际机场',
     province: '山西',
+    city: '太原',
     priority: 5,
     featured: true,
     archStyle: 'regional_modern',
@@ -59,6 +133,7 @@ const AIRPORT_CN_META = {
   ZSJN: {
     cnName: '济南遥墙国际机场',
     province: '山东',
+    city: '济南',
     priority: 6,
     featured: true,
     archStyle: 'regional_modern',
@@ -67,6 +142,7 @@ const AIRPORT_CN_META = {
   ZSQD: {
     cnName: '青岛胶东国际机场',
     province: '山东',
+    city: '青岛',
     priority: 7,
     featured: true,
     archStyle: 'regional_coastal',
@@ -75,6 +151,7 @@ const AIRPORT_CN_META = {
   ZSYT: {
     cnName: '烟台蓬莱国际机场',
     province: '山东',
+    city: '烟台',
     priority: 8,
     featured: true,
     archStyle: 'regional_coastal',
@@ -83,6 +160,7 @@ const AIRPORT_CN_META = {
   ZBDT: {
     cnName: '大同云冈国际机场',
     province: '山西',
+    city: '大同',
     priority: 9,
     featured: true,
     archStyle: 'regional_modern',
@@ -91,6 +169,7 @@ const AIRPORT_CN_META = {
   ZBYC: {
     cnName: '运城盐湖国际机场',
     province: '山西',
+    city: '运城',
     priority: 10,
     featured: true,
     archStyle: 'regional_modern',
@@ -99,6 +178,7 @@ const AIRPORT_CN_META = {
   ZBZJ: {
     cnName: '张家口宁远机场',
     province: '河北',
+    city: '张家口',
     priority: 11,
     featured: true,
     archStyle: 'regional_modern',
@@ -108,6 +188,7 @@ const AIRPORT_CN_META = {
   ZBDH: {
     cnName: '秦皇岛北戴河机场',
     province: '河北',
+    city: '秦皇岛',
     priority: 12,
     featured: true,
     archStyle: 'regional_coastal',
@@ -117,6 +198,7 @@ const AIRPORT_CN_META = {
   ZBHD: {
     cnName: '邯郸机场',
     province: '河北',
+    city: '邯郸',
     priority: 13,
     featured: true,
     archStyle: 'regional_modern',
@@ -126,6 +208,7 @@ const AIRPORT_CN_META = {
   ZBCD: {
     cnName: '承德普宁机场',
     province: '河北',
+    city: '承德',
     priority: 14,
     featured: true,
     archStyle: 'regional_modern',
@@ -135,6 +218,7 @@ const AIRPORT_CN_META = {
   ZBSN: {
     cnName: '唐山三女河机场',
     province: '河北',
+    city: '唐山',
     priority: 15,
     featured: true,
     typeOverride: 'medium_airport',
@@ -142,46 +226,81 @@ const AIRPORT_CN_META = {
     terminalSide: 1, // Civil terminal sits SOUTH (right) of runway 10/28
     runwayOverride: { leIdent: '10', heIdent: '28', headingDeg: 94, lengthM: 2700, widthM: 45, surface: 'CON' },
   },
-  ZSWH: { cnName: '威海大水泊机场', province: '山东', priority: 16, featured: true, archStyle: 'regional_coastal', terminalSide: 1 },
-  ZSLY: { cnName: '临沂启阳机场', province: '山东', priority: 17, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
-  ZSJG: { cnName: '济宁大安机场', province: '山东', priority: 18, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
-  ZSDY: { cnName: '东营胜利机场', province: '山东', priority: 19, featured: true, archStyle: 'regional_coastal', terminalSide: 1 },
-  ZSWF: { cnName: '潍坊南苑机场', province: '山东', priority: 20, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
-  ZSRZ: { cnName: '日照山字河机场', province: '山东', priority: 21, featured: true, archStyle: 'regional_coastal', terminalSide: 1 },
-  ZSHZ: { cnName: '菏泽牡丹机场', province: '山东', priority: 22, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
-  ZSZF: { cnName: '枣庄翼云机场', province: '山东', priority: 23, featured: true, typeOverride: 'medium_airport', archStyle: 'regional_modern', terminalSide: 1 },
-  ZBLF: { cnName: '临汾尧都机场', province: '山西', priority: 24, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
-  ZBLL: { cnName: '吕梁大武机场', province: '山西', priority: 25, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
-  ZBCZ: { cnName: '长治王村机场', province: '山西', priority: 26, featured: true, typeOverride: 'medium_airport', archStyle: 'regional_modern', terminalSide: 1 },
-  ZBXZ: { cnName: '忻州五台山机场', province: '山西', priority: 27, featured: true, typeOverride: 'medium_airport', archStyle: 'regional_modern', terminalSide: 1 },
-  ZBSG: { cnName: '朔州滋润机场', province: '山西', priority: 28, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
-  ZBBB: {
-    cnName: '北京西郊机场',
-    province: '北京',
-    priority: 29,
+  ZSWH: { cnName: '威海大水泊机场', province: '山东', city: '威海', priority: 16, featured: true, archStyle: 'regional_coastal', terminalSide: 1 },
+  ZSLY: { cnName: '临沂启阳机场', province: '山东', city: '临沂', priority: 17, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZSJG: { cnName: '济宁大安机场', province: '山东', city: '济宁', priority: 18, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZSDY: { cnName: '东营胜利机场', province: '山东', city: '东营', priority: 19, featured: true, archStyle: 'regional_coastal', terminalSide: 1 },
+  ZSWF: { cnName: '潍坊南苑机场', province: '山东', city: '潍坊', priority: 20, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZSRZ: { cnName: '日照山字河机场', province: '山东', city: '日照', priority: 21, featured: true, archStyle: 'regional_coastal', terminalSide: 1 },
+  ZSHZ: { cnName: '菏泽牡丹机场', province: '山东', city: '菏泽', priority: 22, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZSZF: { cnName: '枣庄翼云机场', province: '山东', city: '枣庄', priority: 23, featured: true, typeOverride: 'medium_airport', archStyle: 'regional_modern', terminalSide: 1 },
+  ZBLF: { cnName: '临汾尧都机场', province: '山西', city: '临汾', priority: 24, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZBLL: { cnName: '吕梁大武机场', province: '山西', city: '吕梁', priority: 25, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZBCZ: { cnName: '长治王村机场', province: '山西', city: '长治', priority: 26, featured: true, typeOverride: 'medium_airport', archStyle: 'regional_modern', terminalSide: 1 },
+  ZBXZ: { cnName: '忻州五台山机场', province: '山西', city: '忻州', priority: 27, featured: true, typeOverride: 'medium_airport', archStyle: 'regional_modern', terminalSide: 1 },
+  ZBSG: { cnName: '朔州滋润机场', province: '山西', city: '朔州', priority: 28, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  // === 四川 (CN-51, 17 座商业航班机场) ===
+  ZUTF: { cnName: '成都天府国际机场', province: '四川', city: '成都', priority: 29, featured: true, archStyle: 'zbad_hub', terminalSide: -1 },
+  ZUUU: { cnName: '成都双流国际机场', province: '四川', city: '成都', priority: 30, featured: true, archStyle: 'zbaa_hub', terminalSide: -1 },
+  ZUMY: { cnName: '绵阳南郊机场', province: '四川', city: '绵阳', priority: 35, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUYB: { cnName: '宜宾五粮液机场', province: '四川', city: '宜宾', priority: 36, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZULZ: { cnName: '泸州云龙机场', province: '四川', city: '泸州', priority: 37, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUNC: { cnName: '南充高坪机场', province: '四川', city: '南充', priority: 38, featured: true, typeOverride: 'medium_airport', archStyle: 'regional_modern', terminalSide: 1 },
+  ZUXC: { cnName: '西昌青山机场', province: '四川', city: '凉山', priority: 39, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUZH: { cnName: '攀枝花保安营机场', province: '四川', city: '攀枝花', priority: 40, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUGU: { cnName: '广元盘龙机场', province: '四川', city: '广元', priority: 41, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUDA: { cnName: '达州金垭机场', province: '四川', city: '达州', priority: 42, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUBZ: { cnName: '巴中恩阳机场', province: '四川', city: '巴中', priority: 43, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZULA: { cnName: '阆中古城机场', province: '四川', city: '南充', priority: 44, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUJZ: { cnName: '九寨黄龙机场', province: '四川', city: '阿坝', priority: 32, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUKD: { cnName: '康定机场', province: '四川', city: '甘孜', priority: 33, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUDC: { cnName: '稻城亚丁机场', province: '四川', city: '甘孜', priority: 31, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUGZ: { cnName: '甘孜格萨尔机场', province: '四川', city: '甘孜', priority: 45, featured: true, typeOverride: 'medium_airport', archStyle: 'regional_modern', terminalSide: 1 },
+  ZUHY: { cnName: '阿坝红原机场', province: '四川', city: '阿坝', priority: 46, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  // === 云南 (CN-53, 15 座商业航班机场) ===
+  ZPPP: { cnName: '昆明长水国际机场', province: '云南', city: '昆明', priority: 47, featured: true, archStyle: 'zbaa_hub', terminalSide: -1 },
+  ZPLJ: { cnName: '丽江三义国际机场', province: '云南', city: '丽江', priority: 48, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZPJH: { cnName: '西双版纳嘎洒国际机场', province: '云南', city: '西双版纳', priority: 49, featured: true, archStyle: 'regional_coastal', terminalSide: 1 },
+  ZPDL: { cnName: '大理凤仪机场', province: '云南', city: '大理', priority: 50, featured: true, archStyle: 'regional_coastal', terminalSide: 1 },
+  ZPDQ: { cnName: '迪庆香格里拉机场', province: '云南', city: '迪庆', priority: 51, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZPMS: { cnName: '德宏芒市国际机场', province: '云南', city: '德宏', priority: 52, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZPTC: { cnName: '腾冲驼峰机场', province: '云南', city: '保山', priority: 53, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZPBS: { cnName: '保山云瑞机场', province: '云南', city: '保山', priority: 54, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZPSM: { cnName: '普洱思茅机场', province: '云南', city: '普洱', priority: 55, featured: true, typeOverride: 'medium_airport', archStyle: 'regional_modern', terminalSide: 1 },
+  ZPLC: { cnName: '临沧博尚机场', province: '云南', city: '临沧', priority: 56, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZPWS: { cnName: '文山砚山机场', province: '云南', city: '文山', priority: 57, featured: true, typeOverride: 'medium_airport', archStyle: 'regional_modern', terminalSide: 1 },
+  ZPNL: { cnName: '宁蒗泸沽湖机场', province: '云南', city: '丽江', priority: 58, featured: true, archStyle: 'regional_coastal', terminalSide: 1 },
+  ZPCW: { cnName: '沧源佤山机场', province: '云南', city: '临沧', priority: 59, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZPJM: { cnName: '澜沧景迈机场', province: '云南', city: '普洱', priority: 60, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZPZT: {
+    cnName: '昭通昭阳机场',
+    province: '云南',
+    city: '昭通',
+    priority: 61,
     featured: true,
-    archStyle: 'vip_classic',
-    terminalSide: 1, // VIP apron & terminal sit WEST (right of 18/36 heading 174°), matching satellite tile
-    runwayOverride: { leIdent: '18', heIdent: '36', headingDeg: 174, lengthM: 2200, widthM: 45, surface: 'CON' },
+    archStyle: 'regional_modern',
+    terminalSide: 1,
+    runwayOverride: { leIdent: '04', heIdent: '22', headingDeg: 40, lengthM: 2600, widthM: 45, surface: 'CON' },
   },
-  ZBNJ: { cnName: '北京南郊机场', province: '北京', priority: 30, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0090': { cnName: '沧州沧县机场', province: '河北', priority: 31, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0006': { cnName: '北京沙河镇机场', province: '北京', priority: 32, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0007': { cnName: '北京通县机场', province: '北京', priority: 33, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  ZBLX: { cnName: '北京良乡镇机场', province: '北京', priority: 34, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0022': { cnName: '北京永宁机场', province: '北京', priority: 35, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0018': { cnName: '天津唐官屯机场', province: '天津', priority: 36, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0021': { cnName: '天津杨村机场', province: '天津', priority: 37, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0013': { cnName: '河北丰宁机场', province: '河北', priority: 38, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0025': { cnName: '唐山遵化机场', province: '河北', priority: 39, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0094': { cnName: '衡水故城机场', province: '河北', priority: 40, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0201': { cnName: '承德平泉机场', province: '河北', priority: 41, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0015': { cnName: '朔州怀仁机场', province: '山西', priority: 42, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0020': { cnName: '吕梁文水机场', province: '山西', priority: 43, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0083': { cnName: '泰安果都机场', province: '山东', priority: 44, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0092': { cnName: '青岛胶城机场', province: '山东', priority: 45, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0096': { cnName: '烟台莱阳机场', province: '山东', priority: 46, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
-  'CN-0111': { cnName: '潍坊诸城机场', province: '山东', priority: 47, featured: false, archStyle: 'vip_classic', terminalSide: 1 },
+  // === 西藏 (CN-54, 8 座商业航班机场) ===
+  ZULS: { cnName: '拉萨贡嘎国际机场', province: '西藏', city: '拉萨', priority: 62, featured: true, archStyle: 'regional_modern', terminalSide: -1 },
+  ZUNZ: { cnName: '林芝米林机场', province: '西藏', city: '林芝', priority: 63, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZURK: { cnName: '日喀则和平机场', province: '西藏', city: '日喀则', priority: 64, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUDR: { cnName: '日喀则定日机场', province: '西藏', city: '日喀则', priority: 65, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUBD: { cnName: '昌都邦达机场', province: '西藏', city: '昌都', priority: 66, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUAL: { cnName: '阿里昆莎机场', province: '西藏', city: '阿里', priority: 67, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUPL: { cnName: '阿里普兰机场', province: '西藏', city: '阿里', priority: 68, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
+  ZUSH: {
+    cnName: '山南隆子机场',
+    province: '西藏',
+    city: '山南',
+    priority: 69,
+    featured: true,
+    typeOverride: 'medium_airport',
+    archStyle: 'regional_modern',
+    terminalSide: 1,
+    runwayOverride: { leIdent: '08', heIdent: '26', headingDeg: 80, lengthM: 4500, widthM: 45, surface: 'CON' },
+  },
 };
 
 function normalizeSurface(surfStr, fallback = 'CON') {
@@ -202,20 +321,46 @@ function parseHeadingFromIdent(ident) {
 }
 
 /**
- * Loads Beijing, Tianjin, Hebei, Shanxi & Shandong airports from
- * terrain/airports/north_china_shandong_airports.json (small GA airfields excluded)
- * and guarantees every selectable airport has clean normalized runway geometry.
+ * Strict commercial airline airport policy:
+ * Only keep airports capable of operating scheduled commercial airline flights
+ * (large/medium/regional commercial airports with scheduled_service === true).
+ * Excludes small GA airfields, military air bases, non-commercial VIP strips,
+ * heliports, seaplane bases, closed airfields, and duplicates.
+ */
+export function isCommercialAirlineAirport(a) {
+  if (!a) return false;
+  if (a.type === 'closed' || a.type === 'heliport' || a.type === 'seaplane_base') return false;
+  if (a.scheduled_service !== true) return false;
+  const name = String(a.name || '');
+  if (name.startsWith('[Duplicate]')) return false;
+  if (/\bair\s*base\b/i.test(name)) return false;
+  return true;
+}
+
+/**
+ * Loads regional commercial airline airports from:
+ *  - terrain/airports/north_china_shandong_airports.json (北京/天津/河北/山西/山东: 28 airports)
+ *  - terrain/airports/southwest_china_airports.json (四川/云南/西藏: 40 airports)
+ * Strictly commercial scheduled flights only (small GA airfields & non-commercial air bases excluded),
+ * guaranteeing every selectable airport has clean normalized runway geometry.
  */
 export async function loadBeijingHebeiAirports() {
-  const res = await fetch('./terrain/airports/north_china_shandong_airports.json');
-  if (!res.ok) throw new Error(`Failed to load airport database: ${res.status}`);
-  const raw = await res.json();
+  const [resNorth, resSw] = await Promise.all([
+    fetch('./terrain/airports/north_china_shandong_airports.json'),
+    fetch('./terrain/airports/southwest_china_airports.json'),
+  ]);
+  if (!resNorth.ok) throw new Error(`Failed to load north airport database: ${resNorth.status}`);
+  const rawNorth = await resNorth.json();
+  const rawSw = resSw.ok ? await resSw.json() : [];
+  const raw = [...rawNorth, ...rawSw];
 
+  const seenIcao = new Set();
   const filtered = raw.filter((a) => {
     if (!PROVINCE_BY_REGION[a.iso_region]) return false;
-    if (a.type === 'closed' || a.type === 'heliport' || a.type === 'seaplane_base') return false;
-    if (a.type === 'small_airport' && !a.scheduled_service) return false;
-    if (String(a.name || '').startsWith('[Duplicate]')) return false;
+    if (!isCommercialAirlineAirport(a)) return false;
+    const code = a.icao || a.ident;
+    if (seenIcao.has(code)) return false;
+    seenIcao.add(code);
     return true;
   });
 
@@ -317,8 +462,14 @@ export async function loadBeijingHebeiAirports() {
       iata: a.iata || '',
       name: a.name,
       cnName,
+      continent: meta.continent || '亚洲',
+      country: meta.country || '中国',
+      state: meta.state || province,
+      city: meta.city || a.municipality || province,
       province,
       region: a.iso_region,
+      isWorldWonder: Boolean(meta.isWorldWonder),
+      wonderTag: meta.wonderTag || '',
       type: airportType,
       archStyle,
       terminalSide,
@@ -331,6 +482,137 @@ export async function loadBeijingHebeiAirports() {
     };
   });
 
+  // Layer 2 Global Scenic Alpine & Himalayan Airports (streamed on demand via AWS Terrarium + Esri + IndexedDB cache)
+  const GLOBAL_SCENIC_AIRPORTS = [
+    {
+      icao: 'LOWI',
+      iata: 'INN',
+      name: 'Innsbruck Kranebitten Airport (Alps)',
+      cnName: '阿尔卑斯 · 因斯布鲁克机场',
+      continent: '欧洲',
+      country: '奥地利',
+      state: '蒂罗尔州',
+      city: '因斯布鲁克',
+      province: '世界奇观',
+      region: 'AT-7',
+      isWorldWonder: true,
+      wonderTag: '阿尔卑斯山谷',
+      type: 'medium_airport',
+      archStyle: 'regional_modern',
+      terminalSide: 1,
+      lat: 47.2602,
+      lon: 11.3440,
+      elevationM: 581,
+      priority: 101,
+      featured: true,
+      onlineScenic: true,
+      runways: [
+        {
+          id: 'LOWI-08-26',
+          leIdent: '08',
+          heIdent: '26',
+          label: '08 / 26',
+          lengthM: 2000,
+          widthM: 45,
+          surface: 'ASP',
+          headingDeg: 79,
+          lighted: true,
+          hasEndpoints: true,
+          leLat: 47.2585,
+          leLon: 11.3310,
+          heLat: 47.2619,
+          heLon: 11.3569,
+        },
+      ],
+    },
+    {
+      icao: 'LSGS',
+      iata: 'SIR',
+      name: 'Sion Airport (Matterhorn / Valais Alps)',
+      cnName: '阿尔卑斯 · 马特洪峰锡永峡谷',
+      continent: '欧洲',
+      country: '瑞士',
+      state: '瓦莱州',
+      city: '锡永',
+      province: '世界奇观',
+      region: 'CH-VS',
+      isWorldWonder: true,
+      wonderTag: '马特洪峰',
+      type: 'medium_airport',
+      archStyle: 'regional_modern',
+      terminalSide: -1,
+      lat: 46.2196,
+      lon: 7.3268,
+      elevationM: 483,
+      priority: 102,
+      featured: true,
+      onlineScenic: true,
+      runways: [
+        {
+          id: 'LSGS-07-25',
+          leIdent: '07',
+          heIdent: '25',
+          label: '07 / 25',
+          lengthM: 2000,
+          widthM: 42,
+          surface: 'ASP',
+          headingDeg: 71,
+          lighted: true,
+          hasEndpoints: true,
+          leLat: 46.2166,
+          leLon: 7.3145,
+          heLat: 46.2225,
+          heLon: 7.3390,
+        },
+      ],
+    },
+    {
+      icao: 'VNLK',
+      iata: 'LUA',
+      name: 'Lukla Tenzing-Hillary Airport (Mt. Everest)',
+      cnName: '喜马拉雅 · 珠峰卢卡拉机场',
+      continent: '亚洲',
+      country: '尼泊尔',
+      state: '科西省',
+      city: '卢卡拉',
+      province: '世界奇观',
+      region: 'NP-P1',
+      isWorldWonder: true,
+      wonderTag: '珠穆朗玛峰',
+      type: 'medium_airport',
+      archStyle: 'vip_classic',
+      terminalSide: -1,
+      lat: 27.6878,
+      lon: 86.7314,
+      elevationM: 2846,
+      priority: 103,
+      featured: true,
+      onlineScenic: true,
+      runways: [
+        {
+          id: 'VNLK-06-24',
+          leIdent: '06',
+          heIdent: '24',
+          label: '06 / 24',
+          lengthM: 1650,
+          widthM: 40,
+          surface: 'ASP',
+          headingDeg: 60,
+          lighted: true,
+          hasEndpoints: false,
+          leLat: null,
+          leLon: null,
+          heLat: null,
+          heLon: null,
+        },
+      ],
+    },
+  ];
+
+  airports.push(...GLOBAL_SCENIC_AIRPORTS);
+  for (const ap of airports) {
+    ap.searchText = buildAirportSearchText(ap);
+  }
   airports.sort((a, b) => a.priority - b.priority || a.icao.localeCompare(b.icao));
   return airports;
 }

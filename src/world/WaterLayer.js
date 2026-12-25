@@ -137,16 +137,18 @@ export class WaterLayer {
 
     this.mesh = new THREE.Mesh(geo, this.material);
     this.mesh.name = 'CoastalWaterLayer';
-    // Placed just below 0m so open sea tiles (recessed to -2.8m) expose animated ocean
-    // without ever flooding flat inland terrain or low coastal airports
-    this.mesh.position.y = -0.25;
+    // Ocean, coastal bays & inland waterways are now rendered directly per-pixel inside
+    // TerrainManager's unified GPU Clipmap TSL shader (zero Z-fighting, zero shoreline vertex-popping,
+    // and zero full-screen overdraw). Keep this plane hidden while preserving the public API.
+    this.mesh.position.y = -20.0;
+    this.mesh.visible = false;
     this.mesh.frustumCulled = false;
     this.scene.add(this.mesh);
   }
 
   setEnabled(enabled) {
     this.enabled = Boolean(enabled);
-    this.mesh.visible = this.enabled;
+    this.mesh.visible = false;
   }
 
   syncAtmosphere(environment) {
