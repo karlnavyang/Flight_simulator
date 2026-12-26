@@ -554,7 +554,13 @@ class FlightSimulatorApp {
       this._loop();
     } catch (err) {
       console.error('Simulator init failed:', err);
-      this._setLoading(`初始化失败: ${err.message}`);
+      const isNoGpuCtx =
+        /getSupportedExtensions|WebGL|WebGPU|context/i.test(err?.message || '') &&
+        !this.renderer?.backend?.isWebGPUBackend;
+      const hint = isNoGpuCtx
+        ? '（浏览器未能创建 WebGPU/WebGL2 上下文：请关闭多余 3D 标签页、刷新页面，或检查浏览器硬件加速是否开启）'
+        : '';
+      this._setLoading(`初始化失败: ${err.message}${hint}`);
     }
   }
 
@@ -1754,6 +1760,9 @@ class FlightSimulatorApp {
 
     // Update camera even when paused so live camera switching works inside ESC menu!
     this.cameraCtrl.update(dt, this.playerMesh, spec, false, this.cockpit3D);
+
+    // Lock SkyMesh & starfield to exact final camera position (zero lag at any distance/altitude)
+    this.environment.syncSkyToCamera(this.camera.position);
 
     // Update directional sun glare screen-space projection & render via HDR PostProcessingPipeline
     this.postPipeline.updateSun(this.environment.sunVec, this.camera);

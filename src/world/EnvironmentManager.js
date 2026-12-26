@@ -49,9 +49,9 @@ export class EnvironmentManager {
     this.scene.fogNode = this.aerialFogNode;
     this._initialized = false;
 
-    // Sky shader dome (WebGPU SkyMesh; disable depthTest/depthWrite so log-depth never clips scale 450k > far 320k)
+    // Sky shader dome (WebGPU SkyMesh; centered on active camera every frame so walls stay at a constant 100 km radius)
     this.sky = new SkyMesh();
-    this.sky.scale.setScalar(450000);
+    this.sky.scale.setScalar(200000);
     this.sky.material.depthTest = false;
     this.sky.material.depthWrite = false;
     this.sky.renderOrder = -1000;
@@ -762,7 +762,13 @@ export class EnvironmentManager {
         }
       }
 
-      this.stars.position.copy(playerPos);
+      if (!cameraPos) {
+        this.syncSkyToCamera(playerPos);
+      }
+    }
+
+    if (cameraPos) {
+      this.syncSkyToCamera(cameraPos);
     }
 
     // Update GPU Raymarched Volumetric Clouds
@@ -813,6 +819,20 @@ export class EnvironmentManager {
         }
         attr.needsUpdate = true;
       }
+    }
+  }
+
+  /**
+   * Locks the BackSide SkyMesh dome and starfield to the exact active camera position
+   * right before rendering so the skybox never clips or goes black at any distance/altitude.
+   */
+  syncSkyToCamera(cameraPos) {
+    if (!cameraPos) return;
+    this.sky.position.copy(cameraPos);
+    this.sky.updateMatrixWorld();
+    if (this.stars) {
+      this.stars.position.copy(cameraPos);
+      this.stars.updateMatrixWorld();
     }
   }
 }
