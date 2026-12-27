@@ -1,0 +1,72 @@
+[
+  {
+    "id": "4979",
+    "ident": "NTAA",
+    "icao": "NTAA",
+    "iata": "PPT",
+    "type": "large_airport",
+    "scheduled_service": true,
+    "name": "Fa'a'ā International Airport",
+    "lat": -17.553472,
+    "lon": -149.606936,
+    "elevation_ft": 5,
+    "iso_country": "PF",
+    "iso_region": "PF-U-A",
+    "municipality": "Papeete",
+    "runways": [
+      {
+        "id": "235795",
+        "length_ft": 11360,
+        "width_ft": 148,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "04",
+        "le_lat": -17.56290054321289,
+        "le_lon": -149.6199951171875,
+        "le_elev_ft": 5,
+        "le_heading_deg": 54.3,
+        "he_ident": "22",
+        "he_lat": -17.544599533081055,
+        "he_lon": -149.593994140625,
+        "he_elev_ft": 5,
+        "he_heading_deg": 234.3
+      }
+    ]
+  },
+  {
+    "id": "5003",
+    "ident": "NTTB",
+    "icao": "NTTB",
+    "iata": "BOB",
+    "type": "medium_airport",
+    "scheduled_service": true,
+    "name": "Bora Bora Airport",
+    "lat": -16.444401,
+    "lon": -151.751007,
+    "elevation_ft": 10,
+    "iso_country": "PF",
+    "iso_region": "PF-U-A",
+    "municipality": "Motu Mute",
+    "runways": [
+      {
+        "id": "235811",
+        "length_ft": 4921,
+        "width_ft": 72,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "11",
+        "le_lat": -16.440500259399414,
+        "le_lon": -151.7570037841797,
+        "le_elev_ft": 10,
+        "le_heading_deg": 124.4,
+        "he_ident": "29",
+        "he_lat": -16.448200225830078,
+        "he_lon": -151.7449951171875,
+        "he_elev_ft": 10,
+        "he_heading_deg": 304.4
+      }
+    ]
+  }
+]

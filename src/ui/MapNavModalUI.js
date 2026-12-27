@@ -12,6 +12,8 @@ import {
 import { haversineKmAndBearing } from './MissionPlannerUI.js';
 
 const ND_RANGES_KM = [5, 10, 25, 50, 100, 200];
+const ONLINE_ESRI_SAT_URL = (z, x, y) =>
+  `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
 
 /**
  * Enlarged Map & Navigation Instrument Modal (地图与机载导航放大视图)
@@ -33,8 +35,8 @@ export class MapNavModalUI {
     // Satellite map interactive state
     this.centerLat = 40.077349;
     this.centerLon = 116.596702;
-    this.zoom = 10.2; // continuous zoom 6.0 .. 14.5
-    this.minZoom = 6.0;
+    this.zoom = 10.2; // continuous zoom 1.8 .. 14.5
+    this.minZoom = 1.8;
     this.maxZoom = 14.5;
     this.followPlayer = true;
     this.showMapNpcs = true;
@@ -262,12 +264,15 @@ export class MapNavModalUI {
               this._updateMapToolbar();
             }
           }
-          const tileZ = Math.floor(this.zoom);
-          const scalePx = 256 * Math.pow(2, this.zoom - tileZ);
-          const cTile = latLonToTileFloat(this.centerLat, this.centerLon, tileZ);
-          const ll = tileToLatLon(cTile.x - dx / scalePx, cTile.y - dy / scalePx, tileZ);
-          this.centerLat = clamp(ll.lat, -70.0, 75.0);
-          this.centerLon = clamp(ll.lon, -175.0, 175.0);
+          const worldPx = 256 * Math.pow(2, this.zoom);
+          const cTile = latLonToTileFloat(this.centerLat, this.centerLon, 0);
+          const ll = tileToLatLon(
+            clamp(cTile.x - dx / worldPx, 0.0005, 0.9995),
+            clamp(cTile.y - dy / worldPx, 0.02, 0.98),
+            0,
+          );
+          this.centerLat = clamp(ll.lat, -80.0, 80.0);
+          this.centerLon = clamp(ll.lon, -179.5, 179.5);
           this._renderCurrent();
           return;
         }
@@ -275,7 +280,9 @@ export class MapNavModalUI {
         if (mx >= 0 && mx <= this._mapViewW && my >= 0 && my <= this._mapViewH) {
           const cursorLL = this._screenToLatLon(mx, my);
           if (this.elMapCoords) {
-            this.elMapCoords.textContent = `${cursorLL.lat.toFixed(4)}°N, ${cursorLL.lon.toFixed(4)}°E`;
+            const latTag = `${Math.abs(cursorLL.lat).toFixed(4)}°${cursorLL.lat >= 0 ? 'N' : 'S'}`;
+            const lonTag = `${Math.abs(cursorLL.lon).toFixed(4)}°${cursorLL.lon >= 0 ? 'E' : 'W'}`;
+            this.elMapCoords.textContent = `${latTag}, ${lonTag}`;
           }
           const hit = this._hitTestAirport(mx, my, 15);
           this._hoveredAirport = hit;
@@ -330,14 +337,13 @@ export class MapNavModalUI {
 
           // Zoom smoothly around cursor unless follow-player is locked
           if (!this.followPlayer) {
-            const tileZ = Math.floor(this.zoom);
-            const tilePx = 256 * Math.pow(2, this.zoom - tileZ);
-            const pTile = latLonToTileFloat(beforeLL.lat, beforeLL.lon, tileZ);
-            const newCenterTileX = pTile.x - (mx - this._mapViewW * 0.5) / tilePx;
-            const newCenterTileY = pTile.y - (my - this._mapViewH * 0.5) / tilePx;
-            const cLL = tileToLatLon(newCenterTileX, newCenterTileY, tileZ);
-            this.centerLat = clamp(cLL.lat, -70.0, 75.0);
-            this.centerLon = clamp(cLL.lon, -175.0, 175.0);
+            const worldPx = 256 * Math.pow(2, this.zoom);
+            const pTile = latLonToTileFloat(beforeLL.lat, beforeLL.lon, 0);
+            const newCenterTileX = clamp(pTile.x - (mx - this._mapViewW * 0.5) / worldPx, 0.0005, 0.9995);
+            const newCenterTileY = clamp(pTile.y - (my - this._mapViewH * 0.5) / worldPx, 0.02, 0.98);
+            const cLL = tileToLatLon(newCenterTileX, newCenterTileY, 0);
+            this.centerLat = clamp(cLL.lat, -80.0, 80.0);
+            this.centerLon = clamp(cLL.lon, -179.5, 179.5);
           }
           this._updateMapToolbar();
           this._renderCurrent();
@@ -524,33 +530,48 @@ export class MapNavModalUI {
   _centerOnRoute() {
     const d = this._latestData;
     if (!d) return;
-    const pts = [this._getPlayerLatLon()];
+    const pts = [];
     if (d.flightPlanLocal?.departure?.lat != null) {
       pts.push({ lat: d.flightPlanLocal.departure.lat, lon: d.flightPlanLocal.departure.lon });
     }
     if (d.flightPlanLocal?.legs?.length) {
+      pts.push(this._getPlayerLatLon());
       for (const lg of d.flightPlanLocal.legs) {
         if (lg.lat != null && lg.lon != null) pts.push({ lat: lg.lat, lon: lg.lon });
       }
-    } else if (d.airport) {
-      pts.push({ lat: d.airport.lat, lon: d.airport.lon });
+    } else {
+      pts.push(this._getPlayerLatLon());
+      if (d.airport) pts.push({ lat: d.airport.lat, lon: d.airport.lon });
     }
     if (pts.length <= 1) {
       this._snapToPlayer();
       this.zoom = 10.0;
       return;
     }
-    let minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
+    let minMx = Infinity, maxMx = -Infinity, minMy = Infinity, maxMy = -Infinity;
     for (const p of pts) {
-      minLat = Math.min(minLat, p.lat);
-      maxLat = Math.max(maxLat, p.lat);
-      minLon = Math.min(minLon, p.lon);
-      maxLon = Math.max(maxLon, p.lon);
+      const m = latLonToTileFloat(p.lat, p.lon, 0);
+      if (m.x < minMx) minMx = m.x;
+      if (m.x > maxMx) maxMx = m.x;
+      if (m.y < minMy) minMy = m.y;
+      if (m.y > maxMy) maxMy = m.y;
     }
-    this.centerLat = (minLat + maxLat) * 0.5;
-    this.centerLon = (minLon + maxLon) * 0.5;
-    const spanDeg = Math.max(maxLat - minLat, maxLon - minLon, 0.2);
-    this.zoom = clamp(9.1 - Math.log2(spanDeg * 1.45), this.minZoom, 12.2);
+    const centerLL = tileToLatLon((minMx + maxMx) * 0.5, (minMy + maxMy) * 0.5, 0);
+    this.centerLat = clamp(centerLL.lat, -80.0, 80.0);
+    this.centerLon = clamp(centerLL.lon, -179.5, 179.5);
+
+    const viewW = this._mapViewW || this.mapCanvas?.parentElement?.clientWidth || 900;
+    const viewH = this._mapViewH || this.mapCanvas?.parentElement?.clientHeight || 560;
+    const padX = Math.max(88, viewW * 0.13);
+    const padY = Math.max(74, viewH * 0.14);
+    const availW = Math.max(120, viewW - padX * 2);
+    const availH = Math.max(120, viewH - padY * 2);
+
+    const spanMx = Math.max(maxMx - minMx, 1e-6);
+    const spanMy = Math.max(maxMy - minMy, 1e-6);
+    const zX = Math.log2(availW / (256 * spanMx));
+    const zY = Math.log2(availH / (256 * spanMy));
+    this.zoom = clamp(Math.min(zX, zY), this.minZoom, 12.2);
   }
 
   /** Called every animation frame from FlightSimulatorApp._loop(). Zero canvas work when closed! */
@@ -656,23 +677,21 @@ export class MapNavModalUI {
   // =========================================================================
 
   _latLonToScreen(lat, lon) {
-    const tileZ = Math.floor(this.zoom);
-    const tilePx = 256 * Math.pow(2, this.zoom - tileZ);
-    const c = latLonToTileFloat(this.centerLat, this.centerLon, tileZ);
-    const p = latLonToTileFloat(lat, lon, tileZ);
+    const worldPx = 256 * Math.pow(2, this.zoom);
+    const c = latLonToTileFloat(this.centerLat, this.centerLon, 0);
+    const p = latLonToTileFloat(lat, lon, 0);
     return {
-      x: this._mapViewW * 0.5 + (p.x - c.x) * tilePx,
-      y: this._mapViewH * 0.5 + (p.y - c.y) * tilePx,
+      x: this._mapViewW * 0.5 + (p.x - c.x) * worldPx,
+      y: this._mapViewH * 0.5 + (p.y - c.y) * worldPx,
     };
   }
 
   _screenToLatLon(sx, sy) {
-    const tileZ = Math.floor(this.zoom);
-    const tilePx = 256 * Math.pow(2, this.zoom - tileZ);
-    const c = latLonToTileFloat(this.centerLat, this.centerLon, tileZ);
-    const tx = c.x + (sx - this._mapViewW * 0.5) / tilePx;
-    const ty = c.y + (sy - this._mapViewH * 0.5) / tilePx;
-    return tileToLatLon(tx, ty, tileZ);
+    const worldPx = 256 * Math.pow(2, this.zoom);
+    const c = latLonToTileFloat(this.centerLat, this.centerLon, 0);
+    const tx = clamp(c.x + (sx - this._mapViewW * 0.5) / worldPx, 0.0001, 0.9999);
+    const ty = clamp(c.y + (sy - this._mapViewH * 0.5) / worldPx, 0.005, 0.995);
+    return tileToLatLon(tx, ty, 0);
   }
 
   _hitTestAirport(mx, my, radiusPx) {
@@ -690,7 +709,10 @@ export class MapNavModalUI {
     return best;
   }
 
-  _getTileImage(z, x, y) {
+  _getTileImage(z, x, y, allowOnline = false) {
+    const maxIdx = (1 << z) - 1;
+    if (x < 0 || x > maxIdx || y < 0 || y > maxIdx) return null;
+
     const key = `${z}/${x}/${y}`;
     const cached = this.tileImages.get(key);
     if (cached && cached !== 'loading' && !cached._err) return cached;
@@ -701,7 +723,8 @@ export class MapNavModalUI {
     }
 
     const set = this.availableTiles.get(z);
-    if (!set || !set.has(`${x}/${y}`)) return null;
+    const hasOffline = Boolean(set && set.has(`${x}/${y}`));
+    if (!hasOffline && !allowOnline) return null;
 
     this.tileImages.set(key, 'loading');
     const img = new Image();
@@ -711,31 +734,49 @@ export class MapNavModalUI {
       if (this.open && this.activeTab === 'map') this._renderCurrent();
     };
     img.onerror = () => {
-      this.tileImages.set(key, { _err: true, retryAt: performance.now() + 2000 });
-      if (this.open && this.activeTab === 'map') {
+      this.tileImages.set(key, { _err: true, retryAt: performance.now() + 4000 });
+      if (hasOffline && this.open && this.activeTab === 'map') {
         setTimeout(() => {
           if (this.open && this.activeTab === 'map') this._renderCurrent();
-        }, 2100);
+        }, 4100);
       }
     };
-    img.src = `./terrain/satellite/${z}/${x}/${y}.jpg`;
+    img.src = hasOffline ? `./terrain/satellite/${z}/${x}/${y}.jpg` : ONLINE_ESRI_SAT_URL(z, x, y);
     return null;
   }
 
   /** Draw a tile layer at exact integer zoom `drawZ` mapped onto continuous `this.zoom`. */
-  _drawTileLayer(ctx, w, h, drawZ) {
+  _drawTileLayer(ctx, w, h, drawZ, allowOnline = false) {
     const tilePx = 256 * Math.pow(2, this.zoom - drawZ);
     const c = latLonToTileFloat(this.centerLat, this.centerLon, drawZ);
+    const n = 1 << drawZ;
+
+    if (!allowOnline && this.zoom < drawZ) {
+      const set = this.availableTiles.get(drawZ);
+      if (!set) return;
+      for (const entry of set) {
+        const [xs, ys] = entry.split('/');
+        const tx = Number(xs);
+        const ty = Number(ys);
+        const dx = w * 0.5 + (tx - c.x) * tilePx;
+        const dy = h * 0.5 + (ty - c.y) * tilePx;
+        if (dx + tilePx < 0 || dx > w || dy + tilePx < 0 || dy > h) continue;
+        const img = this._getTileImage(drawZ, tx, ty, false);
+        if (img) ctx.drawImage(img, dx, dy, tilePx + 0.85, tilePx + 0.85);
+      }
+      return;
+    }
+
     const halfTilesX = Math.ceil(w / (2 * tilePx)) + 1;
     const halfTilesY = Math.ceil(h / (2 * tilePx)) + 1;
-    const minTx = Math.floor(c.x) - halfTilesX;
-    const maxTx = Math.floor(c.x) + halfTilesX;
-    const minTy = Math.floor(c.y) - halfTilesY;
-    const maxTy = Math.floor(c.y) + halfTilesY;
+    const minTx = Math.max(0, Math.floor(c.x) - halfTilesX);
+    const maxTx = Math.min(n - 1, Math.floor(c.x) + halfTilesX);
+    const minTy = Math.max(0, Math.floor(c.y) - halfTilesY);
+    const maxTy = Math.min(n - 1, Math.floor(c.y) + halfTilesY);
 
     for (let tx = minTx; tx <= maxTx; tx++) {
       for (let ty = minTy; ty <= maxTy; ty++) {
-        const img = this._getTileImage(drawZ, tx, ty);
+        const img = this._getTileImage(drawZ, tx, ty, allowOnline);
         if (!img) continue;
         const dx = w * 0.5 + (tx - c.x) * tilePx;
         const dy = h * 0.5 + (ty - c.y) * tilePx;
@@ -756,17 +797,21 @@ export class MapNavModalUI {
     ctx.fillStyle = '#081321';
     ctx.fillRect(0, 0, w, h);
 
-    // 1. Hierarchical offline ESRI satellite tiles:
-    //    Always draw coarse regional base (z=6..8) underneath so there are NEVER dark voids while higher-LOD tiles stream,
-    //    then overlay z=9..14 high-detail satellite tiles cleanly on top!
-    const targetZ = clamp(Math.floor(this.zoom), 6, 14);
-    const baseZ = Math.min(targetZ, 10);
-    if (baseZ > 6) this._drawTileLayer(ctx, w, h, 6);
-    if (baseZ > 7) this._drawTileLayer(ctx, w, h, 7);
-    if (baseZ > 8) this._drawTileLayer(ctx, w, h, 8);
-    this._drawTileLayer(ctx, w, h, baseZ);
-    for (let z = baseZ + 1; z <= targetZ; z++) {
-      this._drawTileLayer(ctx, w, h, z);
+    // 1. Hierarchical ESRI satellite tiles (z=2..5 global fallback + z=6..14 offline high-res):
+    const targetZ = clamp(Math.floor(this.zoom), 2, 14);
+    if (targetZ < 6) {
+      if (targetZ > 2) this._drawTileLayer(ctx, w, h, 2, true);
+      this._drawTileLayer(ctx, w, h, targetZ, true);
+      this._drawTileLayer(ctx, w, h, 6, false);
+    } else {
+      const baseZ = Math.min(targetZ, 10);
+      if (baseZ > 6) this._drawTileLayer(ctx, w, h, 6, false);
+      if (baseZ > 7) this._drawTileLayer(ctx, w, h, 7, false);
+      if (baseZ > 8) this._drawTileLayer(ctx, w, h, 8, false);
+      this._drawTileLayer(ctx, w, h, baseZ, true);
+      for (let z = baseZ + 1; z <= targetZ; z++) {
+        this._drawTileLayer(ctx, w, h, z, false);
+      }
     }
 
     // Subtle dark aviation chart veil for crisp symbology contrast
@@ -774,13 +819,26 @@ export class MapNavModalUI {
     ctx.fillRect(0, 0, w, h);
 
     // 2. Lat/Lon Graticule Grid (adaptive step based on zoom)
-    const gridStep = this.zoom >= 11.5 ? 0.1 : this.zoom >= 9.5 ? 0.5 : 1.0;
+    const gridStep =
+      this.zoom >= 11.5
+        ? 0.1
+        : this.zoom >= 9.5
+          ? 0.5
+          : this.zoom >= 7.0
+            ? 1.0
+            : this.zoom >= 5.5
+              ? 2.0
+              : this.zoom >= 4.0
+                ? 5.0
+                : this.zoom >= 2.8
+                  ? 10.0
+                  : 20.0;
     const tl = this._screenToLatLon(0, 0);
     const br = this._screenToLatLon(w, h);
-    const latStart = Math.floor(br.lat / gridStep) * gridStep;
-    const latEnd = Math.ceil(tl.lat / gridStep) * gridStep;
-    const lonStart = Math.floor(tl.lon / gridStep) * gridStep;
-    const lonEnd = Math.ceil(br.lon / gridStep) * gridStep;
+    const latStart = Math.max(-80, Math.floor(br.lat / gridStep) * gridStep);
+    const latEnd = Math.min(80, Math.ceil(tl.lat / gridStep) * gridStep);
+    const lonStart = Math.max(-180, Math.floor(tl.lon / gridStep) * gridStep);
+    const lonEnd = Math.min(180, Math.ceil(br.lon / gridStep) * gridStep);
 
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
     ctx.lineWidth = 1;
@@ -793,7 +851,9 @@ export class MapNavModalUI {
       ctx.moveTo(0, p1.y);
       ctx.lineTo(w, p1.y);
       ctx.stroke();
-      ctx.fillText(`${lat.toFixed(gridStep < 1 ? 1 : 0)}°N`, 8, p1.y - 4);
+      const absLat = Math.abs(lat).toFixed(gridStep < 1 ? 1 : 0);
+      const latTag = Math.abs(lat) < 1e-6 ? '0°' : `${absLat}°${lat > 0 ? 'N' : 'S'}`;
+      ctx.fillText(latTag, 8, p1.y - 4);
     }
     for (let lon = lonStart; lon <= lonEnd + 1e-6; lon += gridStep) {
       const p1 = this._latLonToScreen(latEnd, lon);
@@ -802,7 +862,9 @@ export class MapNavModalUI {
       ctx.moveTo(p1.x, 0);
       ctx.lineTo(p1.x, h);
       ctx.stroke();
-      ctx.fillText(`${lon.toFixed(gridStep < 1 ? 1 : 0)}°E`, p1.x + 4, h - 8);
+      const absLon = Math.abs(lon).toFixed(gridStep < 1 ? 1 : 0);
+      const lonTag = Math.abs(lon) < 1e-6 ? '0°' : `${absLon}°${lon > 0 ? 'E' : 'W'}`;
+      ctx.fillText(lonTag, p1.x + 4, h - 8);
     }
 
     const xzToScreen = (wx, wz) => {

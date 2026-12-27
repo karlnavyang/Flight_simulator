@@ -997,11 +997,12 @@ export class MenuUI {
       }
     }
     if (this.elLiveryHint) {
+      const count = AIRLINE_PRESETS.length;
       this.elLiveryHint.textContent = !supportsLivery
-        ? '当前为非客机平台，切换至任一商业客机即可自由搭配 6 家航司涂装'
+        ? `当前为非客机平台，切换至任一商业客机即可自由搭配 ${count} 家航司涂装`
         : this.state.useNoLogo
           ? '当前处于素模模式，点击下方任意航司涂装可立即启用标准涂装'
-          : '支持任意商业客机自由搭配 6 家航空公司真实涂装 · 实时热切换';
+          : `支持任意商业客机自由搭配 ${count} 家航空公司真实涂装 · 实时热切换`;
     }
 
     this.elLiveryGrid.innerHTML = '';

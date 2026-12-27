@@ -20,10 +20,11 @@ import { DamageEffectsManager } from './effects/DamageEffectsManager.js';
 import { CameraController } from './camera/CameraController.js';
 import { InstrumentsUI } from './ui/InstrumentsUI.js';
 import { MenuUI } from './ui/MenuUI.js';
-import { MissionPlannerUI, MISSION_APPROACH_MODES } from './ui/MissionPlannerUI.js';
+import { MissionPlannerUI, MISSION_APPROACH_MODES, haversineKmAndBearing } from './ui/MissionPlannerUI.js';
 import { MapNavModalUI } from './ui/MapNavModalUI.js';
 import { LandingGuidanceEngine } from './guidance/LandingGuidance.js';
 import { ApproachPathVisual } from './guidance/ApproachPathVisual.js';
+import { RouteProfileEngine } from './guidance/RouteProfileEngine.js';
 import { Cockpit3DManager } from './cockpit/Cockpit3DManager.js';
 
 class FlightSimulatorApp {
@@ -119,6 +120,10 @@ class FlightSimulatorApp {
     this.activeBaseElevM = 35;
     this.activeFlightPlan = null; // { mode, departure, destination, waypoints, legs }
     this.flightPlanLocal = null;  // { mode, destinationIcao, activeLegIndex, legs: [{ ...leg, x, z, elevM }] }
+    this.routeProfileEngine = new RouteProfileEngine();
+    this.routeStaticProfile = null;
+    this.routeAutoPlan = null;
+    this._routeProfileSeq = 0;
     this.flightTrail = [];        // [{ lat, lon }] full lossless player track for enlarged map
     this._lastTrailMeta = null;
 
@@ -167,8 +172,14 @@ class FlightSimulatorApp {
       onToggleAutoThrottle: () => {
         this._toggleAutoThrottle();
       },
+      onToggleApNav: () => {
+        this._toggleApNavManaged();
+      },
       onToggleApSpeedMode: () => {
         if (!this.physics) return;
+        if (this.physics.ap.navManaged) {
+          this.physics.setNavManaged(false);
+        }
         const mode = this.physics.toggleApSpeedMode();
         const spdTxt =
           mode === 'mach'
@@ -178,6 +189,10 @@ class FlightSimulatorApp {
       },
       onAdjustAp: (field, delta) => {
         if (!this.physics) return;
+        if (this.physics.ap.navManaged) {
+          this.physics.setNavManaged(false);
+          this.instrumentsUI.showToast('已切回手动 AP 航向/高度/速度保持（按 N 可恢复航线自动跟随）', 2200);
+        }
         if (field === 'hdg') {
           this.physics.ap.targetHeadingDeg = normalizeHeadingDeg(this.physics.ap.targetHeadingDeg + delta);
         } else if (field === 'alt') {
@@ -196,6 +211,9 @@ class FlightSimulatorApp {
       },
       onSyncApField: (field) => {
         if (!this.physics) return;
+        if (this.physics.ap.navManaged) {
+          this.physics.setNavManaged(false);
+        }
         if (field === 'hdg') {
           this.physics.ap.targetHeadingDeg = normalizeHeadingDeg(Math.round(this.physics.headingDeg));
         } else if (field === 'alt') {
@@ -282,6 +300,8 @@ class FlightSimulatorApp {
         this.config.aircraftId = aircraftId;
         this.config.useNoLogo = Boolean(useNoLogo);
         if (liveryId) this.config.liveryId = liveryId;
+        const spec = this.modelLoader.getSpec(aircraftId);
+        if (spec) this.missionPlanner?.setAircraftSpec(spec);
         if (!this.worldInitialized) return;
         await this.swapAircraftLive(aircraftId, this.config.useNoLogo, this.config.liveryId);
         this._syncInstrumentsVisibility();
@@ -296,7 +316,10 @@ class FlightSimulatorApp {
       },
       onAirportPreview: (ap) => {
         const spec = this.modelLoader.getSpec(this.config.aircraftId);
-        this.missionPlanner?.setDepartureAirport(ap, spec?.physics?.cruiseSpeedMs);
+        this.missionPlanner?.setDepartureAirport(ap, spec || spec?.physics?.cruiseSpeedMs);
+        if (!this.hasStartedFlight && ap) {
+          this.missionPlanner?.updatePlayerPosition(ap.lat, ap.lon, ap.runways?.[0]?.headingDeg || 0);
+        }
       },
       onApproachTypePreview: (approachType) => {
         this.missionPlanner?.setApproachType(approachType);
@@ -311,16 +334,20 @@ class FlightSimulatorApp {
           this.missionPlanner && (this.missionPlanner.hasPendingChanges || activeTab === 'mission'),
         );
         if (shouldSyncMission) {
-          this.activeFlightPlan = this.missionPlanner.getFlightPlan();
+          const nextPlan = this.missionPlanner.getFlightPlan();
+          this.activeFlightPlan = nextPlan?.legs?.length > 0 ? nextPlan : null;
           this.missionPlanner.markApplied();
-          if (this.activeFlightPlan?.approachType) {
-            newState.approachType = this.activeFlightPlan.approachType;
+          if (nextPlan?.approachType) {
+            newState.approachType = nextPlan.approachType;
           }
         }
         Object.assign(this.config, newState);
         this.paused = false;
         await this.deployFlight(true);
-        if (shouldSyncMission && this.activeFlightPlan) {
+        if (shouldSyncMission) {
+          if (!this.activeFlightPlan) {
+            this.flightPlanLocal = null;
+          }
           this.mapNavModal?.onFlightPlanUpdated(this.flightPlanLocal, this.activeFlightPlan);
         }
       },
@@ -431,7 +458,7 @@ class FlightSimulatorApp {
         if (this.menuUI?.state?.airportIcao && this.menuUI.state.airportIcao !== this.config.airportIcao) {
           this.config.airportIcao = this.menuUI.state.airportIcao;
           this.config.runwayIndex = this.menuUI.state.runwayIndex || 0;
-          this.activeFlightPlan = plan;
+          this.activeFlightPlan = plan?.legs?.length > 0 ? plan : null;
           await this.deployFlight(true);
           await this.applyFlightPlan(plan, false);
         } else {
@@ -475,6 +502,10 @@ class FlightSimulatorApp {
         const clamped = clamp(legIdx, 0, this.flightPlanLocal.legs.length - 1);
         this.flightPlanLocal.activeLegIndex = clamped;
         const leg = this.flightPlanLocal.legs[clamped];
+        if (this.physics?.ap?.navManaged) {
+          const spec = this.modelLoader.getSpec(this.config.aircraftId);
+          this._updateApRouteGuidance(spec, this.environment?.getWindAt?.(this.physics.altitudeM));
+        }
         this.mapNavModal?.onFlightPlanUpdated(this.flightPlanLocal, this.activeFlightPlan);
         this.instrumentsUI.showToast(
           `导航当前航段已切换至：${leg.shortName || leg.name}`,
@@ -503,7 +534,7 @@ class FlightSimulatorApp {
       this.menuUI.initData(this.airports, specList, this.config);
       const initAp = this.airports.find((a) => a.icao === this.config.airportIcao) || this.airports[0];
       const initSpec = this.modelLoader.getSpec(this.config.aircraftId);
-      this.missionPlanner.initData(this.airports, initAp, initSpec?.physics?.cruiseSpeedMs || 240);
+      this.missionPlanner.initData(this.airports, initAp, initSpec || 240);
 
       // Present pre-flight setup (Airline, Aircraft, Airport, Flight Mission) before loading 3D world
       this.paused = true;
@@ -676,13 +707,16 @@ class FlightSimulatorApp {
       if (!chosenPlan && shouldUseMission && this.missionPlanner) {
         chosenPlan = this.missionPlanner.getFlightPlan();
       }
-      if (chosenPlan) {
+      if (chosenPlan && chosenPlan.legs?.length > 0) {
         this.activeFlightPlan = chosenPlan;
         this.missionPlanner?.markApplied();
         if (chosenPlan.approachType) {
           mergedState.approachType = chosenPlan.approachType;
           this.menuUI?.syncApproachType(chosenPlan.approachType);
         }
+      } else {
+        this.activeFlightPlan = null;
+        this.flightPlanLocal = null;
       }
 
       Object.assign(this.config, mergedState);
@@ -948,7 +982,7 @@ class FlightSimulatorApp {
     }
 
     // Keep mission planner synced with departure airport & re-project active route if present
-    this.missionPlanner?.setDepartureAirport(airport, spec.physics.cruiseSpeedMs);
+    this.missionPlanner?.setDepartureAirport(airport, spec);
     if (this.activeFlightPlan) {
       await this.applyFlightPlan(this.activeFlightPlan, true);
     }
@@ -1243,16 +1277,56 @@ class FlightSimulatorApp {
     if (!this.physics) return;
     this.physics.toggleAutopilot();
     if (this.physics.ap.enabled) {
+      // If a flight plan is loaded and navManaged is armed, immediately refresh managed LNAV/VNAV targets
+      if (this.physics.ap.navManaged && this.flightPlanLocal?.legs?.length > 0) {
+        const spec = this.modelLoader.getSpec(this.config.aircraftId);
+        this._updateApRouteGuidance(spec, this.environment?.getWindAt?.(this.physics.altitudeM));
+      }
       const hdg = String(Math.round(this.physics.ap.targetHeadingDeg) % 360).padStart(3, '0');
       const alt = Math.round(this.physics.ap.targetAltitudeFt);
       const isMach = !this.physics.spec?.physics?.vtol && this.physics.ap.speedMode === 'mach';
       const spdStr = isMach ? `M${this.physics.ap.targetMach.toFixed(2)}` : `${Math.round(this.physics.ap.targetSpeedKt)} IAS`;
+      const navNote = this.physics.ap.navManaged && this.flightPlanLocal?.legs?.length > 0
+        ? ` [LNAV/VNAV 航线托管 · ${this.physics.ap.navTargetName || '航路'}]`
+        : '';
       const msg = this.physics.onGround
-        ? `自动驾驶 AP 已预位（离地后保持 ${hdg}° / ${alt} FT / ${spdStr}）`
-        : `自动驾驶 AP 已接通 · 保持 航向 ${hdg}° / 高度 ${alt} FT / 速度 ${spdStr}`;
-      this.instrumentsUI.showToast(msg, 2400);
+        ? `自动驾驶 AP 已预位${navNote}（离地后保持 ${hdg}° / ${alt} FT / ${spdStr}）`
+        : `自动驾驶 AP 已接通${navNote} · 航向 ${hdg}° / 高度 ${alt} FT / 速度 ${spdStr}`;
+      this.instrumentsUI.showToast(msg, 2600);
     } else {
       this.instrumentsUI.showToast('自动驾驶 AP 已断开', 1800);
+    }
+  }
+
+  _toggleApNavManaged() {
+    if (!this.physics) return;
+    if (!this.flightPlanLocal?.legs?.length) {
+      this.physics.setNavManaged(false);
+      this.instrumentsUI.showToast('当前未设置飞行任务航线，请按 ESC 在「飞行任务制定」中规划航线', 2600);
+      return;
+    }
+    const nextOn = !this.physics.ap.navManaged;
+    this.physics.setNavManaged(nextOn);
+    if (nextOn) {
+      const spec = this.modelLoader.getSpec(this.config.aircraftId);
+      if (!this.routeAutoPlan && this.routeStaticProfile) {
+        this.routeAutoPlan = this.routeProfileEngine.buildAutoFlightProfile(this.routeStaticProfile, spec);
+      }
+      this._updateApRouteGuidance(spec, this.environment?.getWindAt?.(this.physics.altitudeM));
+      if (!this.physics.onGround && !this.physics.ap.enabled) {
+        this.physics.toggleAutopilot();
+      }
+      const alt = Math.round(this.physics.ap.targetAltitudeFt);
+      const isMach = !this.physics.spec?.physics?.vtol && this.physics.ap.speedMode === 'mach';
+      const spdStr = isMach ? `M${this.physics.ap.targetMach.toFixed(2)}` : `${Math.round(this.physics.ap.targetSpeedKt)} IAS`;
+      this.instrumentsUI.showToast(
+        this.physics.onGround
+          ? `航线自动驾驶 (LNAV/VNAV) 已预位 · 目标 ${this.physics.ap.navTargetName} / ${alt} FT / ${spdStr}（离地按 P 接通 AP）`
+          : `航线自动驾驶 (LNAV/VNAV) 已接通 · 自动跟踪航点与计划爬升/巡航/下降高度 (${alt} FT) 及速度 (${spdStr})`,
+        3200,
+      );
+    } else {
+      this.instrumentsUI.showToast('已关闭航线自动驾驶（转为手动 AP 航向/高度/速度保持）', 2200);
     }
   }
 
@@ -1316,6 +1390,10 @@ class FlightSimulatorApp {
     this.paused = opened;
     if (opened) {
       this.cockpitVoice.stopAllSpeech();
+      if (this.physics && this.hasStartedFlight) {
+        const ll = this.projection.xzToLatLon(this.physics.position.x, this.physics.position.z);
+        this.missionPlanner?.updatePlayerPosition(ll.lat, ll.lon, this.physics.headingDeg);
+      }
     } else {
       this._syncPendingMissionOnMenuClose();
     }
@@ -1414,7 +1492,10 @@ class FlightSimulatorApp {
     if (this.audioInitialized) {
       this.audio.setProfile(spec.audioProfile || 'jet');
     }
-    this.missionPlanner?.setDepartureAirport(this.activeAirport, spec.physics.cruiseSpeedMs);
+    this.missionPlanner?.setDepartureAirport(this.activeAirport, spec);
+    if (this.routeStaticProfile) {
+      this.routeAutoPlan = this.routeProfileEngine.buildAutoFlightProfile(this.routeStaticProfile, spec);
+    }
     this.cameraCtrl.snapToTarget(this.playerMesh, spec);
     const liveryLabel = useNoLogo
       ? '（素模）'
@@ -1434,10 +1515,39 @@ class FlightSimulatorApp {
    * projects all legs into local 3D coordinates, and builds the destination airport's 3D runway if Transfer mode.
    */
   async applyFlightPlan(plan, silent = false) {
-    const approachType = plan.approachType || this.config.approachType || 'final_ils';
+    const approachType = plan?.approachType || this.config.approachType || 'final_ils';
     const approachMeta = MISSION_APPROACH_MODES[approachType] || MISSION_APPROACH_MODES.final_ils;
     this.config.approachType = approachMeta.id;
     this.menuUI?.syncApproachType(approachMeta.id);
+
+    const hasLegs = Boolean(plan && Array.isArray(plan.legs) && plan.legs.length > 0);
+    if (!hasLegs) {
+      this.activeFlightPlan = null;
+      this.flightPlanLocal = null;
+      this.routeStaticProfile = null;
+      this.routeAutoPlan = null;
+      this._routeProfileSeq++;
+      this.physics?.setNavManaged(false);
+      this.destRunwaysLocal = [];
+      this.destAirport = null;
+      this.destBaseElevM = null;
+      this.airportBuilder?.clearDestination();
+      if (this.roadNetwork && this.activeRunwaysLocal) {
+        this.roadNetwork.resetForWorld(
+          this.activeRunwaysLocal,
+          [],
+          this.terrain,
+          this.activeBaseElevM,
+          this.activeFacilityZones,
+        );
+      }
+      this.landingGuidance?.applyMissionApproachType(approachMeta.id);
+      this.mapNavModal?.onFlightPlanUpdated(null, null);
+      if (!silent) {
+        this.instrumentsUI.showToast('当前飞行任务为空（自由飞行）', 2600);
+      }
+      return;
+    }
 
     this.activeFlightPlan = {
       ...plan,
@@ -1521,25 +1631,202 @@ class FlightSimulatorApp {
       }
     }
 
+    // Build terrain + auto-planned altitude & speed profile and arm AP LNAV/VNAV
+    const curSpec = this.modelLoader.getSpec(this.config.aircraftId);
+    const profSeq = ++this._routeProfileSeq;
+    if (plan.autoProfile && !plan.autoProfile.isApproximate) {
+      this.routeStaticProfile = plan.autoProfile.staticProfile;
+      this.routeAutoPlan = this.routeProfileEngine.buildAutoFlightProfile(this.routeStaticProfile, curSpec);
+    } else {
+      const quickStatic = this.routeProfileEngine.buildQuickStaticProfile(
+        this.flightPlanLocal,
+        this.activeAirport,
+        this.activeBaseElevM,
+        this.destBaseElevM,
+      );
+      this.routeStaticProfile = quickStatic;
+      this.routeAutoPlan = quickStatic
+        ? this.routeProfileEngine.buildAutoFlightProfile(quickStatic, curSpec)
+        : null;
+
+      this.routeProfileEngine
+        .buildStaticProfile(
+          this.flightPlanLocal,
+          this.activeAirport,
+          this.activeBaseElevM,
+          this.destBaseElevM,
+        )
+        .then((staticProf) => {
+          if (profSeq !== this._routeProfileSeq || !staticProf || !this.flightPlanLocal) return;
+          this.routeStaticProfile = staticProf;
+          const liveSpec = this.modelLoader.getSpec(this.config.aircraftId);
+          this.routeAutoPlan = this.routeProfileEngine.buildAutoFlightProfile(staticProf, liveSpec);
+          if (this.physics?.ap?.navManaged) {
+            this._updateApRouteGuidance(liveSpec, this.environment?.getWindAt?.(this.physics.altitudeM));
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (this.physics) {
+      this.physics.setNavManaged(true);
+      this._updateApRouteGuidance(curSpec, this.environment?.getWindAt?.(this.physics.altitudeM));
+    }
+
     this.mapNavModal?.onFlightPlanUpdated(this.flightPlanLocal, this.activeFlightPlan);
 
     if (!silent) {
+      const planNote = this.routeAutoPlan
+        ? ` · AP计划巡航 ${this.routeAutoPlan.cruiseAltFt}ft / ${this.routeAutoPlan.cruiseUseMach ? `M${this.routeAutoPlan.cruiseMach.toFixed(2)}` : `${this.routeAutoPlan.cruiseSpeedKt}KT`}`
+        : '';
       if (plan.mode === 'transfer' && plan.destination) {
         const wptNote = plan.waypoints.length > 0 ? `经 ${plan.waypoints.length} 个路点 · ` : '直飞 · ';
         this.instrumentsUI.showToast(
-          `转场任务已设定：${this.activeAirport.icao} → ${plan.destination.icao} ${plan.destination.cnName}（${wptNote}进近：${approachMeta.short}）`,
-          4200,
+          `转场任务已设定：${this.activeAirport.icao} → ${plan.destination.icao} ${plan.destination.cnName}（${wptNote}进近：${approachMeta.short}${planNote}）`,
+          4400,
         );
       } else if (plan.waypoints.length > 0) {
         this.instrumentsUI.showToast(
-          `自由飞行航线已设定：共 ${plan.waypoints.length} 个路点 · 进近：${approachMeta.short}`,
-          3600,
+          `自由飞行航线已设定：共 ${plan.waypoints.length} 个路点 · 进近：${approachMeta.short}${planNote}`,
+          3800,
         );
       } else {
         this.instrumentsUI.showToast(
           `自由飞行已设定（无固定路点 · 进近：${approachMeta.short}）`,
           2800,
         );
+      }
+    }
+  }
+
+  /**
+   * Computes LNAV lateral waypoint steering (with cross-track intercept & wind correction)
+   * plus VNAV climb/cruise/descent altitude & planned speed hold for the AP autopilot.
+   */
+  _updateApRouteGuidance(spec, wind = null) {
+    if (!this.physics || !this.flightPlanLocal?.legs?.length) return;
+    if (this.physics.damage?.crashed) return;
+
+    const fp = this.flightPlanLocal;
+    const idx = clamp(fp.activeLegIndex || 0, 0, fp.legs.length - 1);
+    const leg = fp.legs[idx];
+    if (!leg) return;
+
+    const px = this.physics.position.x;
+    const pz = this.physics.position.z;
+
+    // 1. Auto-sequence intermediate waypoints with speed-adaptive turn anticipation
+    const distM = Math.hypot(leg.x - px, leg.z - pz);
+    const captureM = !leg.isDestination
+      ? clamp(Math.max(this.physics.groundSpeedMs * 9, 1500), 1500, 3200)
+      : 0;
+    if (!leg.isDestination && !this.physics.onGround && distM < captureM && idx < fp.legs.length - 1) {
+      fp.activeLegIndex = idx + 1;
+      const nextLeg = fp.legs[fp.activeLegIndex];
+      // Immediately update AP heading/altitude/speed to the newly sequenced waypoint before announcing!
+      this._updateApRouteGuidance(spec, wind);
+      const hdgTxt = String(Math.round(this.physics.ap.targetHeadingDeg) % 360).padStart(3, '0');
+      const altTxt = Math.round(this.physics.ap.targetAltitudeFt);
+      const spdTxt =
+        !spec?.physics?.vtol && this.physics.ap.speedMode === 'mach'
+          ? `M${this.physics.ap.targetMach.toFixed(2)}`
+          : `${Math.round(this.physics.ap.targetSpeedKt)} IAS`;
+      const apSummary = this.physics.ap.navManaged
+        ? `（AP切换 → ${hdgTxt}° / ${altTxt} FT / ${spdTxt}）`
+        : '';
+      this.instrumentsUI.showToast(
+        `已到达航点 ${leg.shortName || leg.name} → 下一航点 ${nextLeg.shortName || nextLeg.name}${apSummary}`,
+        3600,
+      );
+      this.mapNavModal?.onFlightPlanUpdated(this.flightPlanLocal, this.activeFlightPlan);
+      return;
+    }
+
+    if (!this.physics.ap.navManaged) return;
+
+    // 2. LNAV Lateral Steering: track centerline with gentle cross-track error (XTE) intercept
+    const dep = fp.departure || this.activeAirport;
+    let prevX = px;
+    let prevZ = pz;
+    if (idx > 0) {
+      prevX = fp.legs[idx - 1].x;
+      prevZ = fp.legs[idx - 1].z;
+    } else if (dep && this.projection) {
+      const depXZ = this.projection.latLonToXZ(dep.lat, dep.lon);
+      prevX = depXZ.x;
+      prevZ = depXZ.z;
+    }
+
+    const directBearingDeg = normalizeHeadingDeg((Math.atan2(leg.x - px, -(leg.z - pz)) * 180) / Math.PI);
+    let desiredTrackDeg = directBearingDeg;
+
+    // Only apply gentle centerline cross-track intercept when airborne and actively traversing an en-route leg (idx > 0)
+    // past its starting waypoint; on takeoff / runway / Direct-To, steer straight along the exact bearing to the active waypoint!
+    const segDx = leg.x - prevX;
+    const segDz = leg.z - prevZ;
+    const segLen = Math.hypot(segDx, segDz);
+    if (!this.physics.onGround && idx > 0 && segLen > 1200 && distM > 2000) {
+      const ux = segDx / segLen;
+      const uz = segDz / segLen;
+      const alongM = (px - prevX) * ux + (pz - prevZ) * uz;
+      if (alongM > 0 && alongM < segLen) {
+        // Right-hand perpendicular in ENU (+X East, -Z North)
+        const rx = -uz;
+        const rz = ux;
+        const xteM = (px - prevX) * rx + (pz - prevZ) * rz;
+        if (Math.abs(xteM) < 4000) {
+          const segBearingDeg = normalizeHeadingDeg((Math.atan2(segDx, -segDz) * 180) / Math.PI);
+          const interceptDeg = clamp(xteM / 1800, -1, 1) * 15;
+          desiredTrackDeg = normalizeHeadingDeg(segBearingDeg - interceptDeg);
+        }
+      }
+    }
+
+    // Gentle wind drift compensation when airborne
+    let desiredHdgDeg = desiredTrackDeg;
+    if (!this.physics.onGround && wind && this.physics.airspeedMs > 30) {
+      const trkRad = desiredTrackDeg * DEG2RAD;
+      const trkRightX = Math.cos(trkRad);
+      const trkRightZ = Math.sin(trkRad);
+      const crosswindMs = (wind.vx || 0) * trkRightX + (wind.vz || 0) * trkRightZ;
+      const wcaDeg = (Math.asin(clamp(-crosswindMs / Math.max(this.physics.airspeedMs, 35), -0.32, 0.32)) * 180) / Math.PI;
+      desiredHdgDeg = normalizeHeadingDeg(desiredTrackDeg + wcaDeg);
+    }
+
+    this.physics.ap.targetHeadingDeg = desiredHdgDeg;
+    this.physics.ap.navTargetName = leg.shortName || leg.name;
+
+    // 3. VNAV Planned Altitude & Speed Schedule
+    if (this.routeAutoPlan?.staticProfile?.legSegments?.length && this.projection) {
+      const seg = this.routeAutoPlan.staticProfile.legSegments[idx];
+      let playerDistKm = 0;
+      if (seg) {
+        const pLL = this.projection.xzToLatLon(px, pz);
+        const toEndKm = haversineKmAndBearing(pLL.lat, pLL.lon, seg.toLat, seg.toLon).distKm;
+        playerDistKm = clamp(seg.endDistKm - toEndKm, 0, this.routeAutoPlan.totalDistKm);
+      }
+      const curAltFt = this.physics.altitudeM * M_TO_FT;
+      const guide = RouteProfileEngine.evaluateApGuidanceAtDistance(this.routeAutoPlan, playerDistKm, idx, curAltFt);
+      if (guide) {
+        const altBounds = this.physics.getApAltBounds();
+        const spdBounds = this.physics.getApSpeedBounds();
+        const machBounds = this.physics.getApMachBounds();
+
+        this.physics.ap.navPhase = guide.phase;
+        this.physics.ap.targetAltitudeFt = clamp(guide.targetAltFt, altBounds.min, altBounds.max);
+
+        // Flap VFE safety cap only when airborne with high flaps (>= 15°) so runway takeoff flaps (10°)
+        // never override the exact planned waypoint speed displayed on the AP instrument panel!
+        const isVtol = Boolean(spec?.physics?.vtol);
+        if (!isVtol && !this.physics.onGround && this.physics.ap.enabled && this.physics.flapAngleDeg >= 14.0) {
+          const vfeCap = this.physics.flapAngleDeg >= 30 ? 170 : 195;
+          this.physics.ap.speedMode = 'ias';
+          this.physics.ap.targetSpeedKt = clamp(Math.min(guide.targetSpeedKt, vfeCap), spdBounds.min, spdBounds.max);
+        } else {
+          this.physics.ap.speedMode = isVtol ? 'ias' : guide.speedMode;
+          this.physics.ap.targetSpeedKt = clamp(guide.targetSpeedKt, spdBounds.min, spdBounds.max);
+          this.physics.ap.targetMach = clamp(guide.targetMach, machBounds.min, machBounds.max);
+        }
       }
     }
   }
@@ -1706,6 +1993,9 @@ class FlightSimulatorApp {
         case 'KeyP':
           this._toggleAutopilot();
           break;
+        case 'KeyN':
+          this._toggleApNavManaged();
+          break;
         case 'KeyT':
           this._toggleAutoThrottle();
           break;
@@ -1846,6 +2136,11 @@ class FlightSimulatorApp {
       this.simTimeMs += simDt * 1000;
       const input = this._readFlightInput();
 
+      // Update AP Route LNAV/VNAV guidance & waypoint sequencing before stepping physics
+      if (this.flightPlanLocal && this.flightPlanLocal.legs.length > 0) {
+        this._updateApRouteGuidance(spec, wind);
+      }
+
       // Fixed micro-step sub-stepping keeps flight aerodynamics, AP PID, ground gear & collisions
       // rock-solid and oscillation-free at 2x, 5x, and 10x fast-forward speeds!
       const MAX_PHYS_STEP = 1 / 45;
@@ -1970,23 +2265,6 @@ class FlightSimulatorApp {
         const ll = this.projection.xzToLatLon(px, pz);
         this.flightTrail.push(ll);
         this._lastTrailMeta = { x: px, z: pz, headingDeg: hdg };
-      }
-
-      // Auto-sequence active flight plan waypoints when passing within 1.8 km
-      if (this.flightPlanLocal && this.flightPlanLocal.legs.length > 0) {
-        const fp = this.flightPlanLocal;
-        const leg = fp.legs[fp.activeLegIndex];
-        if (leg) {
-          const distM = Math.hypot(leg.x - this.physics.position.x, leg.z - this.physics.position.z);
-          if (!leg.isDestination && distM < 1800 && fp.activeLegIndex < fp.legs.length - 1) {
-            fp.activeLegIndex++;
-            const nextLeg = fp.legs[fp.activeLegIndex];
-            this.instrumentsUI.showToast(
-              `已飞越航路点 ${leg.shortName || leg.name} → 下一目标：${nextLeg.shortName || nextLeg.name}`,
-              3200,
-            );
-          }
-        }
       }
 
       // Update Web Audio mixer (track actual spooled N1 RPM so turbine spool-up/spool-down & reverser sound realistic)

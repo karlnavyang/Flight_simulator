@@ -12,13 +12,14 @@ import chinaAirlinesSealUrl from './liveries/china_airlines_seal.png';
 /**
  * Unified 4K PBR Parametric Airline Livery Engine for all 6 Blender HQ Airliners:
  *   B787, B747, B737, A320, A350, A380
- * paired freely with all 6 Preset Airlines:
+ * paired freely with all 7 Preset Airlines:
  *   1. airchina       — 中国国际航空 (Air China)
  *   2. csn            — 中国南方航空 (China Southern Airlines)
  *   3. american       — 美国航空 (American Airlines)
  *   4. emirates       — 阿联酋航空 (Emirates — 2023 fluttering UAE flag tail & gold wordmark)
  *   5. ana            — 全日空 (ANA · All Nippon Airways)
  *   6. chinaairlines  — 中华航空 (China Airlines — plum blossom tail & seal script)
+ *   7. british        — 英国航空 (British Airways — Chatham Dockyard Union Flag tail & Speedmarque)
  *
  * Uses exact world-Y level UV inverse mapping matching Blender `_shared/airframe.py` so every
  * same-deck cabin window row, door sill, and horizontal cheatline stays 100% straight and level
@@ -90,7 +91,7 @@ export const AIRFRAME_BLUEPRINTS = {
     titleZone: { sStart: 8.8, sEnd: 33.0, yCenter: 1.56, maxHM: 1.12 },
     regZone: { s: 49.4, y: 1.34, sizeM: 0.44 },
     anaSweep: { s0: 4.5, y0: -0.95, s1: 36.0, y1: -0.45, s2: 61.5, y2: 0.65, thickM: 0.72 },
-    finMetrics: { uScale: 1.468, cx: 682, cy: 278 },
+    finMetrics: { uScale: 1.468, cx: 682, cy: 278, leRootX: 165, teRootX: 822, leTipX: 775, teTipX: 1012, yRootPy: 468, yTipPy: 8, redJoinFrac: 0.896 },
   },
 
   B747: {
@@ -151,7 +152,7 @@ export const AIRFRAME_BLUEPRINTS = {
     titleZone: { sStart: 12.6, sEnd: 42.0, yCenter: 1.84, maxHM: 1.28 },
     regZone: { s: 56.8, y: 1.52, sizeM: 0.48 },
     anaSweep: { s0: 5.5, y0: -1.05, s1: 42.0, y1: -0.52, s2: 72.5, y2: 0.72, thickM: 0.82 },
-    finMetrics: { uScale: 1.188, cx: 696, cy: 278 },
+    finMetrics: { uScale: 1.188, cx: 696, cy: 278, leRootX: 155, teRootX: 788, leTipX: 816, teTipX: 1009, yRootPy: 472, yTipPy: 6, redJoinFrac: 0.863 },
   },
 
   B737: {
@@ -198,7 +199,7 @@ export const AIRFRAME_BLUEPRINTS = {
     titleZone: { sStart: 7.0, sEnd: 23.8, yCenter: 1.20, maxHM: 0.74 },
     regZone: { s: 28.2, y: 1.06, sizeM: 0.34 },
     anaSweep: { s0: 3.4, y0: -0.62, s1: 21.0, y1: -0.32, s2: 37.8, y2: 0.42, thickM: 0.48 },
-    finMetrics: { uScale: 1.220, cx: 740, cy: 278 },
+    finMetrics: { uScale: 1.220, cx: 740, cy: 278, leRootX: 210, teRootX: 874, leTipX: 785, teTipX: 1007, yRootPy: 468, yTipPy: 6, redJoinFrac: 0.836 },
   },
 
   A320: {
@@ -245,7 +246,7 @@ export const AIRFRAME_BLUEPRINTS = {
     titleZone: { sStart: 6.8, sEnd: 22.8, yCenter: 1.20, maxHM: 0.74 },
     regZone: { s: 26.8, y: 1.06, sizeM: 0.34 },
     anaSweep: { s0: 3.2, y0: -0.64, s1: 19.8, y1: -0.34, s2: 35.8, y2: 0.40, thickM: 0.48 },
-    finMetrics: { uScale: 1.424, cx: 694, cy: 278 },
+    finMetrics: { uScale: 1.424, cx: 694, cy: 278, leRootX: 165, teRootX: 832, leTipX: 782, teTipX: 1004, yRootPy: 468, yTipPy: 6, redJoinFrac: 0.871 },
   },
 
   A350: {
@@ -292,7 +293,7 @@ export const AIRFRAME_BLUEPRINTS = {
     titleZone: { sStart: 10.35, sEnd: 35.0, yCenter: 1.56, maxHM: 1.08 },
     regZone: { s: 50.2, y: 1.32, sizeM: 0.44 },
     anaSweep: { s0: 4.8, y0: -0.96, s1: 37.5, y1: -0.46, s2: 63.5, y2: 0.65, thickM: 0.74 },
-    finMetrics: { uScale: 1.403, cx: 660, cy: 278 },
+    finMetrics: { uScale: 1.403, cx: 660, cy: 278, leRootX: 120, teRootX: 720, leTipX: 792, teTipX: 1015, yRootPy: 478, yTipPy: 6, redJoinFrac: 0.896 },
   },
 
   A380: {
@@ -357,7 +358,7 @@ export const AIRFRAME_BLUEPRINTS = {
     titleZone: { sStart: 12.6, sEnd: 43.0, yCenter: 0.78, maxHM: 1.82 },
     regZone: { s: 53.6, y: 0.84, sizeM: 0.48 },
     anaSweep: { s0: 6.2, y0: -2.10, s1: 40.5, y1: -1.45, s2: 69.5, y2: 0.55, thickM: 0.92 },
-    finMetrics: { uScale: 1.579, cx: 664, cy: 278 },
+    finMetrics: { uScale: 1.579, cx: 664, cy: 278, leRootX: 80, teRootX: 765, leTipX: 768, teTipX: 1012, yRootPy: 488, yTipPy: 6, redJoinFrac: 0.846 },
   },
 };
 
@@ -443,6 +444,19 @@ export const AIRLINE_PRESETS = [
     finPbr: { roughness: 0.23, metalness: 0.15, clearcoat: 0.46, envMapIntensity: 0.54 },
     nacellePbr: { roughness: 0.24, metalness: 0.18, clearcoat: 0.44, envMapIntensity: 0.55 },
     wingletPbr: { roughness: 0.23, metalness: 0.16, clearcoat: 0.46, envMapIntensity: 0.54 },
+  },
+  {
+    id: 'british',
+    airlineCn: '英国航空',
+    airlineEn: 'British Airways',
+    iata: 'BA',
+    country: '英国',
+    swatch: ['#ffffff', '#07236b', '#e21922'],
+    registrations: { B787: 'G-ZBJA', B747: 'G-CIVB', B737: 'G-DOCB', A320: 'G-TTNA', A350: 'G-XWBA', A380: 'G-XLEA' },
+    fuselagePbr: { roughness: 0.22, metalness: 0.16, clearcoat: 0.52, envMapIntensity: 0.56 },
+    finPbr: { roughness: 0.21, metalness: 0.16, clearcoat: 0.50, envMapIntensity: 0.56 },
+    nacellePbr: { roughness: 0.21, metalness: 0.22, clearcoat: 0.48, envMapIntensity: 0.58 },
+    wingletPbr: { roughness: 0.22, metalness: 0.16, clearcoat: 0.48, envMapIntensity: 0.54 },
   },
 ];
 
@@ -726,6 +740,195 @@ function drawJapanFlag(ctx, x, y, w, h) {
   ctx.strokeStyle = 'rgba(40,52,68,0.32)';
   ctx.lineWidth = 1.4;
   ctx.strokeRect(x, y, w, h);
+  ctx.restore();
+}
+
+function drawUKFlag(ctx, x, y, w, h) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+
+  // Royal Navy blue field
+  ctx.fillStyle = '#012169';
+  ctx.fillRect(x, y, w, h);
+
+  // White St Andrew's diagonal saltire
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = h * 0.22;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.moveTo(x + w, y);
+  ctx.lineTo(x, y + h);
+  ctx.stroke();
+
+  // Red St Patrick's diagonal saltire
+  ctx.strokeStyle = '#c8102e';
+  ctx.lineWidth = h * 0.095;
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.lineTo(x + w, y + h);
+  ctx.moveTo(x + w, y);
+  ctx.lineTo(x, y + h);
+  ctx.stroke();
+
+  // White St George's cross fimbriation
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x + w * 0.38, y, w * 0.24, h);
+  ctx.fillRect(x, y + h * 0.32, w, h * 0.36);
+
+  // Red St George's cross
+  ctx.fillStyle = '#c8102e';
+  ctx.fillRect(x + w * 0.43, y, w * 0.14, h);
+  ctx.fillRect(x, y + h * 0.40, w, h * 0.20);
+
+  ctx.restore();
+  ctx.save();
+  ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+  ctx.lineWidth = 1.0;
+  ctx.strokeRect(x, y, w, h);
+  ctx.restore();
+}
+
+/**
+ * Draws the authentic British Airways forward fuselage "Speedmarque" ribbon (verified from G-STBD nose photo!):
+ *  - Port side: rounded fold at nose-left, long tapered red upper ribbon sweeping aft-right above windows,
+ *    royal navy blue lower curved ribbon tucked neatly underneath sloping aft-down across Door 1.
+ *  - Starboard side: clean horizontal mirror so the ribbon sweeps gracefully aft from nose on BOTH sides!
+ */
+function drawBritishSpeedmarque(ctx, xAnchor, yCenter, lenPx, hPx, isStarboard) {
+  ctx.save();
+  ctx.translate(xAnchor, yCenter);
+  if (isStarboard) ctx.scale(-1, 1);
+
+  const L = lenPx;
+  const H = hPx;
+
+  // 1. Subtle soft aerodynamic drop shadow under ribbon tip
+  ctx.save();
+  ctx.fillStyle = 'rgba(12, 26, 56, 0.10)';
+  ctx.beginPath();
+  ctx.moveTo(L * 0.10, -H * 0.14);
+  ctx.bezierCurveTo(L * 0.42, -H * 0.18, L * 0.72, -H * 0.10, L * 1.02, -H * 0.04);
+  ctx.bezierCurveTo(L * 0.70, -H * 0.02, L * 0.38, -H * 0.04, L * 0.10, -H * 0.02);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // 2. Lower Royal Blue folded under-ribbon (sleek tapered curve matching real BA G-STBD nose photo!)
+  const blueGrad = ctx.createLinearGradient(0, -H * 0.12, L * 0.34, H * 0.50);
+  blueGrad.addColorStop(0.00, '#09246c');
+  blueGrad.addColorStop(0.38, '#103896');
+  blueGrad.addColorStop(0.75, '#1342ae');
+  blueGrad.addColorStop(1.00, '#0a2978');
+  ctx.fillStyle = blueGrad;
+  ctx.beginPath();
+  ctx.moveTo(0.0, -H * 0.04);
+  ctx.bezierCurveTo(L * 0.02, -H * 0.22, L * 0.12, -H * 0.08, L * 0.20, H * 0.12);
+  ctx.bezierCurveTo(L * 0.26, H * 0.25, L * 0.31, H * 0.32, L * 0.36, H * 0.36);
+  ctx.bezierCurveTo(L * 0.27, H * 0.43, L * 0.20, H * 0.45, L * 0.13, H * 0.39);
+  ctx.bezierCurveTo(L * 0.05, H * 0.29, -L * 0.01, H * 0.13, 0.0, -H * 0.04);
+  ctx.closePath();
+  ctx.fill();
+
+  // Subtle white silk highlight groove separating the blue fold from the red top fold
+  ctx.strokeStyle = 'rgba(235, 244, 255, 0.52)';
+  ctx.lineWidth = Math.max(1.4, H * 0.028);
+  ctx.beginPath();
+  ctx.moveTo(L * 0.015, -H * 0.07);
+  ctx.bezierCurveTo(L * 0.08, -H * 0.14, L * 0.17, H * 0.05, L * 0.29, H * 0.29);
+  ctx.stroke();
+
+  // 3. Upper Iconic Crimson-Red sweeping Speedmarque ribbon (rounded nose hook -> razor-sleek aft taper!)
+  const redGrad = ctx.createLinearGradient(0, -H * 0.35, L, -H * 0.12);
+  redGrad.addColorStop(0.00, '#cc141c');
+  redGrad.addColorStop(0.09, '#f23238');
+  redGrad.addColorStop(0.18, '#f8a2a6'); // Authentic glossy silk fold specular sheen on nose-curve!
+  redGrad.addColorStop(0.30, '#e81922');
+  redGrad.addColorStop(0.76, '#de161e');
+  redGrad.addColorStop(0.95, '#b81219');
+  redGrad.addColorStop(1.00, 'rgba(160, 20, 28, 0.25)');
+  ctx.fillStyle = redGrad;
+  ctx.beginPath();
+  ctx.moveTo(0.0, -H * 0.04);
+  ctx.bezierCurveTo(-L * 0.01, -H * 0.32, L * 0.08, -H * 0.44, L * 0.22, -H * 0.42);
+  ctx.bezierCurveTo(L * 0.46, -H * 0.39, L * 0.76, -H * 0.27, L * 1.00, -H * 0.11);
+  ctx.bezierCurveTo(L * 0.72, -H * 0.11, L * 0.46, -H * 0.15, L * 0.22, -H * 0.17);
+  ctx.bezierCurveTo(L * 0.12, -H * 0.18, L * 0.04, -H * 0.15, 0.0, -H * 0.04);
+  ctx.closePath();
+  ctx.fill();
+
+  // Delicate lower silver-grey feathered air-trail under the red ribbon tip
+  const trailGrad = ctx.createLinearGradient(L * 0.18, -H * 0.16, L * 0.96, -H * 0.08);
+  trailGrad.addColorStop(0.0, 'rgba(130, 142, 160, 0.36)');
+  trailGrad.addColorStop(0.65, 'rgba(160, 170, 184, 0.22)');
+  trailGrad.addColorStop(1.0, 'rgba(180, 188, 200, 0.0)');
+  ctx.fillStyle = trailGrad;
+  ctx.beginPath();
+  ctx.moveTo(L * 0.18, -H * 0.16);
+  ctx.bezierCurveTo(L * 0.48, -H * 0.15, L * 0.75, -H * 0.11, L * 0.98, -H * 0.10);
+  ctx.bezierCurveTo(L * 0.72, -H * 0.06, L * 0.44, -H * 0.09, L * 0.22, -H * 0.10);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
+/** Draws the refined miniature British Airways Royal Coat of Arms crest positioned aft of the wordmark. */
+function drawBritishCoatOfArms(ctx, cx, cy, hPx) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  const s = hPx * 0.5;
+  ctx.strokeStyle = 'rgba(72, 82, 98, 0.78)';
+  ctx.fillStyle = 'rgba(92, 102, 118, 0.62)';
+  ctx.lineWidth = Math.max(1.0, s * 0.055);
+
+  // Central heraldic shield
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.26, -s * 0.32);
+  ctx.lineTo(s * 0.26, -s * 0.32);
+  ctx.lineTo(s * 0.26, s * 0.08);
+  ctx.quadraticCurveTo(s * 0.22, s * 0.34, 0, s * 0.46);
+  ctx.quadraticCurveTo(-s * 0.22, s * 0.34, -s * 0.26, s * 0.08);
+  ctx.closePath();
+  ctx.stroke();
+
+  // Inner shield quartering & winged chevrons
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.22, -s * 0.06);
+  ctx.lineTo(s * 0.22, -s * 0.06);
+  ctx.moveTo(0, -s * 0.30);
+  ctx.lineTo(0, s * 0.40);
+  ctx.stroke();
+
+  // Crown & winged helm crest atop shield
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.22, -s * 0.44);
+  ctx.lineTo(-s * 0.14, -s * 0.68);
+  ctx.lineTo(0, -s * 0.54);
+  ctx.lineTo(s * 0.14, -s * 0.68);
+  ctx.lineTo(s * 0.22, -s * 0.44);
+  ctx.closePath();
+  ctx.fill();
+
+  // Left & right heraldic supporters (winged lion & winged Pegasus silhouettes)
+  for (const dir of [-1, 1]) {
+    ctx.beginPath();
+    ctx.moveTo(dir * s * 0.28, s * 0.26);
+    ctx.bezierCurveTo(dir * s * 0.54, s * 0.12, dir * s * 0.64, -s * 0.22, dir * s * 0.44, -s * 0.46);
+    ctx.bezierCurveTo(dir * s * 0.36, -s * 0.26, dir * s * 0.34, -s * 0.04, dir * s * 0.28, s * 0.08);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Lower motto scroll ribbon ("To Fly. To Serve.")
+  ctx.beginPath();
+  ctx.moveTo(-s * 0.58, s * 0.52);
+  ctx.quadraticCurveTo(0, s * 0.72, s * 0.58, s * 0.52);
+  ctx.quadraticCurveTo(0, s * 0.86, -s * 0.58, s * 0.52);
+  ctx.fill();
+
   ctx.restore();
 }
 
@@ -1721,7 +1924,267 @@ function paintAmericanTailFin() {
   });
 }
 
-function paintAirlineTailFin(airlineId, assets, fm = { uScale: 1.4, cx: 682, cy: 278 }) {
+/**
+ * Authentic British Airways "Chatham Dockyard Union Flag" Tail Fin (100% matched to G-STBD reference photo!):
+ *  - Parameterized in each airframe's exact swept fin quad `(u: 0=LE..1=TE, v: 0=Root..1=Tip)` so the
+ *    fluttering 3D Union Flag silk ribbons fit EVERY aircraft (B787, B747, B737, A320, A350, A380) cleanly!
+ *  - Features:
+ *    1. Clean pearl-white top cap (~15% at trailing tip) with upright 2-letter fleet tail code (never mirrored!)
+ *    2. Upper sweeping crimson-red S-ribbon with silk-fold specular sheen & trailing fold shading
+ *    3. Flowing pearl-white upper wave trough with subtle fabric shadow
+ *    4. Iconic Royal Navy Blue central wave-ribbon (starts cleanly aft of LE at u~0.15 with a delicate upward
+ *       swallowtail tip, widens gracefully and sweeps down to the lower-mid trailing edge with silk sheen)
+ *    5. Flowing pearl-white lower wave trough
+ *    6. Bold lower crimson-red wave-ribbon with clean white dorsal root triangle on the lower-leading fillet,
+ *       flowing continuously into the red tailcone extension on the aft fuselage!
+ */
+function paintBritishAirwaysFin(bp, preset) {
+  const fm = bp.finMetrics || { leRootX: 160, teRootX: 820, leTipX: 775, teTipX: 1012, yRootPy: 468, yTipPy: 8 };
+  const leRootX = fm.leRootX ?? 160;
+  const teRootX = fm.teRootX ?? 820;
+  const leTipX = fm.leTipX ?? 775;
+  const teTipX = fm.teTipX ?? 1012;
+  const yRootPy = fm.yRootPy ?? 468;
+  const yTipPy = fm.yTipPy ?? 8;
+
+  // Map normalized swept fin coordinates (u: 0=LE..1=TE, v: 0=visible root..1=fin tip) -> Port Canvas (1024x512)
+  const finPt = (u, v) => {
+    const xLE = leRootX + (leTipX - leRootX) * v;
+    const xTE = teRootX + (teTipX - teRootX) * v;
+    const px = xLE + (xTE - xLE) * u;
+    const py = yRootPy + (yTipPy - yRootPy) * v;
+    return [px, py];
+  };
+
+  // Smooth Catmull-Rom spline sampler in (u, v) space so ribbons flow with true silk-flag curvature
+  const sampleSpline = (pts, segs = 14) => {
+    const out = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[Math.max(0, i - 1)];
+      const p1 = pts[i];
+      const p2 = pts[i + 1];
+      const p3 = pts[Math.min(pts.length - 1, i + 2)];
+      for (let s = 0; s < segs; s++) {
+        const t = s / segs;
+        const t2 = t * t;
+        const t3 = t2 * t;
+        const u =
+          0.5 *
+          (2 * p1[0] +
+            (-p0[0] + p2[0]) * t +
+            (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * t2 +
+            (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * t3);
+        const v =
+          0.5 *
+          (2 * p1[1] +
+            (-p0[1] + p2[1]) * t +
+            (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * t2 +
+            (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * t3);
+        out.push(finPt(u, v));
+      }
+    }
+    out.push(finPt(pts[pts.length - 1][0], pts[pts.length - 1][1]));
+    return out;
+  };
+
+  const traceClosedBand = (ctx, topPts, botPts) => {
+    const topPoly = sampleSpline(topPts, 14);
+    const botPoly = sampleSpline(botPts, 14).reverse();
+    ctx.beginPath();
+    ctx.moveTo(topPoly[0][0], topPoly[0][1]);
+    for (let i = 1; i < topPoly.length; i++) ctx.lineTo(topPoly[i][0], topPoly[i][1]);
+    for (let i = 0; i < botPoly.length; i++) ctx.lineTo(botPoly[i][0], botPoly[i][1]);
+    ctx.closePath();
+  };
+
+  // Helper to apply realistic 3D silk-cloth specular sheen & fold shading across a clipped ribbon
+  const applySilkSheen = (ctx, vRef, isBlue = false) => {
+    const [xA, yA] = finPt(0.0, vRef);
+    const [xB, yB] = finPt(1.0, vRef);
+    const sg = ctx.createLinearGradient(xA, yA, xB, yB);
+    if (isBlue) {
+      sg.addColorStop(0.00, 'rgba(205, 224, 255, 0.28)');
+      sg.addColorStop(0.24, 'rgba(8, 28, 86, 0.08)');
+      sg.addColorStop(0.56, 'rgba(4, 16, 56, 0.24)');
+      sg.addColorStop(0.76, 'rgba(175, 208, 255, 0.34)');
+      sg.addColorStop(0.87, 'rgba(225, 240, 255, 0.44)');
+      sg.addColorStop(0.96, 'rgba(4, 14, 48, 0.32)');
+      sg.addColorStop(1.00, 'rgba(4, 14, 48, 0.18)');
+    } else {
+      sg.addColorStop(0.00, 'rgba(255, 232, 234, 0.42)');
+      sg.addColorStop(0.14, 'rgba(255, 210, 212, 0.24)');
+      sg.addColorStop(0.32, 'rgba(180, 12, 20, 0.06)');
+      sg.addColorStop(0.68, 'rgba(140, 8, 16, 0.14)');
+      sg.addColorStop(0.84, 'rgba(255, 228, 230, 0.38)');
+      sg.addColorStop(0.94, 'rgba(128, 8, 16, 0.26)');
+      sg.addColorStop(1.00, 'rgba(148, 10, 18, 0.16)');
+    }
+    ctx.fillStyle = sg;
+    ctx.fillRect(0, 0, 1024, 512);
+  };
+
+  // Paint symmetric silk Union Flag ribbons onto both Port (y:0..512) and Starboard (y:512..1024)
+  const finCanvas = paintSymmetricFin((ctx) => {
+    // 1. Clean gloss pearl-white fin base
+    const bg = ctx.createLinearGradient(0, 0, 0, 512);
+    bg.addColorStop(0.0, '#fcfdff');
+    bg.addColorStop(0.65, '#f6f8fc');
+    bg.addColorStop(1.0, '#edf1f7');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 1024, 512);
+
+    // Subtle silk-fold shading in the white fabric troughs so the flag reads as 3D billowing cloth
+    const [wx0, wy0] = finPt(0.05, 0.50);
+    const [wx1, wy1] = finPt(0.95, 0.42);
+    const wg = ctx.createLinearGradient(wx0, wy0, wx1, wy1);
+    wg.addColorStop(0.00, 'rgba(160, 176, 202, 0.10)');
+    wg.addColorStop(0.45, 'rgba(255, 255, 255, 0.00)');
+    wg.addColorStop(0.75, 'rgba(142, 160, 190, 0.14)');
+    wg.addColorStop(1.00, 'rgba(255, 255, 255, 0.00)');
+    ctx.fillStyle = wg;
+    ctx.fillRect(0, 0, 1024, 512);
+
+    // 2. UPPER CRIMSON-RED WAVE RIBBON (leaves ~15% clean white cap at top trailing tip!)
+    ctx.save();
+    traceClosedBand(
+      ctx,
+      [
+        [-0.14, 0.62],
+        [0.00, 0.66],
+        [0.24, 0.74],
+        [0.54, 0.83],
+        [0.82, 0.87],
+        [1.00, 0.85],
+        [1.16, 0.82],
+      ],
+      [
+        [-0.14, 0.42],
+        [0.00, 0.46],
+        [0.28, 0.52],
+        [0.58, 0.59],
+        [0.84, 0.60],
+        [1.00, 0.57],
+        [1.16, 0.54],
+      ],
+    );
+    const [r1x0, r1y0] = finPt(0.10, 0.50);
+    const [r1x1, r1y1] = finPt(0.95, 0.82);
+    const r1g = ctx.createLinearGradient(r1x0, r1y0, r1x1, r1y1);
+    r1g.addColorStop(0.00, '#c8141c');
+    r1g.addColorStop(0.28, '#e61922');
+    r1g.addColorStop(0.68, '#ef1e26');
+    r1g.addColorStop(1.00, '#d2141c');
+    ctx.fillStyle = r1g;
+    ctx.fill();
+    ctx.clip();
+    applySilkSheen(ctx, 0.68, false);
+    ctx.restore();
+
+    // 3. CENTRAL ROYAL NAVY BLUE WAVE RIBBON (graceful silky swallowtail tip matching real Chatham Flag!)
+    ctx.save();
+    traceClosedBand(
+      ctx,
+      [
+        [0.16, 0.398],
+        [0.27, 0.388],
+        [0.50, 0.415],
+        [0.75, 0.464],
+        [0.90, 0.472],
+        [1.00, 0.454],
+        [1.16, 0.434],
+      ],
+      [
+        [0.16, 0.398],
+        [0.25, 0.348],
+        [0.46, 0.320],
+        [0.72, 0.274],
+        [0.90, 0.220],
+        [1.00, 0.195],
+        [1.16, 0.172],
+      ],
+    );
+    const [bx0, by0] = finPt(0.16, 0.38);
+    const [bx1, by1] = finPt(1.00, 0.30);
+    const bgBlue = ctx.createLinearGradient(bx0, by0, bx1, by1);
+    bgBlue.addColorStop(0.00, '#3a5eb2');
+    bgBlue.addColorStop(0.14, '#113a9a');
+    bgBlue.addColorStop(0.55, '#092878');
+    bgBlue.addColorStop(0.84, '#0f3898');
+    bgBlue.addColorStop(1.00, '#072064');
+    ctx.fillStyle = bgBlue;
+    ctx.fill();
+    ctx.clip();
+    applySilkSheen(ctx, 0.34, true);
+    ctx.restore();
+
+    // 4. LOWER CRIMSON-RED WAVE RIBBON (authentic downward-right '\' diagonal cut from LE down to aft root!)
+    //    Matches real Chatham Flag photo: wide crisp white dorsal root triangle in front, red ribbon sweeping
+    //    downward-right across lower fin and continuing cleanly along the same '\' slope into the red tailcone!
+    ctx.save();
+    const topPolyLow = sampleSpline(
+      [
+        [0.00, 0.285],
+        [0.18, 0.224],
+        [0.44, 0.186],
+        [0.68, 0.128],
+        [0.88, 0.064],
+        [1.00, 0.036],
+        [1.16, 0.020],
+      ],
+      14,
+    );
+    // Compute exact straight downward-right ('\') diagonal in pixel space from LE (u=0, v=0.285) through root (u=0.56, v=0)
+    const [dStartX, dStartY] = finPt(0.00, 0.285);
+    const [dMidX, dMidY] = finPt(0.56, 0.00);
+    const extFrac = (520 - dStartY) / Math.max(1, dMidY - dStartY);
+    const dEndX = dStartX + (dMidX - dStartX) * extFrac;
+    const dEndY = 520;
+    const [brx, bry] = finPt(1.16, -0.22);
+    ctx.beginPath();
+    ctx.moveTo(topPolyLow[0][0], topPolyLow[0][1]);
+    for (let i = 1; i < topPolyLow.length; i++) ctx.lineTo(topPolyLow[i][0], topPolyLow[i][1]);
+    ctx.lineTo(brx, Math.max(520, bry));
+    ctx.lineTo(dEndX, dEndY);
+    ctx.lineTo(dStartX, dStartY);
+    ctx.closePath();
+
+    const [r2x0, r2y0] = finPt(0.04, 0.24);
+    const [r2x1, r2y1] = finPt(0.95, 0.02);
+    const r2g = ctx.createLinearGradient(r2x0, r2y0, r2x1, r2y1);
+    r2g.addColorStop(0.00, '#f29ea2'); // Authentic silk-fold white-red highlight along the leading cut edge!
+    r2g.addColorStop(0.16, '#ee222a');
+    r2g.addColorStop(0.45, '#e61820');
+    r2g.addColorStop(0.80, '#d8141c');
+    r2g.addColorStop(1.00, '#b20e16');
+    ctx.fillStyle = r2g;
+    ctx.fill();
+    ctx.clip();
+    applySilkSheen(ctx, 0.14, false);
+    ctx.restore();
+  });
+
+  // 5. Upright 2-letter tail fleet identifier in the clean top white cap (NEVER mirrored on starboard!)
+  const reg = preset?.registrations?.[bp.id] || 'G-ZBJA';
+  const tailCode = reg.slice(-2);
+  const fCtx = finCanvas.getContext('2d');
+  const [txPort, tyPort] = finPt(0.56, 0.935);
+  fCtx.save();
+  fCtx.font = '700 22px "Segoe UI", Arial, sans-serif';
+  fCtx.fillStyle = '#072162';
+  fCtx.textAlign = 'center';
+  fCtx.textBaseline = 'middle';
+  // Port side (y: 0..512)
+  fCtx.fillText(tailCode, txPort, tyPort);
+  // Starboard side (y: 512..1024, x mirrored around 1024)
+  fCtx.fillText(tailCode, 1024 - txPort, 512 + tyPort);
+  fCtx.restore();
+
+  return finCanvas;
+}
+
+function paintAirlineTailFin(airlineId, assets, bp = null, preset = null) {
+  const fm = bp?.finMetrics || { uScale: 1.4, cx: 682, cy: 278 };
+  if (airlineId === 'british') return paintBritishAirwaysFin(bp || { id: 'B787', finMetrics: fm }, preset);
   if (airlineId === 'emirates') return paintEmiratesUAEFlagFin();
   if (airlineId === 'chinaairlines') return paintChinaAirlinesPlumFin(fm);
   if (airlineId === 'american') return paintAmericanTailFin();
@@ -1859,6 +2322,7 @@ function paintAirlineNacelle(airlineId, assets) {
     emirates: ['#fbfaf7', '#efede7'],
     ana: ['#fafcff', '#e6edf6'],
     chinaairlines: ['#fafcff', '#edf0f7'],
+    british: ['#133c9e', '#092368'],
   };
   const [c0, c1] = baseColors[airlineId] || ['#f6f8fb', '#dce2ea'];
   const ng = ctx.createLinearGradient(0, 0, W, 0);
@@ -1883,7 +2347,7 @@ function paintAirlineNacelle(airlineId, assets) {
   }
 
   // Realistic longitudinal cowling latch seams
-  ctx.strokeStyle = airlineId === 'csn' ? 'rgba(255,255,255,0.22)' : 'rgba(56, 66, 78, 0.22)';
+  ctx.strokeStyle = airlineId === 'csn' || airlineId === 'british' ? 'rgba(255,255,255,0.22)' : 'rgba(56, 66, 78, 0.22)';
   ctx.lineWidth = 1.6;
   for (const yf of [0.25, 0.5, 0.75]) {
     ctx.beginPath();
@@ -1894,7 +2358,7 @@ function paintAirlineNacelle(airlineId, assets) {
 
   // Authentic red aviation DANGER JET INTAKE triangle markers
   const drawDanger = (cy) => {
-    ctx.fillStyle = airlineId === 'csn' ? '#ffdd55' : '#cc182c';
+    ctx.fillStyle = airlineId === 'csn' ? '#ffdd55' : airlineId === 'british' ? '#ef232b' : '#cc182c';
     ctx.beginPath();
     ctx.moveTo(270, cy);
     ctx.lineTo(304, cy - 9);
@@ -1978,6 +2442,17 @@ function paintAirlineWinglet(airlineId, assets) {
     ctx.beginPath();
     ctx.arc(256, 248, 20, 0, Math.PI * 2);
     ctx.fill();
+  } else if (airlineId === 'british') {
+    // Crisp British Airways pearl-white winglet with deep royal navy lower cuff & miniature Speedmarque accent
+    const g = ctx.createLinearGradient(0, 0, 0, S);
+    g.addColorStop(0.0, '#fcfdff');
+    g.addColorStop(0.80, '#f2f5fa');
+    g.addColorStop(1.0, '#e6ecf5');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, S, S);
+    ctx.fillStyle = '#072268';
+    ctx.fillRect(0, S - 78, S, 78);
+    drawBritishSpeedmarque(ctx, 72, S * 0.46, 368, 175, false);
   }
   return canvas;
 }
@@ -2160,6 +2635,65 @@ function paintAirlineFuselageBase(ctx, bp, m, yOff, airlineId) {
     return false;
   }
 
+  if (airlineId === 'british') {
+    // Authentic British Airways Chatham Dockyard Livery:
+    // Gloss pure pearl-white upper hull + crisp Midnight Royal Navy belly + crimson tailcone extension!
+    const fg = ctx.createLinearGradient(0, yOff, 0, yOff + HALF_H);
+    fg.addColorStop(0.00, '#ffffff');
+    fg.addColorStop(0.58, '#f7f9fc');
+    fg.addColorStop(1.00, '#edf1f7');
+    ctx.fillStyle = fg;
+    ctx.fillRect(0, yOff, FUSE_W, HALF_H);
+
+    // Signature British Airways Royal Navy Blue belly (razor-sharp horizontal line, tapering gently under white radome!)
+    const yNavyM = bp.isDoubleDeck ? bp.yBelly + 0.16 : bp.yBelly + 0.12;
+    const yNavy = m.yToY(yNavyM);
+    const yBot = yOff + HALF_H;
+    const xNoseTip = m.sToX(bp.length * 0.018);
+    const xNoseBlend = m.sToX(bp.length * 0.075);
+    const xTailFade = m.sToX(bp.length * 0.855);
+    const xTailEnd = m.sToX(bp.length * 0.96);
+
+    const navyGrad = ctx.createLinearGradient(0, yNavy, 0, yBot);
+    navyGrad.addColorStop(0.00, '#123a98');
+    navyGrad.addColorStop(0.18, '#0c2d7c');
+    navyGrad.addColorStop(0.60, '#082162');
+    navyGrad.addColorStop(1.00, '#051646');
+    ctx.fillStyle = navyGrad;
+    ctx.beginPath();
+    ctx.moveTo(xNoseTip, m.yToY(yNavyM - 0.55));
+    ctx.quadraticCurveTo(xNoseBlend * 0.5 + xNoseTip * 0.5, yNavy, xNoseBlend, yNavy);
+    ctx.lineTo(xTailFade, yNavy);
+    ctx.quadraticCurveTo(xTailEnd, yNavy + (yBot - yNavy) * 0.18, xTailEnd, yBot);
+    ctx.lineTo(xNoseTip, yBot);
+    ctx.closePath();
+    ctx.fill();
+
+    // Authentic crimson-red tailcone extension seamlessly continuing the lower red Union Flag '\' diagonal!
+    const joinFrac = bp.finMetrics?.redJoinFrac ?? 0.88;
+    const botFrac = Math.min(0.985, joinFrac + 0.058);
+    const xRedTopFront = m.sToX(bp.length * joinFrac);
+    const xRedBotFront = m.sToX(bp.length * botFrac);
+    const xRedEdge = m.sToX(bp.length * 1.01);
+    const yRedTop = yOff;
+    const yRedBot = yBot;
+    const redConeGrad = ctx.createLinearGradient(xRedTopFront, yRedTop, xRedEdge, yRedBot);
+    redConeGrad.addColorStop(0.00, '#e61a22');
+    redConeGrad.addColorStop(0.60, '#d6141c');
+    redConeGrad.addColorStop(1.00, '#ad0e16');
+    ctx.fillStyle = redConeGrad;
+    ctx.beginPath();
+    ctx.moveTo(xRedTopFront, yRedTop);
+    ctx.lineTo(xRedEdge, yRedTop);
+    ctx.lineTo(xRedEdge, yRedBot);
+    ctx.lineTo(xRedBotFront, yRedBot);
+    ctx.lineTo(xRedTopFront, yRedTop);
+    ctx.closePath();
+    ctx.fill();
+
+    return false;
+  }
+
   ctx.fillStyle = '#f8fafc';
   ctx.fillRect(0, yOff, FUSE_W, HALF_H);
   return false;
@@ -2339,6 +2873,90 @@ function paintAirlineMarkings(ctx, bp, m, isStarboard, airlineId, preset, assets
     if (assets.calSeal) {
       ctx.drawImage(assets.calSeal, enW + gap, -sealH * 0.5, sealW, sealH);
     }
+  } else if (airlineId === 'british') {
+    // Authentic British Airways Livery (verified from real G-STBD & B747-400/8I photos!):
+    // 1. Forward Speedmarque red-and-blue sweeping ribbon
+    const door1 = bp.doors[0];
+    const mainDeck = bp.decks[0];
+    const isFullDouble = bp.deckLayout === 'full';
+    const isHumpDouble = bp.deckLayout === 'hump'; // Boeing 747 upper-deck hump!
+    const smAnchorS = isHumpDouble
+      ? 6.1
+      : isFullDouble
+        ? door1.s + 0.6
+        : Math.max(bp.length * 0.072, door1.s - 1.55);
+    const smLenM = isHumpDouble ? 9.2 : bp.length < 45 ? 5.6 : isFullDouble ? 9.8 : 8.4;
+    const smHM = isHumpDouble ? 1.18 : bp.length < 45 ? 0.92 : isFullDouble ? 1.50 : 1.28;
+    const smYM = isHumpDouble
+      ? 2.28 // Cleanly in the spacious white band between Main Deck Door 1 (yTop 1.28) & Upper Deck Door (yBot 2.74)!
+      : isFullDouble
+        ? (bp.decks[0].yWin + bp.decks[1].yWin) * 0.5 + 0.55
+        : mainDeck.yWin + mainDeck.winHM * 0.48;
+    drawBritishSpeedmarque(
+      ctx,
+      m.sToX(smAnchorS),
+      m.yToY(smYM),
+      smLenM * m.dxPerM,
+      smHM * m.dyPerM(smYM),
+      isStarboard,
+    );
+
+    // 2. Classic Royal Navy Serif "BRITISH AIRWAYS" + Royal Coat of Arms Crest!
+    //    - B747 (hump) & A380 (full): placed cleanly in the panoramic white band BETWEEN Deck 1 and Deck 2!
+    //    - Single-deck airliners: placed cleanly BELOW forward passenger windows & ABOVE the navy belly!
+    let titleStartS, titleEndS, titleYM, titleMaxHM;
+    if (isFullDouble) {
+      titleStartS = 13.0;
+      titleEndS = 38.0;
+      titleYM = 0.72;
+      titleMaxHM = 1.16;
+    } else if (isHumpDouble) {
+      titleStartS = 11.4;
+      titleEndS = 35.8;
+      titleYM = 1.92;
+      titleMaxHM = 0.92;
+    } else {
+      const door2S = bp.doors.length > 1 && bp.doors[1].s < bp.length * 0.5 ? bp.doors[1].s : bp.length * 0.42;
+      titleStartS = door1.s + door1.wM * 0.95;
+      titleEndS = Math.min(door2S - 1.1, titleStartS + (bp.length < 45 ? 11.2 : 14.2));
+      const yNavyM = bp.isDoubleDeck ? bp.yBelly + 0.16 : bp.yBelly + 0.12;
+      const winBotM = mainDeck.yWin - mainDeck.winHM * 0.52;
+      titleYM = (winBotM + yNavyM) * 0.5 + 0.02;
+      titleMaxHM = Math.max(0.36, (winBotM - yNavyM) * 0.68);
+    }
+
+    const txA = m.sToX(titleStartS);
+    const txB = m.sToX(titleEndS);
+    const txLeft = Math.min(txA, txB);
+    const txRight = Math.max(txA, txB);
+    const tBoxW = txRight - txLeft;
+    const tyCenter = m.yToY(titleYM);
+    // Compensate fuselage UV horizontal-vs-vertical pixel density so serif typography & royal crest render 1:1 true-to-life!
+    const aspectX = m.dxPerM / Math.max(1e-3, m.dyPerM(titleYM));
+    const fontPx = Math.round(clamp(titleMaxHM * m.dyPerM(titleYM) * 1.12, 38, 128));
+
+    ctx.font = `600 ${fontPx}px "Georgia", "Palatino Linotype", "Times New Roman", serif`;
+    if ('letterSpacing' in ctx) ctx.letterSpacing = `${Math.round(fontPx * 0.04)}px`;
+    const word = 'BRITISH AIRWAYS';
+    const textW = ctx.measureText(word).width;
+    const crestSize = fontPx * 0.96;
+    const crestGap = fontPx * 0.44;
+    const totalWUnscaled = textW + crestGap + crestSize;
+    const totalWProjected = totalWUnscaled * aspectX;
+    const scaleFit = Math.min(1.0, (tBoxW * 0.94) / totalWProjected);
+    const drawW = totalWProjected * scaleFit;
+    const startX = isStarboard ? txRight - drawW - tBoxW * 0.02 : txLeft + tBoxW * 0.02;
+
+    ctx.save();
+    ctx.translate(startX, tyCenter);
+    ctx.scale(aspectX * scaleFit, scaleFit);
+    ctx.fillStyle = '#092670';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(word, 0, 2);
+    drawBritishCoatOfArms(ctx, textW + crestGap + crestSize * 0.5, 0, crestSize);
+    ctx.restore();
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
   }
 
   ctx.restore();
@@ -2347,11 +2965,40 @@ function paintAirlineMarkings(ctx, bp, m, isStarboard, airlineId, preset, assets
   const reg = preset.registrations[bp.id] || preset.registrations.B787;
   const rz = bp.regZone;
   ctx.save();
-  ctx.font = `700 ${Math.round(rz.sizeM * m.dyPerM(rz.y))}px "Segoe UI", Arial, sans-serif`;
-  ctx.fillStyle = airlineId === 'american' ? '#3d4652' : '#1b2638';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(reg, m.sToX(rz.s), m.yToY(rz.y));
+  if (airlineId === 'british') {
+    // British Airways places the crisp small navy registration + miniature Union Jack neatly below rear cabin windows!
+    const lastDoor = bp.doors.filter((d) => d.isMain).slice(-1)[0];
+    const regS = lastDoor ? lastDoor.s - 2.6 : rz.s;
+    const yNavyM = bp.isDoubleDeck ? bp.yBelly + 0.16 : bp.yBelly + 0.12;
+    const regYM = bp.deckLayout === 'full' ? bp.decks[0].yWin - 0.62 : yNavyM + 0.36;
+    const regAspectX = m.dxPerM / Math.max(1e-3, m.dyPerM(regYM));
+    const regFontPx = Math.round(clamp(0.32 * m.dyPerM(regYM), 20, 46));
+    const regX = m.sToX(regS);
+    const regY = m.yToY(regYM);
+
+    ctx.save();
+    ctx.translate(regX, regY);
+    ctx.scale(regAspectX, 1.0);
+    ctx.font = `700 ${regFontPx}px "Segoe UI", Arial, sans-serif`;
+    ctx.fillStyle = '#092670';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(reg, 0, 0);
+
+    // Miniature UK Union Jack emblem right beside the aft registration (exact 1:1 real BA aspect ratio!)
+    const ukW = regFontPx * 1.45;
+    const ukH = ukW * 0.56;
+    const textHalfW = ctx.measureText(reg).width * 0.5;
+    const ukX = isStarboard ? textHalfW + 10 : -textHalfW - ukW - 10;
+    drawUKFlag(ctx, ukX, -ukH * 0.5, ukW, ukH);
+    ctx.restore();
+  } else {
+    ctx.font = `700 ${Math.round(rz.sizeM * m.dyPerM(rz.y))}px "Segoe UI", Arial, sans-serif`;
+    ctx.fillStyle = airlineId === 'american' ? '#3d4652' : '#1b2638';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(reg, m.sToX(rz.s), m.yToY(rz.y));
+  }
   ctx.restore();
 }
 
@@ -2412,7 +3059,7 @@ export async function buildUnifiedLiveryPack(aircraftId, airlineId) {
   const pbrMaps = getOrBuildStructuralPbrMaps(bp);
 
   // 3. Tail Fin, Engine Nacelle, and Winglet Textures
-  const finCanvas = paintAirlineTailFin(preset.id, assets, bp.finMetrics);
+  const finCanvas = paintAirlineTailFin(preset.id, assets, bp, preset);
   const nacCanvas = paintAirlineNacelle(preset.id, assets);
   const wlCanvas = bp.hasWinglet ? paintAirlineWinglet(preset.id, assets) : null;
 

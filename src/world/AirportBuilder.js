@@ -1974,13 +1974,13 @@ export class AirportBuilder {
   }
 
   // =========================================================================
-  // 2.5 All Other Large Airports (大型机场: ZUTF, ZUUU, ZPPP, ZWWW, ZBTJ, ZBSJ, ZBYN, ZSJN, ZSQD, ZSYT, ZULS, etc.)
+  // 2.5 All Other Large Airports (ZUTF, ZUUU, ZPPP, ZWWW, ZBTJ, ZBSJ, ZBYN, ZSJN, ZSQD, ZSYT, ZULS, etc.)
   //     - Full manicured airfield grass turf base (NO satellite imagery inside airport perimeter!)
   //     - Full poured concrete parallel taxiways, 30° RETs, connectors & wide contact aprons
-  //     - Uses Blender 3D GLB landmark terminal assets (ZBAD_Phoenix_hq.glb / ZBAA_T3_hq.glb)
-  //       properly scaled & aligned to the primary runway's real terminalSide!
+  //     - Modern arched glass terminal, annex concourse, boarding jet bridges, hangars & ATC tower
+  //       (ZBAA_T3_hq.glb is strictly exclusive to ZBAA; ZBAD_Phoenix_hq.glb is strictly exclusive to ZBAD!)
   // =========================================================================
-  async _buildLargeAirportComplex(airport, runwaysLocal, elevM, side) {
+  _buildLargeAirportComplex(airport, runwaysLocal, elevM, side) {
     const r0 = runwaysLocal[0];
     const hRad = r0.headingDeg * DEG2RAD;
     const dirX = Math.sin(hRad);
@@ -2014,8 +2014,7 @@ export class AirportBuilder {
         if (lz > maxZ) maxZ = lz;
       }
     }
-    const isPhoenixStyle = airport.archStyle === 'zbad_hub';
-    const termReach = isPhoenixStyle ? 860 : 720;
+    const termReach = 640;
     if (side >= 0) maxX = Math.max(maxX, termReach);
     else minX = Math.min(minX, -termReach);
 
@@ -2024,17 +2023,15 @@ export class AirportBuilder {
     minZ -= 320;
     maxZ += 320;
 
-    // (Airfield turf polygon is added right after apronCenterX clearance calculation below)
-
     // 2. Poured Concrete Apron & Parallel Taxiways + 30° RETs for EVERY Runway!
     const net = this._createConcreteNetworkBuilder();
     const sgn = side >= 0 ? 1 : -1;
 
     // Generous poured concrete terminal contact apron on the real terminalSide
     // Guard against landing on top of a parallel secondary runway on multi-runway large hubs!
-    const apronW = isPhoenixStyle ? 620 : 490;
-    const apronL = Math.max(1280, Math.min(2050, r0.lengthM * 0.56));
-    let apronCenterX = sgn * (isPhoenixStyle ? 460 : 395);
+    const apronW = 420;
+    const apronL = Math.max(1120, Math.min(1680, r0.lengthM * 0.48));
+    let apronCenterX = sgn * 365;
     const otherRwyXs = [];
     for (let i = 1; i < runwaysLocal.length; i++) {
       const [rx] = worldToLocal(runwaysLocal[i].centerX, runwaysLocal[i].centerZ);
@@ -2044,7 +2041,6 @@ export class AirportBuilder {
       Math.abs(cx) < apronW * 0.5 + 115 ||
       otherRwyXs.some((rx) => Math.abs(cx - rx) < apronW * 0.5 + 115);
     if (hitsAnyRunway(apronCenterX)) {
-      // Try exact midpoint between r0 (0) and the widest parallel runway gap on terminalSide, else place outside all runways
       const sideRwys = otherRwyXs.filter((rx) => rx * sgn > 0).sort((a, b) => Math.abs(a) - Math.abs(b));
       const midCandidate = sideRwys.length > 0 ? sideRwys[0] * 0.5 : null;
       if (midCandidate != null && !hitsAnyRunway(midCandidate)) {
@@ -2054,7 +2050,6 @@ export class AirportBuilder {
         apronCenterX = edgeX + sgn * (apronW * 0.5 + 180);
       }
     }
-    // Ensure grass perimeter also fully encloses the adjusted terminal apron
     minX = Math.min(minX, apronCenterX - apronW * 0.5 - 240);
     maxX = Math.max(maxX, apronCenterX + apronW * 0.5 + 240);
     net.addRectSlab(apronCenterX, 0, apronW, apronL);
@@ -2070,7 +2065,6 @@ export class AirportBuilder {
       if (len < 100) continue;
       const ux = dx / len;
       const uz = dz / len;
-      // Perpendicular pointing toward terminal side (sgn * +X for primary heading)
       let px = -uz;
       let pz = ux;
       if (px * sgn < 0) {
@@ -2083,16 +2077,13 @@ export class AirportBuilder {
       const p1x = lx1 + px * twOff;
       const p1z = lz1 + pz * twOff;
 
-      // Full-length parallel concrete taxiway
       net.addSegment(p0x, p0z, p1x, p1z, 32, { centerLine: true, edgeLines: true, extend: 18 });
 
-      // Threshold & perpendicular connectors
       for (const f of [0.02, 0.14, 0.50, 0.86, 0.98]) {
         const rx = lx0 + dx * f;
         const rz = lz0 + dz * f;
         net.addSegment(rx, rz, rx + px * twOff, rz + pz * twOff, 28, { centerLine: true, extend: 14 });
       }
-      // 30° Rapid-Exit Taxiways (RETs)
       for (const [fR, fT] of [[0.28, 0.36], [0.64, 0.72], [0.36, 0.28], [0.72, 0.64]]) {
         const rx = lx0 + dx * fR;
         const rz = lz0 + dz * fR;
@@ -2100,7 +2091,6 @@ export class AirportBuilder {
         const tz = lz0 + dz * fT + pz * twOff;
         net.addSegment(rx, rz, tx, tz, 28, { centerLine: true, extend: 14 });
       }
-      // Link primary runway parallel taxiway cleanly into the concrete terminal apron
       if (i === 0) {
         for (const zc of [-apronL * 0.38, -apronL * 0.14, apronL * 0.14, apronL * 0.38]) {
           net.addSegment(sgn * twOff, zc, apronCenterX - sgn * (apronW * 0.45), zc, 30, { centerLine: true, extend: 14 });
@@ -2109,7 +2099,6 @@ export class AirportBuilder {
     }
 
     // 1. Complete Airfield Grass Turf Base (y = +0.11m, NO raw satellite imagery inside airport boundary!)
-    //    Built after apronCenterX clearance adjustment so turf always covers 100% of the airport!
     const termHalfW = apronW * 0.5;
     const turfMinX = Math.min(minX, apronCenterX - termHalfW - 240);
     const turfMaxX = Math.max(maxX, apronCenterX + termHalfW + 240);
@@ -2126,58 +2115,86 @@ export class AirportBuilder {
 
     net.commit(airGroup, airport.icao || 'LARGE');
 
-    // 3. Load Handcrafted Blender 3D Terminal Asset (ZBAD_Phoenix_hq.glb / ZBAA_T3_hq.glb)
-    const glbUrl = isPhoenixStyle ? './model/ZBAD_Phoenix_hq.glb' : './model/ZBAA_T3_hq.glb';
-    let loadedGlb = false;
-    try {
-      const gltf = await this.gltfLoader.loadAsync(glbUrl);
-      const root = gltf.scene;
-      root.name = `${airport.icao || 'LARGE'}_HQ_Terminal`;
-      if (isPhoenixStyle) {
-        const sc = 0.44;
-        root.scale.setScalar(sc);
-        root.position.set(apronCenterX + sgn * 20, 0.24, 0);
-        root.rotation.y = sgn > 0 ? -Math.PI / 2 : Math.PI / 2;
-        this._hookGlbTerminalMaterials(
-          root,
-          {
-            ZBAD_CurtainGlass: { day: 0.18, night: 1.10, env: 1.05 },
-            ZBAD_SkylightGlass: { day: 0.16, night: 0.95, env: 1.10 },
-            ZBAD_BridgeGlass: { day: 0.14, night: 0.92, env: 0.90 },
-            ZBAD_RoofSoffit: { day: 0.10, night: 0.44, env: 0.55 },
-            ZBAD_WarmLight: { day: 0.65, night: 3.20, env: 0.20 },
-          },
-          new Set(['ZBAD_PhoenixRoof', 'ZBAD_WhiteFascia']),
-        );
-      } else {
-        // Fit ZBAA T3 Dragon Concourse cleanly parallel to the primary runway on terminalSide!
-        const sc = 0.42;
-        root.scale.setScalar(sc);
-        root.position.set(apronCenterX + sgn * 25, 0.24, 0);
-        this._hookGlbTerminalMaterials(
-          root,
-          {
-            T3_CurtainGlass: { day: 0.16, night: 1.05, env: 1.05 },
-            T3_GtcGlass: { day: 0.20, night: 0.95, env: 1.0 },
-            T3_SkylightGlass: { day: 0.12, night: 0.82, env: 1.1 },
-            T3_BridgeGlass: { day: 0.14, night: 0.90, env: 0.9 },
-            T3_DragonSoffit: { day: 0.10, night: 0.42, env: 0.5 },
-            T3_Signage: { day: 0.85, night: 2.1, env: 0.4 },
-            T3_WarmLight: { day: 0.65, night: 3.2, env: 0.2 },
-          },
-          new Set(['T3_DragonRoof']),
-        );
-      }
-      airGroup.add(root);
-      loadedGlb = true;
-    } catch (err) {
-      console.warn(`[AirportBuilder] Failed to load ${glbUrl} for ${airport.icao}:`, err);
-    }
+    // 3. Modern Regional / Coastal Large-Hub Terminal Architecture (NOT ZBAA T3 / NOT ZBAD Phoenix!)
+    const isCoastal = airport.archStyle === 'regional_coastal';
+    const glassMat = this._makeGlassMat(isCoastal ? 0x56b4e9 : 0x6ba6db, 12, 1);
+    const roofMat = new THREE.MeshStandardMaterial({
+      map: this.textures.modernRoof,
+      color: isCoastal ? 0xe0f2fe : 0xe2e8f0,
+      roughness: 0.42,
+      metalness: 0.32,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({
+      color: isCoastal ? 0x0284c7 : 0x475569,
+      roughness: 0.45,
+      metalness: 0.4,
+    });
+    const bridgeMat = new THREE.MeshStandardMaterial({ color: 0xdbe3ec, roughness: 0.45, metalness: 0.35 });
 
-    // Sculpted 68m ATC Control Tower overlooking primary runway & terminal apron
-    const towerX = apronCenterX - sgn * (apronW * 0.42);
-    const towerZ = -apronL * 0.44;
-    const { cabY, cabR } = this._buildAtcTower(airGroup, towerX, towerZ, 68, {
+    const termX = apronCenterX + sgn * 82;
+    const termLen = 520;
+    const termWid = 84;
+    const termH = 25;
+
+    const mainHall = new THREE.Mesh(new THREE.BoxGeometry(termWid, termH, termLen), glassMat);
+    mainHall.position.set(termX, termH * 0.5, 0);
+    mainHall.castShadow = true;
+    mainHall.receiveShadow = true;
+    airGroup.add(mainHall);
+
+    const roofBase = new THREE.Mesh(new THREE.BoxGeometry(termWid + 24, 3.2, termLen + 28), roofMat);
+    roofBase.position.set(termX - sgn * 4, termH + 1.6, 0);
+    roofBase.castShadow = true;
+    airGroup.add(roofBase);
+
+    const vault = new THREE.Mesh(
+      new THREE.CylinderGeometry(termWid * 0.44, termWid * 0.5, termLen + 14, 12, 1, false, 0, Math.PI),
+      roofMat,
+    );
+    vault.rotation.x = Math.PI / 2;
+    vault.rotation.z = Math.PI / 2;
+    vault.scale.set(0.28, 1, 1);
+    vault.position.set(termX - sgn * 2, termH + 2.8, 0);
+    airGroup.add(vault);
+
+    const fascia = new THREE.Mesh(new THREE.BoxGeometry(termWid + 25, 1.5, termLen + 29), trimMat);
+    fascia.position.set(termX - sgn * 4, termH + 0.3, 0);
+    airGroup.add(fascia);
+
+    // Boarding jet bridges facing the primary runway (-sgn side of terminal)
+    this._addJetBridges(airGroup, 10, termX - sgn * (termWid * 0.5), -termLen * 0.43, termLen * 0.43, -sgn, bridgeMat);
+
+    // Secondary T1 annex concourse + jet bridges
+    const annexZ = 395;
+    const annex = new THREE.Mesh(new THREE.BoxGeometry(62, 19, 210), glassMat);
+    annex.position.set(termX + sgn * 4, 9.5, annexZ);
+    annex.castShadow = true;
+    airGroup.add(annex);
+    const annexRoof = new THREE.Mesh(new THREE.BoxGeometry(76, 2.8, 224), roofMat);
+    annexRoof.position.set(termX + sgn * 2, 20.4, annexZ);
+    airGroup.add(annexRoof);
+    this._addJetBridges(airGroup, 4, termX + sgn * 4 - sgn * 31, annexZ - 82, annexZ + 82, -sgn, bridgeMat);
+
+    // Maintenance hangar flanking north end of apron
+    const hangarMat = new THREE.MeshStandardMaterial({
+      map: this.textures.hangarWall,
+      roughness: 0.6,
+      metalness: 0.3,
+    });
+    const hangarRoofMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.55, metalness: 0.3 });
+    const hangarZ = -apronL * 0.42;
+    const hangar = new THREE.Mesh(new THREE.BoxGeometry(64, 18, 86), hangarMat);
+    hangar.position.set(termX - sgn * 10, 9, hangarZ);
+    hangar.castShadow = true;
+    airGroup.add(hangar);
+    const hRoof = new THREE.Mesh(new THREE.BoxGeometry(68, 2.2, 90), hangarRoofMat);
+    hRoof.position.set(termX - sgn * 10, 19.1, hangarZ);
+    airGroup.add(hRoof);
+
+    // Sculpted 64m ATC Control Tower overlooking primary runway & terminal apron
+    const towerX = apronCenterX - sgn * (apronW * 0.38);
+    const towerZ = -355;
+    const { cabY, cabR } = this._buildAtcTower(airGroup, towerX, towerZ, 64, {
       shaftColor: 0xf1f5f9,
       cabTint: 0x38bdf8,
       isPrimary: true,
@@ -2188,10 +2205,6 @@ export class AirportBuilder {
     const towerWorld = new THREE.Vector3(towerX - sgn * (cabR + 4), cabY, towerZ);
     airGroup.localToWorld(towerWorld);
     this.towerViewPos.copy(towerWorld);
-
-    if (!loadedGlb) {
-      this._buildRegionalComplex(airport, r0, elevM, side);
-    }
   }
 
   // =========================================================================

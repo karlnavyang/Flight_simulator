@@ -9,6 +9,11 @@ const PROVINCE_BY_REGION = {
   'CN-51': '四川',
   'CN-53': '云南',
   'CN-54': '西藏',
+  'PF-U-A': '法属波利尼西亚',
+  'PF-LI': '法属波利尼西亚',
+  'PF-WI': '法属波利尼西亚',
+  'PF-MI': '法属波利尼西亚',
+  'PF-TG': '法属波利尼西亚',
 };
 
 /** Canonical display order for continents as the global airport database grows. */
@@ -30,6 +35,7 @@ const COUNTRY_SEARCH_ALIASES = {
   奥地利: 'austria at osterreich alps 阿尔卑斯',
   瑞士: 'switzerland ch schweiz alps matterhorn 阿尔卑斯 马特洪峰',
   尼泊尔: 'nepal np himalaya everest 喜马拉雅 珠峰 珠穆朗玛峰',
+  法属波利尼西亚: 'french polynesia pf tahiti bora bora moorea 大溪地 塔希提 波拉波拉 茉莉雅 南太平洋',
 };
 
 const CONTINENT_SEARCH_ALIASES = {
@@ -53,6 +59,7 @@ const STATE_SEARCH_ALIASES = {
   蒂罗尔州: 'tyrol tirol',
   瓦莱州: 'valais wallis',
   科西省: 'koshi province 1',
+  社会群岛: 'society islands tahiti bora bora moorea papeete 大溪地 塔希提 帕皮提 波拉波拉 茉莉雅',
 };
 
 function buildAirportSearchText(ap) {
@@ -301,6 +308,9 @@ const AIRPORT_CN_META = {
     terminalSide: 1,
     runwayOverride: { leIdent: '08', heIdent: '26', headingDeg: 80, lengthM: 4500, widthM: 45, surface: 'CON' },
   },
+  // === 法属波利尼西亚 / 大溪地 (PF, 国际枢纽 NTAA + 波拉波拉观景机场 NTTB) ===
+  NTAA: { cnName: '大溪地法阿国际机场', continent: '大洋洲', country: '法属波利尼西亚', state: '社会群岛', province: '法属波利尼西亚', city: '大溪地·帕皮提', priority: 104, featured: true, isWorldWonder: true, wonderTag: '大溪地', archStyle: 'regional_coastal', terminalSide: 1 },
+  NTTB: { cnName: '波拉波拉机场', continent: '大洋洲', country: '法属波利尼西亚', state: '社会群岛', province: '法属波利尼西亚', city: '波拉波拉', priority: 105, featured: true, isWorldWonder: true, wonderTag: '波拉波拉', archStyle: 'regional_coastal', terminalSide: 1 },
 };
 
 function normalizeSurface(surfStr, fallback = 'CON') {
@@ -341,18 +351,21 @@ export function isCommercialAirlineAirport(a) {
  * Loads regional commercial airline airports from:
  *  - terrain/airports/north_china_shandong_airports.json (北京/天津/河北/山西/山东: 28 airports)
  *  - terrain/airports/southwest_china_airports.json (四川/云南/西藏: 40 airports)
+ *  - terrain/airports/french_polynesia_airports.json (大溪地 / 法属波利尼西亚: 2 airports, NTAA + scenic NTTB)
  * Strictly commercial scheduled flights only (small GA airfields & non-commercial air bases excluded),
  * guaranteeing every selectable airport has clean normalized runway geometry.
  */
 export async function loadBeijingHebeiAirports() {
-  const [resNorth, resSw] = await Promise.all([
+  const [resNorth, resSw, resPf] = await Promise.all([
     fetch('./terrain/airports/north_china_shandong_airports.json'),
     fetch('./terrain/airports/southwest_china_airports.json'),
+    fetch('./terrain/airports/french_polynesia_airports.json'),
   ]);
   if (!resNorth.ok) throw new Error(`Failed to load north airport database: ${resNorth.status}`);
   const rawNorth = await resNorth.json();
   const rawSw = resSw.ok ? await resSw.json() : [];
-  const raw = [...rawNorth, ...rawSw];
+  const rawPf = resPf.ok ? await resPf.json() : [];
+  const raw = [...rawNorth, ...rawSw, ...rawPf];
 
   const seenIcao = new Set();
   const filtered = raw.filter((a) => {

@@ -1,6 +1,6 @@
 {
   "generatedAt": "2026-12-25T09:53:11.071Z",
-  "coverage": "Beijing (CN-11), Tianjin (CN-12), Hebei (CN-13), Shanxi (CN-14), Shandong (CN-37), Sichuan (CN-51), Yunnan (CN-53), Tibet (CN-54)",
+  "coverage": "Beijing (CN-11), Tianjin (CN-12), Hebei (CN-13), Shanxi (CN-14), Shandong (CN-37), Sichuan (CN-51), Yunnan (CN-53), Tibet (CN-54), French Polynesia / Tahiti & Bora Bora (PF), Alps / Austria & Switzerland (LOWI, LSGS)",
   "regions": [
     {
       "name": "beijing_hebei_full",
@@ -472,23 +472,184 @@
         13,
         14
       ]
+    },
+    {
+      "name": "french_polynesia_overview",
+      "minLat": -24,
+      "maxLat": -8,
+      "minLon": -154,
+      "maxLon": -134,
+      "zooms": [
+        6,
+        7
+      ]
+    },
+    {
+      "name": "society_islands_full",
+      "minLat": -18.35,
+      "maxLat": -15.85,
+      "minLon": -152.9,
+      "maxLon": -148.85,
+      "zooms": [
+        8,
+        9,
+        10
+      ]
+    },
+    {
+      "name": "tahiti_moorea_detail",
+      "minLat": -17.92,
+      "maxLat": -17.35,
+      "minLon": -149.98,
+      "maxLon": -149.08,
+      "zooms": [
+        11,
+        12
+      ]
+    },
+    {
+      "name": "leeward_islands_z11",
+      "minLat": -16.96,
+      "maxLat": -16.25,
+      "minLon": -152.4,
+      "maxLon": -150.85,
+      "zooms": [
+        11
+      ]
+    },
+    {
+      "name": "bora_bora_full_z12_14",
+      "minLat": -16.58,
+      "maxLat": -16.38,
+      "minLon": -151.84,
+      "maxLon": -151.66,
+      "zooms": [
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "tahiti_ntaa_moorea_z13_14",
+      "minLat": -17.61,
+      "maxLat": -17.44,
+      "minLon": -149.82,
+      "maxLon": -149.54,
+      "zooms": [
+        13,
+        14
+      ]
+    },
+    {
+      "name": "raiatea_nttr_z12_14",
+      "minLat": -16.78,
+      "maxLat": -16.66,
+      "minLon": -151.53,
+      "maxLon": -151.4,
+      "zooms": [
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "huahine_ntth_z12_14",
+      "minLat": -16.74,
+      "maxLat": -16.63,
+      "minLon": -151.08,
+      "maxLon": -150.96,
+      "zooms": [
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "maupiti_nttp_z12_14",
+      "minLat": -16.47,
+      "maxLat": -16.38,
+      "minLon": -152.3,
+      "maxLon": -152.19,
+      "zooms": [
+        12,
+        13,
+        14
+      ]
+    },
+    {
+      "name": "alps_full",
+      "minLat": 45.2,
+      "maxLat": 48.2,
+      "minLon": 6.2,
+      "maxLon": 12.8,
+      "zooms": [
+        6,
+        7,
+        8,
+        9,
+        10
+      ]
+    },
+    {
+      "name": "alps_innsbruck_z11_12",
+      "minLat": 46.95,
+      "maxLat": 47.55,
+      "minLon": 10.85,
+      "maxLon": 11.85,
+      "zooms": [
+        11,
+        12
+      ]
+    },
+    {
+      "name": "lowi_airport_z13_14",
+      "minLat": 47.2,
+      "maxLat": 47.32,
+      "minLon": 11.24,
+      "maxLon": 11.45,
+      "zooms": [
+        13,
+        14
+      ]
+    },
+    {
+      "name": "alps_sion_z11_12",
+      "minLat": 45.88,
+      "maxLat": 46.42,
+      "minLon": 6.95,
+      "maxLon": 7.85,
+      "zooms": [
+        11,
+        12
+      ]
+    },
+    {
+      "name": "lsgs_airport_z13_14",
+      "minLat": 46.16,
+      "maxLat": 46.28,
+      "minLon": 7.22,
+      "maxLon": 7.43,
+      "zooms": [
+        13,
+        14
+      ]
     }
   ],
-  "tileCountPerLayer": 7627,
+  "tileCountPerLayer": 9435,
   "elevation": {
     "format": "terrarium-png",
     "encodingFormulaMeters": "R * 256 + G + B / 256 - 32768",
     "source": "https://registry.opendata.aws/terrain-tiles/",
-    "tilesOk": 7627,
+    "tilesOk": 9435,
     "tilesFailed": 0,
-    "totalMB": 498.94
+    "totalMB": 684.73
   },
   "satellite": {
     "format": "jpeg",
     "source": "ESRI World Imagery",
-    "tilesOk": 7627,
+    "tilesOk": 9435,
     "tilesFailed": 0,
-    "totalMB": 128.42
+    "totalMB": 150.45
   },
   "airports": {
     "source": "https://ourairports.com/data/",
@@ -510,14 +671,19 @@
       "CN-53": 15,
       "CN-54": 8
     },
-    "totalCuratedChinaCommercialAirports": 68
+    "totalCuratedChinaCommercialAirports": 68,
+    "frenchPolynesiaAirports": 2,
+    "frenchPolynesiaFilter": "international scheduled airport (NTAA / PPT) + Bora Bora scenic airport (NTTB / BOB)",
+    "frenchPolynesiaByArchipelago": {
+      "society": 2
+    }
   },
   "nightlights": {
     "format": "viirs-black-marble-png",
     "zoom": 8,
     "source": "https://gibs.earthdata.nasa.gov/ (VIIRS Black Marble Level 8)",
-    "tilesOk": 520,
+    "tilesOk": 555,
     "tilesFailed": 0,
-    "totalMB": 30.83
+    "totalMB": 31.95
   }
 }

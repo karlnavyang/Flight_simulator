@@ -101,10 +101,13 @@ export class FlightPhysics {
     this.overspeedMessage = '';
     this.terrainWarning = false;
 
-    // Autopilot (AP) & independent Auto-Throttle (A/THR) state
+    // Autopilot (AP) & independent Auto-Throttle (A/THR) + Managed Route (LNAV/VNAV) state
     this.ap = {
       enabled: false,
       autoThrottle: false,
+      navManaged: false, // Automatic waypoint LNAV + planned climb/cruise/descent VNAV & speed hold
+      navPhase: '',      // 'CLB' | 'CRZ' | 'DES' | 'APP' | ''
+      navTargetName: '', // active waypoint/dest short label
       speedMode: 'ias', // 'ias' | 'mach' (real Boeing/Airbus MCP IAS/MACH changeover)
       targetHeadingDeg: 0,
       targetAltitudeFt: 10000,
@@ -688,6 +691,15 @@ export class FlightPhysics {
       this._apState.accelFilt = 0;
     }
     return this.ap.autoThrottle;
+  }
+
+  setNavManaged(active) {
+    this.ap.navManaged = Boolean(active);
+    if (!this.ap.navManaged) {
+      this.ap.navPhase = '';
+      this.ap.navTargetName = '';
+    }
+    return this.ap.navManaged;
   }
 
   toggleStabilizer(axis) {

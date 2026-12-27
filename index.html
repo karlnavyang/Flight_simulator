@@ -368,7 +368,7 @@
             <div class="mn-tool-group">
               <button id="mn-map-follow" type="button" class="mn-tool-btn active" title="自动跟随本机位置">跟随飞机</button>
               <button id="mn-map-center-player" type="button" class="mn-tool-btn" title="居中显示本机">居中飞机</button>
-              <button id="mn-map-center-route" type="button" class="mn-tool-btn" title="缩放至整条飞行航线">居中航线</button>
+              <button id="mn-map-center-route" type="button" class="mn-tool-btn" title="缩放到刚好显示全部航线">航线总览</button>
               <span class="mn-sep"></span>
               <button id="mn-map-trail" type="button" class="mn-tool-btn active" title="显示历史飞行航迹">航迹</button>
               <button id="mn-map-npcs" type="button" class="mn-tool-btn active" title="显示周边 NPC 航班">NPC航班</button>
@@ -587,14 +587,14 @@
         </div>
       </section>
 
-      <!-- 4. AP 面板 (Autopilot Panel: Single Toggle w/ Top-Left Yellow LED + HDG / ALT / SPD) -->
+      <!-- 4. AP 面板 (Autopilot Panel: Single Toggle w/ Top-Left Yellow LED + A/THR + LNAV/VNAV + HDG / ALT / SPD) -->
       <section class="deck-module mod-ap">
         <div class="mod-title">
           <span>AP 面板</span>
-          <small>AUTOPILOT</small>
+          <small id="ap-fma-status">AUTOPILOT</small>
         </div>
         <div class="ap-body">
-          <!-- Left column: AP Master Toggle + Independent Auto-Throttle (A/THR) -->
+          <!-- Left column: AP Master Toggle + Independent Auto-Throttle (A/THR) + Route LNAV/VNAV -->
           <div class="ap-left-col">
             <button id="btn-ap-toggle" class="ap-master-btn" title="打开 / 断开自动驾驶 AP (快捷键 P)">
               <span id="ap-yellow-led" class="ap-yellow-led" aria-label="AP开关黄灯"></span>
@@ -605,6 +605,11 @@
               <span id="athr-led" class="athr-led"></span>
               <span class="athr-main">A/THR</span>
               <kbd>T</kbd>
+            </button>
+            <button id="btn-ap-nav" class="anav-btn" title="航线自动驾驶 (LNAV/VNAV)：自动按规划航点、爬升/巡航/下降高度与速度曲线飞行 (快捷键 N)">
+              <span id="anav-led" class="anav-led"></span>
+              <span class="anav-main">航线</span>
+              <kbd>N</kbd>
             </button>
           </div>
 
@@ -721,7 +726,7 @@
           </button>
           <button type="button" class="dispatch-pill" data-jump-tab="mission" title="点击制定转场航线、路点或进近任务">
             <span class="dp-lbl">飞行任务</span>
-            <strong id="disp-mission" class="dp-val">跑道起飞 · 转场 ZBAA → ZBAD</strong>
+            <strong id="disp-mission" class="dp-val">跑道起飞 · 无飞行任务</strong>
           </button>
         </div>
 
@@ -952,7 +957,7 @@
                 <span class="livery-picker-label">航空公司涂装搭配</span>
                 <span id="menu-livery-active-badge" class="livery-active-pill">B787 · 美国航空 (N800AN)</span>
               </div>
-              <span id="menu-livery-hint" class="livery-picker-hint">支持任意商业客机自由搭配 6 家航空公司真实涂装</span>
+              <span id="menu-livery-hint" class="livery-picker-hint">支持任意商业客机自由搭配 7 家航空公司真实涂装</span>
             </div>
             <div id="menu-livery-grid" class="livery-grid"></div>
           </div>
@@ -972,8 +977,10 @@
                 </div>
                 <div class="mission-map-tools">
                   <button id="mission-zoom-out" type="button" class="map-tool-btn" title="缩小地图">-</button>
+                  <span id="mission-zoom-val" class="map-zoom-pill" title="当前地图缩放层级">Z8.4</span>
                   <button id="mission-zoom-in" type="button" class="map-tool-btn" title="放大地图">+</button>
-                  <button id="mission-center-btn" type="button" class="map-tool-btn wide" title="居中显示航线">居中航线</button>
+                  <button id="mission-pos-btn" type="button" class="map-tool-btn wide" title="居中到当前飞机位置">当前位置</button>
+                  <button id="mission-center-btn" type="button" class="map-tool-btn wide" title="缩放到刚好显示全部航线">航线总览</button>
                 </div>
               </div>
 
@@ -985,6 +992,32 @@
                   <span><i class="lg-dot lg-dest"></i>目标</span>
                   <span><i class="lg-dot lg-ap"></i>附近机场</span>
                   <span><i class="lg-dia"></i>路点</span>
+                </div>
+              </div>
+
+              <!-- Auto-Planned Terrain Elevation + Altitude & Speed Vertical Profile (shown when route/waypoints exist) -->
+              <div id="mission-profile-panel" class="mission-profile-panel hidden">
+                <div class="mp-head">
+                  <div class="mp-title-group">
+                    <span class="mp-title">航线剖面 · 地形海拔 &amp; 自动规划高度 / 速度</span>
+                    <span id="mp-status-badge" class="mp-status-badge">AP LNAV/VNAV 已关联</span>
+                  </div>
+                  <div class="mp-kpis">
+                    <span class="mp-kpi">最高地形 <strong id="mp-kpi-terrain">--</strong></span>
+                    <span class="mp-kpi">安全高度 MSA <strong id="mp-kpi-msa">--</strong></span>
+                    <span class="mp-kpi">计划巡航 <strong id="mp-kpi-cruise">--</strong></span>
+                    <span class="mp-kpi">T/C · T/D <strong id="mp-kpi-tctd">--</strong></span>
+                  </div>
+                </div>
+                <div class="mp-canvas-wrap">
+                  <canvas id="mission-profile-canvas"></canvas>
+                  <div id="mission-profile-tooltip" class="mp-tooltip"></div>
+                  <div class="mp-legend">
+                    <span><i class="mp-sw mp-sw-terr"></i>地形海拔</span>
+                    <span><i class="mp-sw mp-sw-msa"></i>安全高度 MSA</span>
+                    <span><i class="mp-sw mp-sw-alt"></i>计划高度 (左轴 FT)</span>
+                    <span><i class="mp-sw mp-sw-spd"></i>计划速度 (右轴 KT)</span>
+                  </div>
                 </div>
               </div>
 
@@ -1023,7 +1056,7 @@
                 <span>航路点列表 <small id="mission-wpt-count">0 个自定义路点</small></span>
                 <div class="wpt-head-btns">
                   <button id="mission-undo-wpt" type="button" class="mini-act-btn">撤销</button>
-                  <button id="mission-clear-wpt" type="button" class="mini-act-btn danger">清空</button>
+                  <button id="mission-clear-wpt" type="button" class="mini-act-btn danger" title="清空目标机场与全部航路点">清空</button>
                 </div>
               </div>
 
@@ -1068,6 +1101,7 @@
                 <li><span>发动机反推开关</span><span><kbd>R</kbd></span></li>
                 <li><span>驾驶舱灯光开 / 关</span><span><kbd>I</kbd></span></li>
                 <li><span>自动驾驶 AP 开关</span><span><kbd>P</kbd></span></li>
+                <li><span>航线自动驾驶 (LNAV/VNAV 高度与速度)</span><span><kbd>N</kbd></span></li>
                 <li><span>独立自动油门 A/THR 开关</span><span><kbd>T</kbd></span></li>
                 <li><span>仪表降落与五边路线辅助</span><span><kbd>L</kbd></span></li>
                 <li><span>放大卫星地图与机载导航仪表</span><span><kbd>Ctrl</kbd>+<kbd>M</kbd></span></li>

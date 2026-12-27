@@ -107,7 +107,7 @@ export class RouteProfileEngine {
   }
 
   /** Fast Terrarium elevation lookup at (lat, lon) preferring regional offline tiles (z=10..6). */
-  async sampleElevationM(lat, lon) {
+  async sampleElevationM(lat, lon, onlineZoom = 8) {
     const preferredZooms = [10, 9, 8, 11, 12, 7, 6];
     for (const z of preferredZooms) {
       const t = latLonToTile(lat, lon, z);
@@ -119,12 +119,13 @@ export class RouteProfileEngine {
       const elev = this._decodeTerrariumPixel(pixels, px, py);
       if (elev != null) return elev;
     }
-    // Online fallback at z=9 for areas outside the local offline tile pack
-    const t9 = latLonToTile(lat, lon, 9);
-    const pixels = await this._getTilePixels(9, t9.x, t9.y, true);
+    // Adaptive online Terrarium fallback for areas outside local offline tile pack
+    const zFallback = clamp(Math.round(onlineZoom), 6, 9);
+    const tf = latLonToTile(lat, lon, zFallback);
+    const pixels = await this._getTilePixels(zFallback, tf.x, tf.y, true);
     if (pixels) {
-      const px = clamp(Math.floor((t9.fx - t9.x) * 255), 0, 255);
-      const py = clamp(Math.floor((t9.fy - t9.y) * 255), 0, 255);
+      const px = clamp(Math.floor((tf.fx - tf.x) * 255), 0, 255);
+      const py = clamp(Math.floor((tf.fy - tf.y) * 255), 0, 255);
       const elev = this._decodeTerrariumPixel(pixels, px, py);
       if (elev != null) return elev;
     }
@@ -135,7 +136,7 @@ export class RouteProfileEngine {
    * Samples center + ±1.5 km lateral corridor envelope so steep valley walls or ridges
    * immediately adjacent to the route are never missed in safety altitude calculations.
    */
-  async _sampleCorridorMaxM(lat, lon, bearingDeg) {
+  async _sampleCorridorMaxM(lat, lon, bearingDeg, onlineZoom = 8) {
     const perpRad = (bearingDeg + 90) * DEG2RAD;
     const offsetKm = 1.5;
     const dLat = (Math.cos(perpRad) * offsetKm) / 111.13;
@@ -143,9 +144,9 @@ export class RouteProfileEngine {
     const dLon = (Math.sin(perpRad) * offsetKm) / (111.32 * cosLat);
 
     const [c, l, r] = await Promise.all([
-      this.sampleElevationM(lat, lon),
-      this.sampleElevationM(lat + dLat, lon + dLon),
-      this.sampleElevationM(lat - dLat, lon - dLon),
+      this.sampleElevationM(lat, lon, onlineZoom),
+      this.sampleElevationM(lat + dLat, lon + dLon, onlineZoom),
+      this.sampleElevationM(lat - dLat, lon - dLon, onlineZoom),
     ]);
     let best = null;
     for (const v of [c, l, r]) {
@@ -256,13 +257,14 @@ export class RouteProfileEngine {
     }
 
     // Run terrain sampling in small batches to keep UI silky-smooth
+    const onlineZoom = totalDistKm > 1800 ? 6 : totalDistKm > 550 ? 7 : 8;
     const terrainSamples = [];
     const batchSize = 16;
     for (let b = 0; b < sampleRequests.length; b += batchSize) {
       if (seq !== this._buildSeq) return null; // Superseded by a newer flight plan edit
       const slice = sampleRequests.slice(b, b + batchSize);
       const results = await Promise.all(
-        slice.map((req) => this._sampleCorridorMaxM(req.lat, req.lon, req.bearingDeg)),
+        slice.map((req) => this._sampleCorridorMaxM(req.lat, req.lon, req.bearingDeg, onlineZoom)),
       );
       for (let j = 0; j < slice.length; j++) {
         const req = slice[j];
@@ -566,6 +568,604 @@ export class RouteProfileEngine {
       upcomingSafeAltFt,
       belowSafeAlt,
       profilePts,
+    };
+  }
+
+  /**
+   * Computes ISA density ratio sqrt(sigma) and speed of sound (m/s) at altitudeFt.
+   */
+  static _isaAtFt(altFt) {
+    const h = clamp(altFt * 0.3048, 0, 18000);
+    const T0 = 288.15;
+    let T, rhoRatio;
+    if (h <= 11000) {
+      T = T0 - 0.0065 * h;
+      rhoRatio = Math.pow(T / T0, 4.2561);
+    } else {
+      T = 216.65;
+      rhoRatio = 0.297076 * Math.exp(-(h - 11000) / 6341.62);
+    }
+    const aMs = Math.sqrt(1.4 * 287.05 * T);
+    return { sqrtSigma: Math.sqrt(Math.max(0.05, rhoRatio)), speedOfSoundMs: aMs };
+  }
+
+  /**
+   * Builds a fast synchronous approximate static profile (before async Terrarium tiles finish)
+   * so Mission Planner chart and AP VNAV have immediate valid targets on frame 1.
+   */
+  buildQuickStaticProfile(flightPlan, departureAirport, depBaseElevM = null, destBaseElevM = null) {
+    if (!flightPlan?.legs?.length) return null;
+    const depAp = flightPlan.departure || departureAirport;
+    const depLat = depAp?.lat ?? flightPlan.legs[0].lat;
+    const depLon = depAp?.lon ?? flightPlan.legs[0].lon;
+    const depElevM = Number.isFinite(depBaseElevM) ? depBaseElevM : (depAp?.elevationM ?? 35);
+
+    const nodes = [
+      {
+        kind: 'dep',
+        legIndex: -1,
+        name: depAp?.icao || '起飞点',
+        shortName: depAp?.icao || 'DEP',
+        lat: depLat,
+        lon: depLon,
+        elevM: depElevM,
+        cumDistKm: 0,
+        targetAltFt: null,
+        maxSpeedKt: null,
+        isDestination: false,
+      },
+    ];
+
+    let totalDistKm = 0;
+    let prevLat = depLat;
+    let prevLon = depLon;
+    const legSegments = [];
+
+    for (let i = 0; i < flightPlan.legs.length; i++) {
+      const lg = flightPlan.legs[i];
+      const seg = haversineKmAndBearing(prevLat, prevLon, lg.lat, lg.lon);
+      const startDistKm = totalDistKm;
+      totalDistKm += seg.distKm;
+      const nodeElevM =
+        lg.isDestination && Number.isFinite(destBaseElevM)
+          ? destBaseElevM
+          : lg.isDestination && Number.isFinite(flightPlan.destination?.elevationM)
+            ? flightPlan.destination.elevationM
+            : Number.isFinite(lg.elevM)
+              ? lg.elevM
+              : depElevM;
+
+      nodes.push({
+        kind: lg.isDestination ? 'dest' : 'wpt',
+        legIndex: i,
+        name: lg.name,
+        shortName: lg.shortName || lg.name,
+        lat: lg.lat,
+        lon: lg.lon,
+        x: lg.x,
+        z: lg.z,
+        elevM: nodeElevM,
+        cumDistKm: totalDistKm,
+        targetAltFt: Number.isFinite(lg.targetAltFt) && lg.targetAltFt > 0 ? lg.targetAltFt : null,
+        maxSpeedKt: Number.isFinite(lg.maxSpeedKt) && lg.maxSpeedKt > 0 ? lg.maxSpeedKt : null,
+        isDestination: Boolean(lg.isDestination),
+      });
+
+      const maxM = Math.max(depElevM, nodeElevM);
+      legSegments.push({
+        legIndex: i,
+        fromLat: prevLat,
+        fromLon: prevLon,
+        toLat: lg.lat,
+        toLon: lg.lon,
+        startDistKm,
+        endDistKm: totalDistKm,
+        distKm: seg.distKm,
+        bearingDeg: seg.bearingDeg,
+        maxTerrainM: maxM,
+        maxTerrainFt: Math.round(maxM * M_TO_FT),
+        safeAltFt: RouteProfileEngine.computeSafeAltFt(maxM * M_TO_FT),
+        peakDistKm: startDistKm + seg.distKm * 0.5,
+      });
+
+      prevLat = lg.lat;
+      prevLon = lg.lon;
+    }
+
+    const lastNode = nodes[nodes.length - 1];
+    const sampleCount = 44;
+    const terrainSamples = [];
+    for (let s = 0; s < sampleCount; s++) {
+      const distKm = (s / (sampleCount - 1)) * totalDistKm;
+      const loc = this._interpolateAlongSegments(legSegments, nodes, distKm);
+      const frac = totalDistKm > 0.1 ? distKm / totalDistKm : 0;
+      const elevM = lerp(depElevM, lastNode.elevM, frac);
+      terrainSamples.push({
+        distKm,
+        lat: loc.lat,
+        lon: loc.lon,
+        legIndex: loc.legIndex,
+        elevM,
+        corridorMaxM: elevM,
+        elevFt: elevM * M_TO_FT,
+        corridorMaxFt: elevM * M_TO_FT,
+      });
+    }
+
+    const routeMaxTerrainM = Math.max(depElevM, lastNode.elevM);
+    const routeMaxTerrainFt = Math.round(routeMaxTerrainM * M_TO_FT);
+    return {
+      nodes,
+      legSegments,
+      terrainSamples,
+      totalDistKm,
+      depElevM,
+      depElevFt: Math.round(depElevM * M_TO_FT),
+      destElevM: lastNode.elevM,
+      destElevFt: Math.round(lastNode.elevM * M_TO_FT),
+      hasDestination: Boolean(lastNode.isDestination),
+      routeMaxTerrainM: Math.round(routeMaxTerrainM),
+      routeMaxTerrainFt,
+      routeMinSafeAltFt: RouteProfileEngine.computeSafeAltFt(routeMaxTerrainFt),
+      peakDistKm: totalDistKm * 0.5,
+      isApproximate: true,
+    };
+  }
+
+  /**
+   * Automatically plans an authentic vertical altitude & speed schedule along the static terrain profile
+   * for both Mission Planner visualization and AP (LNAV + VNAV + Speed) execution.
+   */
+  buildAutoFlightProfile(staticProfile, spec = null) {
+    if (!staticProfile || !staticProfile.nodes || staticProfile.nodes.length < 2) return null;
+
+    const p = spec?.physics || {};
+    const isVtol = Boolean(p.vtol);
+    const {
+      nodes,
+      legSegments,
+      terrainSamples,
+      totalDistKm,
+      depElevFt,
+      destElevFt,
+      hasDestination,
+      routeMinSafeAltFt,
+    } = staticProfile;
+
+    const maxCeilFt = clamp(Math.round(((p.serviceCeilingM ?? (isVtol ? 2200 : 12500)) * M_TO_FT) / 500) * 500, 2500, 41000);
+    const vmoKt = isVtol
+      ? Math.max(45, Math.round(((p.cruiseSpeedMs || 38) * 1.1 * MS_TO_KT) / 5) * 5)
+      : Math.round(p.vmoKt || 335);
+    const mmo = isVtol ? 0.3 : (p.mmo || 0.84);
+    const cruiseMach = isVtol ? 0.15 : clamp(Math.round((mmo - 0.05) * 100) / 100, 0.74, 0.83);
+    const stallKt = Math.round((p.stallSpeedMs || 62) * MS_TO_KT);
+    const vrefKt = isVtol ? 25 : clamp(Math.round((stallKt * 1.28) / 5) * 5, 135, 160);
+    const fafSpeedKt = isVtol ? 45 : clamp(Math.round((stallKt * 1.52) / 5) * 5, 175, 200);
+    const lowClimbSpeedKt = isVtol ? Math.round(vmoKt * 0.72) : Math.min(250, vmoKt - 30);
+    const highClimbSpeedKt = isVtol ? Math.round(vmoKt * 0.85) : clamp(Math.min(290, vmoKt - 25), 255, 305);
+    const highDescSpeedKt = isVtol ? Math.round(vmoKt * 0.78) : clamp(Math.min(280, vmoKt - 30), 250, 295);
+
+    // 1. Optimal Cruise Altitude based on route length, terrain MSA & aircraft ceiling
+    let desiredCruiseFt;
+    if (isVtol) {
+      desiredCruiseFt = Math.max(depElevFt + 1200, destElevFt + 1200, routeMinSafeAltFt + 500, 2500);
+    } else {
+      let distCruiseFt;
+      if (totalDistKm < 45) distCruiseFt = 7000;
+      else if (totalDistKm < 90) distCruiseFt = 10000;
+      else if (totalDistKm < 180) distCruiseFt = 16000;
+      else if (totalDistKm < 320) distCruiseFt = 22000;
+      else if (totalDistKm < 600) distCruiseFt = 28000;
+      else if (totalDistKm < 1200) distCruiseFt = 33000;
+      else distCruiseFt = 36000;
+
+      desiredCruiseFt = Math.max(
+        distCruiseFt,
+        routeMinSafeAltFt + 1500,
+        depElevFt + 2500,
+        destElevFt + 2500,
+      );
+      desiredCruiseFt = Math.round(desiredCruiseFt / 1000) * 1000;
+    }
+
+    const minCruiseFt = Math.min(maxCeilFt, Math.max(depElevFt + (isVtol ? 800 : 2000), routeMinSafeAltFt + (isVtol ? 400 : 1000)));
+    let cruiseAltFt = clamp(desiredCruiseFt, minCruiseFt, maxCeilFt);
+
+    // 2. Climb (T/C), Descent (T/D) and Final Approach Fix (FAF) geometry
+    const fafOffsetKm = hasDestination ? Math.min(totalDistKm * 0.28, isVtol ? 1.8 : 7.0) : 0;
+    const fafDistKm = Math.max(0, totalDistKm - fafOffsetKm);
+    const targetArrivalAltFt = hasDestination
+      ? Math.round((destElevFt + (isVtol ? 700 : 1600)) / 100) * 100
+      : cruiseAltFt;
+
+    const climbKmPer1000Ft = isVtol ? 1.6 : 3.8; // ~2.05 NM / 1000 ft jet climb
+    const descKmPer1000Ft = isVtol ? 2.2 : 5.6;  // ~3.0 NM / 1000 ft 3:1 descent
+    const decelMarginKm = hasDestination ? (isVtol ? 1.0 : 6.0) : 0;
+
+    // Ensure T/C never crosses T/D on very short hops
+    const rawClimbKm = Math.max(0, (cruiseAltFt - depElevFt) / 1000) * climbKmPer1000Ft;
+    const rawDescKm = hasDestination
+      ? Math.max(0, (cruiseAltFt - targetArrivalAltFt) / 1000) * descKmPer1000Ft + decelMarginKm
+      : 0;
+
+    if (hasDestination && rawClimbKm + rawDescKm > fafDistKm * 0.92 && fafDistKm > 2) {
+      const availForClimbDesc = Math.max(1.0, fafDistKm * 0.92 - decelMarginKm * 0.5);
+      // Solve: (H - dep)/1000 * cSlope + (H - arr)/1000 * dSlope = availForClimbDesc
+      const solvedH =
+        (availForClimbDesc * 1000 + depElevFt * climbKmPer1000Ft + targetArrivalAltFt * descKmPer1000Ft) /
+        (climbKmPer1000Ft + descKmPer1000Ft);
+      const minSafePeak = Math.max(routeMinSafeAltFt, depElevFt + 1500, targetArrivalAltFt + 1000);
+      cruiseAltFt = clamp(Math.round(Math.max(solvedH, minSafePeak) / 500) * 500, minSafePeak, maxCeilFt);
+    }
+
+    const tocDistKm = clamp(
+      Math.max(1.5, ((cruiseAltFt - depElevFt) / 1000) * climbKmPer1000Ft),
+      0.5,
+      hasDestination ? Math.max(1.0, fafDistKm * 0.52) : Math.max(1.0, totalDistKm * 0.78),
+    );
+    const todDistKm = hasDestination
+      ? clamp(
+          fafDistKm - (Math.max(0, (cruiseAltFt - targetArrivalAltFt) / 1000) * descKmPer1000Ft + decelMarginKm),
+          tocDistKm,
+          fafDistKm,
+        )
+      : totalDistKm;
+
+    // Helper: planned altitude & phase at any distance along route
+    const getSafeAltAt = (dKm) => {
+      for (let i = 0; i < legSegments.length; i++) {
+        if (dKm <= legSegments[i].endDistKm + 1e-4 || i === legSegments.length - 1) {
+          return legSegments[i].safeAltFt;
+        }
+      }
+      return routeMinSafeAltFt;
+    };
+
+    const evalAltAndPhase = (dKm) => {
+      const d = clamp(dKm, 0, totalDistKm);
+      const segSafeFt = getSafeAltAt(d);
+      if (d <= 0.05) {
+        return { altFt: depElevFt, phase: 'CLB', safeAltFt: segSafeFt };
+      }
+      if (hasDestination && d >= totalDistKm - 0.05) {
+        return { altFt: destElevFt, phase: 'APP', safeAltFt: segSafeFt };
+      }
+      if (d < tocDistKm) {
+        const t = clamp(d / Math.max(0.5, tocDistKm), 0, 1);
+        // Slightly convex jet climb profile (faster climb rate at low altitude, gentler near T/C)
+        const curved = 1 - Math.pow(1 - t, 1.28);
+        let altFt = lerp(depElevFt, cruiseAltFt, curved);
+        // Never dip below local terrain clearance once past departure initial climb (5 km)
+        if (d > 5.0) altFt = Math.max(altFt, Math.min(cruiseAltFt, segSafeFt));
+        return { altFt, phase: 'CLB', safeAltFt: segSafeFt };
+      }
+      if (!hasDestination || d <= todDistKm) {
+        return { altFt: Math.max(cruiseAltFt, segSafeFt), phase: 'CRZ', safeAltFt: segSafeFt };
+      }
+      if (d <= fafDistKm) {
+        const span = Math.max(0.5, fafDistKm - todDistKm);
+        const t = clamp((d - todDistKm) / span, 0, 1);
+        let altFt = lerp(cruiseAltFt, targetArrivalAltFt, t);
+        if (fafDistKm - d > 8.0) altFt = Math.max(altFt, Math.min(cruiseAltFt, segSafeFt));
+        return { altFt, phase: 'DES', safeAltFt: segSafeFt };
+      }
+      // Final Approach (FAF -> Runway)
+      const fSpan = Math.max(0.4, totalDistKm - fafDistKm);
+      const ft = clamp((d - fafDistKm) / fSpan, 0, 1);
+      const altFt = lerp(targetArrivalAltFt, destElevFt, ft);
+      return { altFt, phase: 'APP', safeAltFt: segSafeFt };
+    };
+
+    // Helper: planned speed (IAS kt + Mach + useMach flag) at distance & planned altitude
+    const evalSpeed = (dKm, altFt, phase) => {
+      if (isVtol) {
+        const crzKt = Math.round(vmoKt * 0.82);
+        if (dKm < 1.2) {
+          return { speedKt: Math.round(lerp(30, crzKt, clamp(dKm / 1.2, 0, 1))), mach: 0.1, useMach: false };
+        }
+        if (hasDestination && totalDistKm - dKm < 2.2) {
+          const t = clamp((totalDistKm - dKm) / 2.2, 0, 1);
+          return { speedKt: Math.round(lerp(vrefKt, crzKt, t)), mach: 0.08, useMach: false };
+        }
+        return { speedKt: crzKt, mach: 0.12, useMach: false };
+      }
+
+      const isa = RouteProfileEngine._isaAtFt(altFt);
+      const machToIasKt = (m) => (m * isa.speedOfSoundMs * isa.sqrtSigma) * MS_TO_KT;
+      const machIasKt = machToIasKt(cruiseMach);
+      const lowAltCeilingFt = Math.max(10000, depElevFt + 2800);
+      const destLowAltFt = Math.max(10000, destElevFt + 2800);
+
+      let speedKt;
+      let useMach = false;
+
+      if (phase === 'CLB') {
+        if (dKm < 5.0) {
+          speedKt = lerp(vrefKt + 25, lowClimbSpeedKt, clamp(dKm / 5.0, 0, 1));
+        } else if (altFt < lowAltCeilingFt) {
+          speedKt = lowClimbSpeedKt;
+        } else {
+          const ramp = clamp((altFt - lowAltCeilingFt) / 2200, 0, 1);
+          speedKt = lerp(lowClimbSpeedKt, highClimbSpeedKt, ramp);
+        }
+        if (altFt >= 25000 && machIasKt < speedKt) {
+          speedKt = machIasKt;
+          useMach = true;
+        }
+      } else if (phase === 'CRZ') {
+        if (altFt >= 25000) {
+          speedKt = Math.min(highClimbSpeedKt + 10, machIasKt);
+          useMach = true;
+        } else if (altFt >= lowAltCeilingFt) {
+          speedKt = Math.min(highClimbSpeedKt, machIasKt);
+        } else {
+          speedKt = lowClimbSpeedKt;
+        }
+      } else if (phase === 'DES') {
+        const remainToFaf = Math.max(0, fafDistKm - dKm);
+        let baseDesKt = altFt >= destLowAltFt ? Math.min(highDescSpeedKt, machIasKt) : Math.min(245, lowClimbSpeedKt);
+        if (altFt >= 26000 && machIasKt < highDescSpeedKt) {
+          baseDesKt = machIasKt;
+          useMach = true;
+        }
+        if (remainToFaf < 14.0) {
+          const decelT = clamp(remainToFaf / 14.0, 0, 1);
+          speedKt = lerp(fafSpeedKt, Math.min(baseDesKt, 245), decelT);
+          useMach = false;
+        } else {
+          speedKt = baseDesKt;
+        }
+      } else {
+        // APP (FAF -> Runway)
+        const fSpan = Math.max(0.5, totalDistKm - fafDistKm);
+        const ft = clamp((dKm - fafDistKm) / fSpan, 0, 1);
+        speedKt = lerp(fafSpeedKt, vrefKt, ft);
+        useMach = false;
+      }
+
+      speedKt = clamp(Math.round(speedKt / 5) * 5, vrefKt, vmoKt - 12);
+      const effMach = clamp((speedKt / MS_TO_KT) / Math.max(isa.sqrtSigma, 0.35) / isa.speedOfSoundMs, 0.2, mmo - 0.01);
+      return {
+        speedKt,
+        mach: useMach ? cruiseMach : Math.round(effMach * 100) / 100,
+        useMach,
+      };
+    };
+
+    // 3. Build dense sampled curve (terrain + planned alt + planned speed)
+    const samples = terrainSamples.map((ts) => {
+      const a = evalAltAndPhase(ts.distKm);
+      const s = evalSpeed(ts.distKm, a.altFt, a.phase);
+      return {
+        distKm: ts.distKm,
+        lat: ts.lat,
+        lon: ts.lon,
+        legIndex: ts.legIndex,
+        terrainM: ts.elevM,
+        terrainFt: ts.elevFt,
+        corridorMaxM: ts.corridorMaxM,
+        corridorMaxFt: ts.corridorMaxFt,
+        safeAltFt: a.safeAltFt,
+        planAltFt: Math.round(a.altFt),
+        planSpeedKt: s.speedKt,
+        planMach: s.mach,
+        useMach: s.useMach,
+        phase: a.phase,
+      };
+    });
+
+    // 4. Compute exact planned hold targets for each route node (Departure, Waypoints, Destination)
+    //    Guaranteed to be inside AP alt/speed bounds and above local terrain so Mission Planner & AP match 1-to-1.
+    const apMinAltFt = 500;
+    const apMinSpdKt = isVtol ? 20 : 135;
+    const apMaxSpdKt = Math.max(apMinSpdKt + 20, vmoKt - 12);
+
+    const sampleTerrainAtDist = (dKm) => {
+      if (!samples.length) return depElevFt;
+      let nearest = samples[0];
+      let best = Math.abs(samples[0].distKm - dKm);
+      for (let i = 1; i < samples.length; i++) {
+        const err = Math.abs(samples[i].distKm - dKm);
+        if (err < best) {
+          best = err;
+          nearest = samples[i];
+        }
+      }
+      return Math.max(nearest.terrainFt, nearest.corridorMaxFt);
+    };
+
+    const plannedNodes = nodes.map((nd) => {
+      const a = evalAltAndPhase(nd.cumDistKm);
+      let plannedAltFt;
+      if (nd.kind === 'dep') {
+        plannedAltFt = Math.round(depElevFt);
+      } else if (nd.kind === 'dest') {
+        plannedAltFt = clamp(Math.round(targetArrivalAltFt / 100) * 100, apMinAltFt, maxCeilFt);
+      } else {
+        const localTerrFt = sampleTerrainAtDist(nd.cumDistKm);
+        const minWptClearFt = Math.ceil((localTerrFt + (isVtol ? 400 : 1000)) / 100) * 100;
+        const rawAltFt = Math.round(a.altFt / 100) * 100;
+        plannedAltFt = clamp(Math.max(rawAltFt, minWptClearFt), apMinAltFt, maxCeilFt);
+      }
+      const s = evalSpeed(nd.cumDistKm, plannedAltFt, a.phase);
+      const plannedSpeedKt = nd.kind === 'dest'
+        ? clamp(fafSpeedKt, apMinSpdKt, apMaxSpdKt)
+        : clamp(s.speedKt, apMinSpdKt, apMaxSpdKt);
+      const useMach = !isVtol && nd.kind === 'wpt' && plannedAltFt >= 25000 && Boolean(s.useMach);
+      return {
+        ...nd,
+        plannedAltFt,
+        plannedSpeedKt,
+        plannedMach: s.mach,
+        useMach,
+        phase: a.phase,
+        safeAltFt: a.safeAltFt,
+      };
+    });
+
+    // 5. Key vertical landmarks for chart annotation (DEP, T/C, WPTs, T/D, FAF, DEST)
+    const markers = [];
+    for (const pn of plannedNodes) {
+      markers.push({
+        distKm: pn.cumDistKm,
+        altFt: pn.kind === 'dest' ? Math.round(destElevFt) : pn.plannedAltFt,
+        speedKt: pn.plannedSpeedKt,
+        mach: pn.plannedMach,
+        useMach: pn.useMach,
+        kind: pn.kind,
+        label: pn.shortName,
+        phase: pn.phase,
+        legIndex: pn.legIndex,
+      });
+    }
+    if (tocDistKm > 1.2 && tocDistKm < totalDistKm - 1.5) {
+      const sToc = evalSpeed(tocDistKm, cruiseAltFt, 'CRZ');
+      markers.push({
+        distKm: tocDistKm,
+        altFt: Math.round(cruiseAltFt),
+        speedKt: sToc.speedKt,
+        mach: sToc.mach,
+        useMach: sToc.useMach,
+        kind: 'toc',
+        label: 'T/C',
+        phase: 'CRZ',
+        legIndex: -1,
+      });
+    }
+    if (hasDestination && todDistKm > tocDistKm + 1.5 && todDistKm < fafDistKm - 1.0) {
+      const sTod = evalSpeed(todDistKm, cruiseAltFt, 'DES');
+      markers.push({
+        distKm: todDistKm,
+        altFt: Math.round(cruiseAltFt),
+        speedKt: sTod.speedKt,
+        mach: sTod.mach,
+        useMach: sTod.useMach,
+        kind: 'tod',
+        label: 'T/D',
+        phase: 'DES',
+        legIndex: -1,
+      });
+    }
+    if (hasDestination && fafDistKm > 1.0 && fafDistKm < totalDistKm - 0.8) {
+      markers.push({
+        distKm: fafDistKm,
+        altFt: Math.round(targetArrivalAltFt),
+        speedKt: fafSpeedKt,
+        mach: 0.28,
+        useMach: false,
+        kind: 'faf',
+        label: 'FAF',
+        phase: 'APP',
+        legIndex: -1,
+      });
+    }
+    markers.sort((a, b) => a.distKm - b.distKm);
+
+    const crzSpd = evalSpeed((tocDistKm + todDistKm) * 0.5, cruiseAltFt, 'CRZ');
+
+    return {
+      staticProfile,
+      isVtol,
+      totalDistKm,
+      depElevFt,
+      destElevFt,
+      hasDestination,
+      routeMaxTerrainM: staticProfile.routeMaxTerrainM,
+      routeMaxTerrainFt: staticProfile.routeMaxTerrainFt,
+      routeMinSafeAltFt,
+      cruiseAltFt: Math.round(cruiseAltFt),
+      cruiseSpeedKt: crzSpd.speedKt,
+      cruiseMach: crzSpd.mach,
+      cruiseUseMach: crzSpd.useMach,
+      tocDistKm,
+      todDistKm,
+      fafDistKm,
+      targetArrivalAltFt: Math.round(targetArrivalAltFt),
+      vrefKt,
+      fafSpeedKt,
+      samples,
+      plannedNodes,
+      markers,
+      isApproximate: Boolean(staticProfile.isApproximate),
+    };
+  }
+
+  /**
+   * Real-time 60 FPS AP VNAV + Speed guidance evaluator strictly synchronized with the active waypoint leg.
+   * - Intermediate waypoints (WPT1, WPT2, ...): AP target altitude & speed match that exact waypoint's
+   *   planned altitude and speed, switching immediately to the next waypoint upon sequencing.
+   * - Destination leg (DEST): Holds planned cruise altitude/speed until T/D, then targets FAF arrival
+   *   altitude and descent/approach speed.
+   */
+  static evaluateApGuidanceAtDistance(autoPlan, distKm, activeLegIndex = 0, currentAltFt = 0) {
+    if (!autoPlan || !autoPlan.plannedNodes?.length) return null;
+    const d = clamp(distKm, 0, autoPlan.totalDistKm);
+
+    // Active waypoint node (plannedNodes[0] is DEP, plannedNodes[legIndex + 1] is legs[legIndex])
+    const activeNode = autoPlan.plannedNodes[clamp(activeLegIndex + 1, 1, autoPlan.plannedNodes.length - 1)];
+    if (!activeNode) return null;
+
+    let targetAltFt;
+    let targetSpeedKt;
+    let targetMach = activeNode.plannedMach || autoPlan.cruiseMach;
+    let useMach = false;
+
+    if (!activeNode.isDestination) {
+      // STRICT WAYPOINT TARGETING: match active waypoint's exact planned altitude & speed!
+      targetAltFt = activeNode.plannedAltFt;
+      targetSpeedKt = activeNode.plannedSpeedKt;
+      targetMach = activeNode.plannedMach || autoPlan.cruiseMach;
+      // Switch IAS -> Mach automatically once climbing into high-altitude Mach regime (>= 24,500 ft)
+      useMach = !autoPlan.isVtol && Boolean(activeNode.useMach) && currentAltFt >= 24500;
+    } else {
+      // DESTINATION LEG: climb/cruise until T/D, then descend to destination FAF altitude & approach speed
+      const hasCruiseBeforeTod =
+        autoPlan.todDistKm > autoPlan.tocDistKm + 2.0 &&
+        d < autoPlan.todDistKm - 1.0;
+
+      if (hasCruiseBeforeTod) {
+        targetAltFt = autoPlan.cruiseAltFt;
+        targetSpeedKt = autoPlan.cruiseSpeedKt;
+        targetMach = autoPlan.cruiseMach;
+        useMach = !autoPlan.isVtol && Boolean(autoPlan.cruiseUseMach) && currentAltFt >= 24500;
+      } else {
+        targetAltFt = autoPlan.targetArrivalAltFt;
+        const remainToFafKm = Math.max(0, autoPlan.fafDistKm - d);
+        if (autoPlan.isVtol) {
+          targetSpeedKt = remainToFafKm < 3.0 ? autoPlan.fafSpeedKt : autoPlan.cruiseSpeedKt;
+          useMach = false;
+        } else if (remainToFafKm <= 10.0) {
+          targetSpeedKt = autoPlan.fafSpeedKt;
+          useMach = false;
+        } else {
+          const destLowAltFt = Math.max(10000, autoPlan.destElevFt + 2800);
+          targetSpeedKt = currentAltFt >= destLowAltFt ? Math.min(280, autoPlan.cruiseSpeedKt) : 245;
+          useMach = Boolean(autoPlan.cruiseUseMach && currentAltFt >= 25500);
+          targetMach = autoPlan.cruiseMach;
+        }
+      }
+    }
+
+    // Live vertical phase label reflecting the aircraft's actual relation to targetAltFt
+    let phase;
+    if (targetAltFt > currentAltFt + 400) {
+      phase = 'CLB';
+    } else if (targetAltFt < currentAltFt - 400) {
+      phase = activeNode.isDestination && autoPlan.totalDistKm - d < 18 ? 'APP' : 'DES';
+    } else {
+      phase = activeNode.isDestination && autoPlan.totalDistKm - d < 18 ? 'APP' : 'CRZ';
+    }
+
+    return {
+      phase,
+      phaseLabel: phase === 'CLB' ? '爬升' : phase === 'CRZ' ? '巡航' : phase === 'DES' ? '下降' : '进近',
+      targetAltFt: Math.round(targetAltFt / 100) * 100,
+      targetSpeedKt: Math.round(targetSpeedKt / 5) * 5,
+      targetMach: Math.round(targetMach * 100) / 100,
+      speedMode: useMach ? 'mach' : 'ias',
+      safeAltFt: activeNode.safeAltFt || autoPlan.routeMinSafeAltFt,
+      curveAltFt: targetAltFt,
+      activeNodeName: activeNode.shortName || activeNode.name || '',
     };
   }
 }

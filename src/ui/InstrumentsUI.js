@@ -201,6 +201,9 @@ export class InstrumentsUI {
     this.elApLed = document.getElementById('ap-yellow-led');
     this.elAthrToggleBtn = document.getElementById('btn-athr-toggle');
     this.elAthrLed = document.getElementById('athr-led');
+    this.elApNavBtn = document.getElementById('btn-ap-nav');
+    this.elApNavLed = document.getElementById('anav-led');
+    this.elApFmaStatus = document.getElementById('ap-fma-status');
     this.elApHdgVal = document.getElementById('ap-hdg-val');
     this.elApAltVal = document.getElementById('ap-alt-val');
     this.elApAltM = document.getElementById('ap-alt-m');
@@ -289,9 +292,10 @@ export class InstrumentsUI {
     this.elRevBtn?.addEventListener('click', () => this.callbacks.onToggleReverse());
     this.elCockpitLightBtn?.addEventListener('click', () => this.callbacks.onToggleCockpitLight?.());
 
-    // AP Panel: Single toggle button (with top-left yellow LED) + Independent A/THR button + IAS/MACH C/O
+    // AP Panel: Single toggle button (with top-left yellow LED) + Independent A/THR + Route LNAV/VNAV + IAS/MACH C/O
     this.elApToggleBtn?.addEventListener('click', () => this.callbacks.onToggleAp());
     this.elAthrToggleBtn?.addEventListener('click', () => this.callbacks.onToggleAutoThrottle?.());
+    this.elApNavBtn?.addEventListener('click', () => this.callbacks.onToggleApNav?.());
     this.elApSpdModeBtn?.addEventListener('click', () => this.callbacks.onToggleApSpeedMode?.());
 
     // AP Panel: HDG / ALT / SPD step buttons
@@ -567,12 +571,41 @@ export class InstrumentsUI {
     this.elRevBtn.classList.toggle('is-active-amber', physics.reverseThrust);
     this.elCockpitLightBtn?.classList.toggle('is-active-amber', Boolean(cockpitLightOn));
 
-    // 3. AP Panel (Panel 4) — single AP button with top-left yellow LED + Independent A/THR button
+    // 3. AP Panel (Panel 4) — single AP button with top-left yellow LED + Independent A/THR + Route LNAV/VNAV
     this.elApToggleBtn.classList.toggle('ap-engaged', physics.ap.enabled);
     this.elApLed.classList.toggle('on', physics.ap.enabled);
     const athrOn = Boolean(physics.ap.autoThrottle || physics.ap.enabled);
     this.elAthrToggleBtn?.classList.toggle('athr-engaged', athrOn);
     this.elAthrLed?.classList.toggle('on', athrOn);
+
+    const hasPlan = Boolean(flightPlanLocal?.legs?.length > 0);
+    const navOn = Boolean(physics.ap.navManaged && hasPlan);
+    const navEngaged = navOn && physics.ap.enabled;
+    const navArmed = navOn && !physics.ap.enabled;
+    this.elApNavBtn?.classList.toggle('anav-engaged', navEngaged);
+    this.elApNavBtn?.classList.toggle('anav-armed', navArmed);
+    if (this.elApNavLed) {
+      this.elApNavLed.classList.toggle('on', navEngaged);
+      this.elApNavLed.classList.toggle('armed', navArmed);
+    }
+    if (this.elApFmaStatus) {
+      this.elApFmaStatus.classList.toggle('fma-nav-on', navEngaged);
+      this.elApFmaStatus.classList.toggle('fma-nav-armed', navArmed);
+      if (navEngaged) {
+        const phaseMap = { CLB: '爬升', CRZ: '巡航', DES: '下降', APP: '进近' };
+        const ph = phaseMap[physics.ap.navPhase] || '巡航';
+        const tgt = physics.ap.navTargetName ? `→${physics.ap.navTargetName}` : '';
+        this.elApFmaStatus.textContent = `NAV ${ph}${tgt}`;
+      } else if (navArmed) {
+        const tgt = physics.ap.navTargetName ? `→${physics.ap.navTargetName}` : '';
+        this.elApFmaStatus.textContent = `NAV 预位${tgt}`;
+      } else {
+        this.elApFmaStatus.textContent = 'AUTOPILOT';
+      }
+    }
+    this.elApHdgVal?.classList.toggle('ap-managed', navOn);
+    this.elApAltVal?.closest('.ap-num')?.classList.toggle('ap-managed', navOn);
+    this.elApSpdVal?.closest('.ap-num')?.classList.toggle('ap-managed', navOn);
     this.elApHdgVal.textContent = `${String(Math.round(physics.ap.targetHeadingDeg) % 360).padStart(3, '0')}°`;
     this.elApAltVal.textContent = `${Math.round(physics.ap.targetAltitudeFt)}`;
     this.elApAltM.textContent = `${Math.round(physics.ap.targetAltitudeFt * 0.3048)}m`;
