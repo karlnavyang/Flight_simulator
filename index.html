@@ -49,6 +49,25 @@
         <span id="sys-weather-val" class="weather-chip">白天 · 晴天 · 风 285°/6kt</span>
       </div>
 
+      <!-- Real-Time Dual Aviation Clocks (Local Timezone + GMT/UTC) & Sim Rate Accelerator -->
+      <div class="tel-time-bar">
+        <div class="tel-clocks">
+          <div class="tel-clock-row">
+            <span id="tel-tz-label" class="clock-tag tag-local">当地 UTC+8</span>
+            <span id="tel-time-local" class="clock-val">----/--/-- --:--:--</span>
+          </div>
+          <div class="tel-clock-row">
+            <span class="clock-tag tag-utc">格林尼治 GMT</span>
+            <span id="tel-time-utc" class="clock-val">----/--/-- --:--:--</span>
+          </div>
+        </div>
+        <div class="sim-rate-ctrl" title="飞行模拟加速控制：支持 1x / 2x / 5x / 10x 调快或调慢">
+          <button id="btn-sim-slower" type="button" class="sim-rate-step" title="减慢倍速 (10x → 5x → 2x → 1x)" disabled>−</button>
+          <button id="btn-sim-rate" type="button" class="sim-rate-badge" title="点击快速切换 1x / 2x / 5x / 10x">1×</button>
+          <button id="btn-sim-faster" type="button" class="sim-rate-step" title="加快倍速 (1x → 2x → 5x → 10x)">+</button>
+        </div>
+      </div>
+
       <!-- Primary Flight Metrics -->
       <div class="tel-grid">
         <div class="tel-cell">
@@ -740,10 +759,11 @@
 
               <!-- 时间选择 -->
               <div class="menu-section">
-                <label class="sec-label">时间选择 <small>(实时生效)</small></label>
-                <div class="pill-grid grid-4">
+                <label class="sec-label">时间选择 <small>(自然流逝 · 太阳高度随日期与经纬度实时匹配)</small></label>
+                <div class="pill-grid grid-5">
+                  <button type="button" class="choice-btn active" data-time="realtime">实时</button>
                   <button type="button" class="choice-btn" data-time="dawn">黎明</button>
-                  <button type="button" class="choice-btn active" data-time="day">白天</button>
+                  <button type="button" class="choice-btn" data-time="day">白天</button>
                   <button type="button" class="choice-btn" data-time="dusk">黄昏</button>
                   <button type="button" class="choice-btn" data-time="night">夜晚</button>
                 </div>

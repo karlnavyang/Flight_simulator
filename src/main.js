@@ -3,6 +3,7 @@ import { FlightAudio } from '../audio/FlightAudio.js';
 import { CockpitVoice } from './audio/CockpitVoice.js';
 import { FlightHUD } from '../hud/FlightHUD.js';
 import { LocalProjection, DEG2RAD, M_TO_FT, MS_TO_KT, clamp, normalizeHeadingDeg, shortestAngleDiffDeg } from './world/geo.js';
+import { computePresetUtcMs, getTimeZoneOffsetMinutes } from './world/SolarTime.js';
 import { loadBeijingHebeiAirports, resolveAirportRunwaysLocal } from './world/airports.js';
 import { TerrainManager } from './world/TerrainManager.js';
 import { RoadNetworkManager } from './world/RoadNetworkManager.js';
@@ -45,6 +46,9 @@ class FlightSimulatorApp {
     this.userInstrumentsHidden = false; // Explicit H preference outside 3D cockpit
     this.cockpitInstrumentsOverride = null; // null = auto-hide in 3D cockpit; boolean = manual H override
     this.elapsed = 0;
+    this.SIM_RATES = [1, 2, 5, 10];
+    this.simRate = 1;
+    this.simTimeMs = Date.now();
 
     // Active flight configuration
     this.config = {
@@ -56,7 +60,7 @@ class FlightSimulatorApp {
       aircraftId: 'B787',
       liveryId: 'american',
       useNoLogo: false,
-      timeOfDay: 'day',
+      timeOfDay: 'realtime',
       weather: 'clear',
       cameraMode: 'chase',
       qualityPreset: loadSavedQualityId(),
@@ -120,6 +124,8 @@ class FlightSimulatorApp {
     this.instrumentsUI = new InstrumentsUI({
       onOpenMenu: () => this.toggleMenu(),
       onCycleCamera: () => this.cycleCamera(),
+      onStepSimRate: (delta) => this._stepSimRate(delta),
+      onCycleSimRate: () => this._cycleSimRate(),
       onCrashRetry: () => {
         this.instrumentsUI.hideCrashReport();
         this.deployFlight(false);
@@ -241,9 +247,7 @@ class FlightSimulatorApp {
     this.menuUI = new MenuUI({
       onTimeChange: (tod) => {
         this.config.timeOfDay = tod;
-        if (!this.worldInitialized) return;
-        this.environment.setTimeOfDay(tod);
-        this.roadNetwork?.update(0, this.physics?.position, tod, this.terrain);
+        this._applyTimePreset(tod, { forceEnvMap: true });
       },
       onWeatherChange: (w) => {
         this.config.weather = w;
@@ -624,6 +628,7 @@ class FlightSimulatorApp {
       }
     };
     this.physics.onCrash = (report) => {
+      this.simRate = 1;
       this.cockpitVoice.stopAllSpeech();
       const spec = this.modelLoader.getSpec(this.config.aircraftId);
       const scale = (spec?.geometry?.targetWingspanMeters || 45) / 48;
@@ -872,8 +877,9 @@ class FlightSimulatorApp {
       await this.modelLoader.setAircraftLivery(this.playerMesh, spec.id, resolvedLivery);
     }
 
-    // Configure atmosphere & camera
-    this.environment.setTimeOfDay(this.config.timeOfDay);
+    // Configure atmosphere & camera (astronomical solar time aligned to active airport lat/lon)
+    this.simRate = 1;
+    this._applyTimePreset(this.config.timeOfDay, { forceEnvMap: true, airportOverride: airport });
     this.environment.setWeather(this.config.weather);
     this.cameraCtrl.setMode(this.config.cameraMode);
     this.cockpitInstrumentsOverride = null;
@@ -1532,7 +1538,7 @@ class FlightSimulatorApp {
     saveQualityId(preset.id);
 
     this.postPipeline.applyQuality(preset);
-    this.postPipeline.setAtmosphere(this.config.timeOfDay, this.config.weather);
+    this.postPipeline.setAtmosphere(this.environment.timeOfDay, this.config.weather);
     this.environment.applyQuality(preset);
     this.terrain.applyQuality(preset, this.renderer);
     this.waterLayer.setEnabled(preset.enableWater);
@@ -1729,6 +1735,65 @@ class FlightSimulatorApp {
     return { pitch, roll, yaw, throttleDelta };
   }
 
+  _getCurrentGeoPosition(airportOverride = null) {
+    if (airportOverride) {
+      return {
+        lat: airportOverride.lat,
+        lon: airportOverride.lon,
+        country: airportOverride.country || '',
+      };
+    }
+    if (this.hasStartedFlight && this.physics && this.projection) {
+      const ll = this.projection.xzToLatLon(this.physics.position.x, this.physics.position.z);
+      return {
+        lat: ll.lat,
+        lon: ll.lon,
+        country: this.activeAirport?.country || '',
+      };
+    }
+    const ap =
+      this.activeAirport ||
+      this.airports.find((a) => a.icao === (this.menuUI?.state?.airportIcao || this.config.airportIcao)) ||
+      this.airports[0];
+    return {
+      lat: ap?.lat ?? 40.08,
+      lon: ap?.lon ?? 116.6,
+      country: ap?.country || '中国',
+    };
+  }
+
+  _applyTimePreset(presetId, { forceEnvMap = true, airportOverride = null } = {}) {
+    const geo = this._getCurrentGeoPosition(airportOverride);
+    this.simTimeMs = computePresetUtcMs(this.simTimeMs, presetId || 'realtime', geo.lat, geo.lon, geo.country);
+    if (!this.worldInitialized || !this.environment) return;
+    this.environment.syncSolarTime(this.simTimeMs, geo.lat, geo.lon, { forceEnvMap });
+    this.roadNetwork?.update(0, this.physics?.position, this.environment.timeOfDay, this.terrain);
+  }
+
+  _setSimRate(nextRate) {
+    if (!this.SIM_RATES.includes(nextRate)) return;
+    this.simRate = nextRate;
+    const msg =
+      nextRate === 1
+        ? '模拟倍速：1× 实时自然时间'
+        : `模拟倍速：${nextRate}× 快进（可点击 − / + 随时调慢或加快）`;
+    this.instrumentsUI.showToast(msg, 2200);
+  }
+
+  _stepSimRate(delta) {
+    const idx = this.SIM_RATES.indexOf(this.simRate);
+    const nextIdx = clamp((idx === -1 ? 0 : idx) + delta, 0, this.SIM_RATES.length - 1);
+    if (this.SIM_RATES[nextIdx] !== this.simRate) {
+      this._setSimRate(this.SIM_RATES[nextIdx]);
+    }
+  }
+
+  _cycleSimRate() {
+    const idx = this.SIM_RATES.indexOf(this.simRate);
+    const nextIdx = ((idx === -1 ? 0 : idx) + 1) % this.SIM_RATES.length;
+    this._setSimRate(this.SIM_RATES[nextIdx]);
+  }
+
   _loop() {
     requestAnimationFrame(() => this._loop());
 
@@ -1736,48 +1801,67 @@ class FlightSimulatorApp {
     const rawDt = (now - this._lastTime) / 1000;
     this._lastTime = now;
     const dt = Math.min(rawDt, 0.05);
+    const simDt = dt * this.simRate;
 
     const spec = this.modelLoader.getSpec(this.config.aircraftId);
     const wind = this.environment.getWind(this.physics.altitudeM);
 
     if (!this.paused) {
-      this.elapsed += dt;
+      this.elapsed += simDt;
+      this.simTimeMs += simDt * 1000;
       const input = this._readFlightInput();
 
-      // Step physics (with terrain height, wind, and paved runway check for realistic off-runway & crash physics)
-      this.physics.step(
-        dt,
-        input,
-        (x, z) => this.terrain.getElevationAt(x, z),
-        wind,
-        (x, z) => this._isOnPavedRunway(x, z),
-      );
-      this.physics.applyToMesh(this.playerMesh);
+      // Fixed micro-step sub-stepping keeps flight aerodynamics, AP PID, ground gear & collisions
+      // rock-solid and oscillation-free at 2x, 5x, and 10x fast-forward speeds!
+      const MAX_PHYS_STEP = 1 / 45;
+      const subSteps = Math.max(1, Math.ceil(simDt / MAX_PHYS_STEP));
+      const stepDt = simDt / subSteps;
+      const getElev = (x, z) => this.terrain.getElevationAt(x, z);
+      const isPaved = (x, z) => this._isOnPavedRunway(x, z);
 
-      // Check realistic 3D mid-air / runway collision with NPC aircraft
-      if (this.physics.damageEnabled && !this.physics.damage.crashed && !this.physics.onGround) {
-        const pPos = this.physics.position;
-        for (const npc of this.npcTraffic.npcs) {
-          const dist3D = pPos.distanceTo(npc.position);
-          if (dist3D < 34) {
-            this.physics.triggerCrash(`空中与 ${npc.callsign} (${npc.modelId}) 发生碰撞`);
-            break;
+      for (let s = 0; s < subSteps; s++) {
+        this.physics.step(stepDt, input, getElev, wind, isPaved);
+
+        // Check realistic 3D mid-air / runway collision with NPC aircraft on every sub-step
+        if (this.physics.damageEnabled && !this.physics.damage.crashed && !this.physics.onGround) {
+          const pPos = this.physics.position;
+          for (const npc of this.npcTraffic.npcs) {
+            const dist3D = pPos.distanceTo(npc.position);
+            if (dist3D < 34) {
+              this.physics.triggerCrash(`空中与 ${npc.callsign} (${npc.modelId}) 发生碰撞`);
+              break;
+            }
           }
+        }
+
+        // Advance NPC air traffic smoothly at matching simulation rate
+        this.npcTraffic.update(stepDt, this.environment.isNightOrDusk(), {
+          position: this.physics.position,
+          onGround: this.physics.onGround,
+          groundSpeedMs: this.physics.groundSpeedMs,
+          aglM: this.physics.aglM,
+        });
+
+        if (this.physics.damage.crashed) {
+          this.simRate = 1;
+          break;
         }
       }
 
+      this.physics.applyToMesh(this.playerMesh);
+
       // Update 3D fire, smoke, sparks & crash debris VFX
       this.damageEffects.update(
-        dt,
+        simDt,
         this.physics,
         this.playerMesh,
-        (x, z) => this.terrain.getElevationAt(x, z),
+        getElev,
         wind,
       );
 
       // Update aircraft beacons, detailed landing gear & 3D aerodynamic control surfaces
       AircraftModelLoader.updateVisuals(this.playerMesh, this.elapsed, {
-        dt,
+        dt: simDt,
         gearPos: this.physics.gearPos,
         groundSpeedMs: this.physics.groundSpeedMs,
         onGround: this.physics.onGround,
@@ -1797,7 +1881,7 @@ class FlightSimulatorApp {
       // Stream GPU Clipmap terrain using AIRCRAFT heading (never camera orbit look-dir!)
       // so rotating the Orbit camera 360° never shifts clipmap tiers or evicts/reloads fine tiles!
       const acftHdgRad = (this.physics.headingDeg || 0) * DEG2RAD;
-      this.terrain.updateTime(dt);
+      this.terrain.updateTime(simDt);
       this.terrain.update(
         this.physics.position.x,
         this.physics.position.z,
@@ -1806,22 +1890,18 @@ class FlightSimulatorApp {
         -Math.cos(acftHdgRad),
         this.physics.aglM || 0,
       );
-      this.waterLayer.update(dt, this.physics.position);
-      this.roadNetwork.update(dt, this.physics.position, this.environment.timeOfDay, this.terrain);
+      this.waterLayer.update(simDt, this.physics.position);
+      this.roadNetwork.update(simDt, this.physics.position, this.environment.timeOfDay, this.terrain);
 
       // Update airport radar, windsock, backlit shoulder grass & PAPI glide lights
-      this.airportBuilder.update(dt, this.physics.position, this.environment.isNightOrDusk(), wind);
+      this.airportBuilder.update(simDt, this.physics.position, this.environment.isNightOrDusk(), wind);
 
-      // Update NPC air traffic (takeoff runway queue, arrival go-around, circuits, enroute)
-      this.npcTraffic.update(dt, this.environment.isNightOrDusk(), {
-        position: this.physics.position,
-        onGround: this.physics.onGround,
-        groundSpeedMs: this.physics.groundSpeedMs,
-        aglM: this.physics.aglM,
-      });
+      // Match astronomical solar elevation & sky lighting continuously to current UTC date/time & aircraft lat/lon
+      const liveLL = this.projection.xzToLatLon(this.physics.position.x, this.physics.position.z);
+      this.environment.syncSolarTime(this.simTimeMs, liveLL.lat, liveLL.lon);
 
       // Update sky, volumetric clouds, rain/snow particles
-      this.environment.update(dt, this.physics.position, this.camera.position, this.physics.airspeedMs);
+      this.environment.update(simDt, this.physics.position, this.camera.position, this.physics.airspeedMs);
 
       // Record full lossless flight track trail (heading-adaptive spacing, never evicts old points)
       const px = this.physics.position.x;
@@ -1976,6 +2056,8 @@ class FlightSimulatorApp {
     const npcSnapshots = this.npcTraffic.getTrafficSnapshots();
 
     // Update top-left telemetry + bottom 5-panel instrument deck + top-right ILS landing assistant + NPC radar/labels
+    const uiLL = this.projection.xzToLatLon(this.physics.position.x, this.physics.position.z);
+    const localTzOffsetMin = getTimeZoneOffsetMinutes(uiLL.lat, uiLL.lon, this.activeAirport?.country || '');
     this.instrumentsUI.update({
       physics: this.physics,
       spec,
@@ -1990,7 +2072,7 @@ class FlightSimulatorApp {
       npcs: npcSnapshots,
       wind,
       weather: this.config.weather,
-      timeOfDay: this.config.timeOfDay,
+      timeOfDay: this.environment.timeOfDay,
       cameraMode: this.config.cameraMode,
       scenario: this.config.scenario,
       approachType: this.config.approachType,
@@ -2000,6 +2082,10 @@ class FlightSimulatorApp {
       landingGuidance: guidance,
       activeRunwayIndex: this.config.runwayIndex,
       has3DCockpit: cockpit3DActive,
+      simTimeMs: this.simTimeMs,
+      localTzOffsetMin,
+      simRate: this.simRate,
+      solarElevationDeg: this.environment.solarState?.elevationDeg ?? null,
     });
 
     // Update enlarged 2-tab Map & Navigation modal when open

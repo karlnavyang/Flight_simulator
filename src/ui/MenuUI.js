@@ -121,7 +121,7 @@ export class MenuUI {
       aircraftId: 'B787',
       liveryId: 'american',
       useNoLogo: false,
-      timeOfDay: 'day',
+      timeOfDay: 'realtime',
       weather: 'clear',
       cameraMode: 'chase',
       qualityPreset: 'high',

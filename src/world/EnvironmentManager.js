@@ -15,6 +15,7 @@ import {
   select,
 } from 'three/tsl';
 import { DEG2RAD } from './geo.js';
+import { computeSolarPosition } from './SolarTime.js';
 import { VolumetricClouds } from './VolumetricClouds.js';
 import { createAerialPerspectiveFogNode } from '../rendering/AerialPerspective.js';
 
@@ -41,6 +42,17 @@ export class EnvironmentManager {
 
     this.timeOfDay = 'day'; // 'dawn' | 'day' | 'dusk' | 'night'
     this.weather = 'clear'; // 'clear' | 'overcast' | 'rain' | 'snow' | 'wind'
+    this.solarState = null; // Live astronomical { elevationDeg, azimuthDeg, isMorning, phase, sunDir }
+    this._solarMode = false;
+    this._lastUtcMs = Date.now();
+    this._lastLatDeg = 40.08;
+    this._lastLonDeg = 116.6;
+    this._lastBakedElevDeg = -999;
+    this._lastBakedAzDeg = -999;
+    this._lastBakedPhase = '';
+    this._lastBakedWeather = '';
+    this._tmpColorA = new THREE.Color();
+    this._tmpColorB = new THREE.Color();
 
     // Global WebGPU / TSL directional aerial-perspective fog node (auto-applied to all materials with fog: true)
     const { fogNode, uniforms: aerialUniforms } = createAerialPerspectiveFogNode();
@@ -356,6 +368,7 @@ export class EnvironmentManager {
   }
 
   setTimeOfDay(tod) {
+    this._solarMode = false;
     this.timeOfDay = tod;
     this.applyAtmosphere();
   }
@@ -363,7 +376,134 @@ export class EnvironmentManager {
   setWeather(weather) {
     this.weather = weather;
     this.windOverride = null;
-    this.applyAtmosphere();
+    if (this._solarMode) {
+      this.syncSolarTime(this._lastUtcMs, this._lastLatDeg, this._lastLonDeg, { forceEnvMap: true });
+    } else {
+      this.applyAtmosphere();
+    }
+  }
+
+  /**
+   * Drives sky dome, sun elevation/azimuth, lighting, fog, stars, clouds, and PMREM
+   * continuously from real astronomical solar position at (utcMs, latDeg, lonDeg).
+   */
+  syncSolarTime(utcMs, latDeg, lonDeg, { forceEnvMap = false } = {}) {
+    this._solarMode = true;
+    this._lastUtcMs = utcMs;
+    this._lastLatDeg = latDeg;
+    this._lastLonDeg = lonDeg;
+
+    const solar = computeSolarPosition(utcMs, latDeg, lonDeg);
+    this.solarState = solar;
+    this.timeOfDay = solar.phase;
+    if (!this.skyPresets) return solar;
+
+    const elev = solar.elevationDeg;
+    const isMorning = solar.isMorning;
+
+    // Continuous smoothstep blend helper
+    const smooth = (edge0, edge1, x) => {
+      const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+      return t * t * (3 - 2 * t);
+    };
+    const lerpNum = (a, b, t) => a + (b - a) * t;
+    const lerpHex = (hexA, hexB, t) => {
+      this._tmpColorA.set(hexA);
+      this._tmpColorB.set(hexB);
+      return '#' + this._tmpColorA.lerp(this._tmpColorB, t).getHexString();
+    };
+
+    // Anchor presets derived from calibrated sky_presets.json
+    const pNight = this.skyPresets.night;
+    const pNoon = this.skyPresets.noon;
+    const pMorning = this.skyPresets.morning;
+    const pTwilight = isMorning
+      ? {
+          ...pMorning,
+          turbidity: 4.4,
+          rayleigh: 2.2,
+          mieCoefficient: 0.0055,
+          mieDirectionalG: 0.90,
+          exposure: 0.68,
+          sunColor: '#ffc884',
+          sunIntensity: 2.85,
+          hemiSkyColor: '#6da5ea',
+          hemiGroundColor: '#283447',
+          hemiIntensity: 0.90,
+          fogColor: '#b4cce8',
+          fogDensity: 0.0000135,
+        }
+      : {
+          ...this.skyPresets.sunset,
+        };
+
+    const blendPreset = (a, b, t) => ({
+      turbidity: lerpNum(a.turbidity, b.turbidity, t),
+      rayleigh: lerpNum(a.rayleigh, b.rayleigh, t),
+      mieCoefficient: lerpNum(a.mieCoefficient, b.mieCoefficient, t),
+      mieDirectionalG: lerpNum(a.mieDirectionalG, b.mieDirectionalG, t),
+      exposure: lerpNum(a.exposure, b.exposure, t),
+      sunColor: lerpHex(a.sunColor, b.sunColor, t),
+      sunIntensity: lerpNum(a.sunIntensity, b.sunIntensity, t),
+      hemiSkyColor: lerpHex(a.hemiSkyColor, b.hemiSkyColor, t),
+      hemiGroundColor: lerpHex(a.hemiGroundColor, b.hemiGroundColor, t),
+      hemiIntensity: lerpNum(a.hemiIntensity, b.hemiIntensity, t),
+      fogColor: lerpHex(a.fogColor, b.fogColor, t),
+      fogDensity: lerpNum(a.fogDensity, b.fogDensity, t),
+    });
+
+    // Piecewise C1 continuous blend across astronomical elevation regimes:
+    //  <= -8°   : Deep Astronomical Night
+    //  -8°..+5° : Civil/Nautical Twilight -> Golden Sunrise / Sunset
+    //  +5°..+17°: Golden Hour -> Morning / Afternoon
+    //  +17°..+46°: Morning / Afternoon -> Crisp High Noon
+    let base;
+    if (elev <= -8) {
+      base = { ...pNight };
+    } else if (elev < 5) {
+      const t = smooth(-8, 5, elev);
+      base = blendPreset(pNight, pTwilight, t);
+    } else if (elev < 17) {
+      const t = smooth(5, 17, elev);
+      base = blendPreset(pTwilight, pMorning, t);
+    } else if (elev < 46) {
+      const t = smooth(17, 46, elev);
+      base = blendPreset(pMorning, pNoon, t);
+    } else {
+      base = { ...pNoon };
+    }
+
+    // Clamp SkyMesh sun elevation floor softly at -10° to avoid shader NaNs at deep nadir
+    const clampedElRad = Math.max(-10, elev) * DEG2RAD;
+    const azRad = solar.azimuthDeg * DEG2RAD;
+    const cosEl = Math.cos(clampedElRad);
+    this.sunVec.set(Math.sin(azRad) * cosEl, Math.sin(clampedElRad), -Math.cos(azRad) * cosEl).normalize();
+
+    // Throttle expensive PMREM & heavy downstream notifications until sun moves noticeably or weather/phase changes
+    const azDiff = Math.abs((((solar.azimuthDeg - this._lastBakedAzDeg + 540) % 360) - 180));
+    const needHeavyRefresh =
+      forceEnvMap ||
+      this._lastBakedPhase !== solar.phase ||
+      this._lastBakedWeather !== this.weather ||
+      Math.abs(elev - this._lastBakedElevDeg) >= 1.8 ||
+      azDiff >= 6.0;
+
+    this._applyAtmosphereParams(base, {
+      useCurrentSunVec: true,
+      solarElevDeg: elev,
+      isMorning,
+      refreshEnvMap: needHeavyRefresh,
+      notifyAtmosphere: needHeavyRefresh,
+    });
+
+    if (needHeavyRefresh) {
+      this._lastBakedElevDeg = elev;
+      this._lastBakedAzDeg = solar.azimuthDeg;
+      this._lastBakedPhase = solar.phase;
+      this._lastBakedWeather = this.weather;
+    }
+
+    return solar;
   }
 
   setWindOverride(override) {
@@ -371,6 +511,9 @@ export class EnvironmentManager {
   }
 
   isNightOrDusk() {
+    if (this._solarMode && this.solarState) {
+      return this.solarState.elevationDeg < 10.5;
+    }
     return this.timeOfDay === 'night' || this.timeOfDay === 'dusk' || this.timeOfDay === 'dawn';
   }
 
@@ -400,16 +543,39 @@ export class EnvironmentManager {
       base.fogColor = '#b4cce8';
     }
 
-    // Weather modifiers on top of Time of Day
+    const phi = THREE.MathUtils.degToRad(90 - base.sunElevationDeg);
+    const theta = THREE.MathUtils.degToRad(base.sunAzimuthDeg);
+    this.sunVec.setFromSphericalCoords(1, phi, theta);
+
+    this._applyAtmosphereParams(base, {
+      useCurrentSunVec: true,
+      solarElevDeg: base.sunElevationDeg,
+      isMorning: this.timeOfDay === 'dawn',
+      refreshEnvMap: true,
+      notifyAtmosphere: true,
+    });
+  }
+
+  _applyAtmosphereParams(
+    base,
+    { useCurrentSunVec = true, solarElevDeg = 35, isMorning = false, refreshEnvMap = true, notifyAtmosphere = true } = {},
+  ) {
+    // Weather modifiers on top of astronomical/preset atmosphere
     let fogMult = 1.0;
     let sunMult = 1.0;
     let cloudOpacity = 0.65;
     let cloudTint = new THREE.Color(0xffffff);
     let cloudAltOffset = 0;
 
-    if (this.timeOfDay === 'dawn') cloudTint.set('#ffe4cc');
-    if (this.timeOfDay === 'dusk') cloudTint.set('#ffad7a');
-    if (this.timeOfDay === 'night') cloudTint.set('#27344f');
+    // Continuous cloud tint from night -> twilight -> day
+    const nightWeight = Math.max(0, Math.min(1, (-solarElevDeg + 2) / 10));
+    const goldenWeight = Math.max(0, 1 - Math.abs(solarElevDeg - 4) / 11) * (1 - nightWeight * 0.85);
+    if (goldenWeight > 0.01) {
+      cloudTint.lerp(new THREE.Color(isMorning ? '#ffe0c4' : '#ffad7a'), goldenWeight * 0.85);
+    }
+    if (nightWeight > 0.01) {
+      cloudTint.lerp(new THREE.Color('#27344f'), nightWeight);
+    }
 
     switch (this.weather) {
       case 'clear':
@@ -468,10 +634,11 @@ export class EnvironmentManager {
     this.sky.rayleigh.value = base.rayleigh;
     this.sky.mieCoefficient.value = base.mieCoefficient;
     this.sky.mieDirectionalG.value = base.mieDirectionalG;
-
-    const phi = THREE.MathUtils.degToRad(90 - base.sunElevationDeg);
-    const theta = THREE.MathUtils.degToRad(base.sunAzimuthDeg);
-    this.sunVec.setFromSphericalCoords(1, phi, theta);
+    if (!useCurrentSunVec) {
+      const phi = THREE.MathUtils.degToRad(90 - (base.sunElevationDeg ?? 35));
+      const theta = THREE.MathUtils.degToRad(base.sunAzimuthDeg ?? 175);
+      this.sunVec.setFromSphericalCoords(1, phi, theta);
+    }
     this.sky.sunPosition.value.copy(this.sunVec);
 
     // Apply Lights & Fog (balanced natural exposure; avoid over-brightening ground or white paint)
@@ -480,30 +647,28 @@ export class EnvironmentManager {
     this._syncSunLightSplit();
     this.hemiLight.color.set(base.hemiSkyColor);
     this.hemiLight.groundColor.set(base.hemiGroundColor);
-    // Gentle sky-dome ambient lift at twilight keeps PBR normal-mapped terrain readable without brightening daytime white paint
-    const hemiBoost = this.timeOfDay === 'dusk' || this.timeOfDay === 'dawn' ? 1.24 : this.timeOfDay === 'night' ? 1.12 : 1.0;
+    const hemiBoost = 1.0 + goldenWeight * 0.24 + nightWeight * 0.12;
     this.hemiLight.intensity = base.hemiIntensity * hemiBoost * (this.weather === 'rain' ? 0.85 : 1.0);
 
     // Cool sky-bounce fill light opposite sun azimuth creates photographic warm-vs-cool contrast & airiness
     const fillDir = this.sunVec.clone().normalize();
     this.fillLight.position.set(-fillDir.x * 400, Math.max(140, fillDir.y * 260), -fillDir.z * 400);
-    this.fillLight.color.set(
-      this.timeOfDay === 'dusk'
-        ? '#6c92d0'
-        : this.timeOfDay === 'dawn'
-          ? '#7cb0ec'
-          : this.timeOfDay === 'night'
-            ? '#2a457a'
-            : '#8ec0f6',
-    );
-    this.fillLight.intensity =
-      this.timeOfDay === 'night' ? 0.09 : (this.weather === 'rain' ? 0.14 : 0.22);
+    const fillCol = new THREE.Color('#8ec0f6');
+    if (goldenWeight > 0.01) {
+      fillCol.lerp(new THREE.Color(isMorning ? '#7cb0ec' : '#6c92d0'), goldenWeight);
+    }
+    if (nightWeight > 0.01) {
+      fillCol.lerp(new THREE.Color('#2a457a'), nightWeight);
+    }
+    this.fillLight.color.copy(fillCol);
+    const dayFillInt = this.weather === 'rain' ? 0.14 : 0.22;
+    this.fillLight.intensity = dayFillInt * (1 - nightWeight) + 0.09 * nightWeight;
 
     const fogCol = new THREE.Color(base.fogColor);
     if (this.weather === 'overcast' || this.weather === 'rain') {
-      fogCol.lerp(new THREE.Color(this.timeOfDay === 'night' ? 0x101828 : 0x8a9cad), 0.55);
+      fogCol.lerp(new THREE.Color(nightWeight > 0.5 ? 0x101828 : 0x8a9cad), 0.55);
     } else if (this.weather === 'snow') {
-      fogCol.lerp(new THREE.Color(this.timeOfDay === 'night' ? 0x1a2438 : 0xd5e1ed), 0.6);
+      fogCol.lerp(new THREE.Color(nightWeight > 0.5 ? 0x1a2438 : 0xd5e1ed), 0.6);
     }
     this.fog.color.copy(fogCol);
     this.fog.density = base.fogDensity * fogMult;
@@ -514,23 +679,25 @@ export class EnvironmentManager {
     this.aerialUniforms.uFogDensity.value = base.fogDensity * fogMult;
     this.aerialUniforms.uSunDir.value.copy(this.sunVec).normalize();
     this.aerialUniforms.uHeightFalloff.value = 0.00011;
-    if (this.timeOfDay === 'dusk') {
-      this.aerialUniforms.uSunScatterColor.value.set('#ffaa5e');
-      this.aerialUniforms.uAerialStrength.value = this.weather === 'rain' ? 0.35 : 0.92;
-    } else if (this.timeOfDay === 'dawn') {
-      this.aerialUniforms.uSunScatterColor.value.set('#ffd29b');
-      this.aerialUniforms.uAerialStrength.value = this.weather === 'rain' ? 0.35 : 0.78;
-    } else if (this.timeOfDay === 'night') {
-      this.aerialUniforms.uSunScatterColor.value.set('#223456');
-      this.aerialUniforms.uAerialStrength.value = 0.25;
-    } else {
-      this.aerialUniforms.uSunScatterColor.value.set('#fff1d6');
-      this.aerialUniforms.uAerialStrength.value =
-        this.weather === 'overcast' || this.weather === 'rain' ? 0.22 : 0.58;
-    }
 
-    // Generate atmospheric gradient PMREM environment map for aircraft, glass & wet runways
-    this._updateEnvironmentMap(base, sunMult);
+    const scatterCol = new THREE.Color('#fff1d6');
+    if (goldenWeight > 0.01) {
+      scatterCol.lerp(new THREE.Color(isMorning ? '#ffd29b' : '#ffaa5e'), goldenWeight);
+    }
+    if (nightWeight > 0.01) {
+      scatterCol.lerp(new THREE.Color('#223456'), nightWeight);
+    }
+    this.aerialUniforms.uSunScatterColor.value.copy(scatterCol);
+    const baseAerial =
+      this.weather === 'overcast' || this.weather === 'rain'
+        ? 0.26
+        : 0.58 + goldenWeight * (isMorning ? 0.20 : 0.34);
+    this.aerialUniforms.uAerialStrength.value = baseAerial * (1 - nightWeight) + 0.25 * nightWeight;
+
+    // Generate atmospheric gradient PMREM environment map only when needed
+    if (refreshEnvMap) {
+      this._updateEnvironmentMap(base, sunMult);
+    }
 
     // Sync vertical-stabilizer sky-bounce & bottom-up diffuse Tail Logo Floodlights with atmosphere
     const isDimWeather = this.weather === 'overcast' || this.weather === 'rain' || this.weather === 'snow';
@@ -558,19 +725,14 @@ export class EnvironmentManager {
     this.tailLightStrength = tailStrength;
     this.logoLightColor = logoColor;
     this.logoLightStrength = logoStrength;
-    if (this.onTailLightingUpdated) {
+    if (notifyAtmosphere && this.onTailLightingUpdated) {
       this.onTailLightingUpdated(tailColor, tailStrength, logoColor, logoStrength);
     }
 
-    // Stars visibility
-    this.starMat.opacity =
-      this.timeOfDay === 'night' && this.weather === 'clear'
-        ? 0.9
-        : this.timeOfDay === 'night'
-          ? 0.35
-          : this.timeOfDay === 'dawn' || this.timeOfDay === 'dusk'
-            ? 0.12
-            : 0;
+    // Continuous stars visibility (fade smoothly in below +3° solar elevation)
+    const starVis = Math.max(0, Math.min(1, (3.0 - solarElevDeg) / 11.0));
+    const weatherStarScale = this.weather === 'clear' ? 0.92 : 0.35;
+    this.starMat.opacity = starVis * weatherStarScale;
 
     // Volumetric clouds + legacy sprite fallback appearance
     this.volumetricClouds.applyAtmosphere({
@@ -593,7 +755,7 @@ export class EnvironmentManager {
     this.rainSystem.visible = this.weather === 'rain';
     this.snowSystem.visible = this.weather === 'snow';
 
-    if (this.onAtmosphereChanged) {
+    if (notifyAtmosphere && this.onAtmosphereChanged) {
       this.onAtmosphereChanged({
         timeOfDay: this.timeOfDay,
         weather: this.weather,
@@ -601,6 +763,7 @@ export class EnvironmentManager {
         sunColor: this.sunLight.color,
         fogColor: fogCol,
         isNightOrDusk: this.isNightOrDusk(),
+        solarElevationDeg: solarElevDeg,
       });
     }
   }

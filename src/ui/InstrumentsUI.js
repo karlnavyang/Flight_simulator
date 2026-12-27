@@ -1,6 +1,7 @@
 import { FLAP_DETENTS_DEG, computeISA } from '../aircraft/FlightPhysics.js';
 import { computeTakeoffVSpeeds } from '../audio/CockpitVoice.js';
 import { DEG2RAD, M_TO_FT, MS_TO_KT, clamp, dirXZToHeading, normalizeHeadingDeg } from '../world/geo.js';
+import { formatDateTimeWithOffset, formatUtcOffsetLabel } from '../world/SolarTime.js';
 
 const WEATHER_LABELS = {
   clear: '晴天',
@@ -66,6 +67,12 @@ export class InstrumentsUI {
     this.elAirportBadge = document.getElementById('hud-airport-badge');
     this.elScenarioBadge = document.getElementById('hud-scenario-badge');
     this.elCameraBadge = document.getElementById('hud-camera-badge');
+    this.elTzLabel = document.getElementById('tel-tz-label');
+    this.elTimeLocal = document.getElementById('tel-time-local');
+    this.elTimeUtc = document.getElementById('tel-time-utc');
+    this.elSimSlowerBtn = document.getElementById('btn-sim-slower');
+    this.elSimRateBtn = document.getElementById('btn-sim-rate');
+    this.elSimFasterBtn = document.getElementById('btn-sim-faster');
 
     this.elIas = document.getElementById('tel-ias');
     this.elIasKmh = document.getElementById('tel-ias-kmh');
@@ -237,9 +244,12 @@ export class InstrumentsUI {
   }
 
   _bindControls() {
-    // Quick top-left Menu / Camera buttons
+    // Quick top-left Menu / Camera / Sim Rate buttons
     document.getElementById('btn-open-menu')?.addEventListener('click', () => this.callbacks.onOpenMenu());
     document.getElementById('btn-cycle-cam')?.addEventListener('click', () => this.callbacks.onCycleCamera());
+    this.elSimSlowerBtn?.addEventListener('click', () => this.callbacks.onStepSimRate?.(-1));
+    this.elSimRateBtn?.addEventListener('click', () => this.callbacks.onCycleSimRate?.());
+    this.elSimFasterBtn?.addEventListener('click', () => this.callbacks.onStepSimRate?.(1));
     document.getElementById('btn-crash-retry')?.addEventListener('click', () => this.callbacks.onCrashRetry());
     document.getElementById('btn-crash-menu')?.addEventListener('click', () => {
       this.hideCrashReport();
@@ -377,6 +387,10 @@ export class InstrumentsUI {
     landingGuidance = null,
     activeRunwayIndex = 0,
     has3DCockpit = false,
+    simTimeMs = Date.now(),
+    localTzOffsetMin = 480,
+    simRate = 1,
+    solarElevationDeg = null,
   }) {
     const iasMs = physics.iasMs ?? physics.airspeedMs;
     const iasKt = iasMs * MS_TO_KT;
@@ -456,7 +470,30 @@ export class InstrumentsUI {
     this.elBrkVal.className = 'sys-val ' + (physics.brakes ? 'text-danger' : 'text-muted');
 
     const windKt = Math.round((wind?.speedMs || 0) * MS_TO_KT);
-    this.elWeatherVal.textContent = `${TIME_LABELS[timeOfDay] || timeOfDay} · ${WEATHER_LABELS[weather] || weather} · 风 ${String(Math.round(wind?.fromDeg || 0)).padStart(3, '0')}°/${windKt}kt`;
+    const sunTag = solarElevationDeg != null ? ` · 太阳 ${solarElevationDeg >= 0 ? '+' : ''}${Math.round(solarElevationDeg)}°` : '';
+    this.elWeatherVal.textContent = `${TIME_LABELS[timeOfDay] || timeOfDay} · ${WEATHER_LABELS[weather] || weather} · 风 ${String(Math.round(wind?.fromDeg || 0)).padStart(3, '0')}°/${windKt}kt${sunTag}`;
+
+    // Dual aviation clocks (Local timezone at aircraft longitude + GMT/UTC) & Sim Rate display
+    if (this.elTzLabel) {
+      this.elTzLabel.textContent = `当地 ${formatUtcOffsetLabel(localTzOffsetMin)}`;
+    }
+    if (this.elTimeLocal) {
+      this.elTimeLocal.textContent = formatDateTimeWithOffset(simTimeMs, localTzOffsetMin);
+    }
+    if (this.elTimeUtc) {
+      this.elTimeUtc.textContent = formatDateTimeWithOffset(simTimeMs, 0);
+    }
+    if (this.elSimRateBtn) {
+      this.elSimRateBtn.textContent = `${simRate}×`;
+      this.elSimRateBtn.classList.toggle('is-fast', simRate > 1);
+    }
+    if (this.elSimSlowerBtn) {
+      this.elSimSlowerBtn.disabled = simRate <= 1;
+    }
+    if (this.elSimFasterBtn) {
+      this.elSimFasterBtn.disabled = simRate >= 10;
+    }
+
     this.elNpcCount.textContent = `${npcs.length} 架在途/起降`;
 
     // Structural integrity & damage status readout
