@@ -32,11 +32,18 @@ class FlightSimulatorApp {
     this.loadingOverlay = document.getElementById('loading-overlay');
     this.loadingText = document.getElementById('loading-text');
 
-    this.paused = false;
-    this.showCenterHud = false; // Auto-visible in cockpit fallback, toggleable with H
-    this.instrumentsHidden = false; // Effective hidden state for 2D flight instruments
-    this.userInstrumentsHidden = false; // Explicit Shift+H preference outside 3D cockpit
-    this.cockpitInstrumentsOverride = null; // null = auto-hide in 3D cockpit; boolean = manual Shift+H override
+    this.paused = true;
+    this.worldInitialized = false;
+    this.hasStartedFlight = false;
+    this._startingFlight = false;
+    this._loopStarted = false;
+    this._pendingRoadsEnabled = true;
+    this._pendingDamageEnabled = true;
+
+    this.showCenterHud = false; // Auto-visible in cockpit fallback, toggleable with Shift+H
+    this.instrumentsHidden = false; // Effective hidden state for 2D flight instruments (toggleable with H)
+    this.userInstrumentsHidden = false; // Explicit H preference outside 3D cockpit
+    this.cockpitInstrumentsOverride = null; // null = auto-hide in 3D cockpit; boolean = manual H override
     this.elapsed = 0;
 
     // Active flight configuration
@@ -63,85 +70,39 @@ class FlightSimulatorApp {
     this.cockpitVoice = new CockpitVoice(this.audio);
     this.audioInitialized = false;
 
-    this._initThree();
+    this._initCoreAndUI();
   }
 
-  _initThree() {
-    this.scene = new THREE.Scene();
-
-    this.camera = new THREE.PerspectiveCamera(
-      60,
-      window.innerWidth / window.innerHeight,
-      0.8,
-      440000,
-    );
-
+  /** Lightweight startup init: UI, metadata loaders, and input listeners only (NO 3D renderer yet). */
+  _initCoreAndUI() {
     this.quality = getQualityPreset(this.config.qualityPreset);
 
-    this.renderer = new THREE.WebGPURenderer({
-      antialias: true,
-      logarithmicDepthBuffer: true,
-      powerPreference: 'high-performance',
-    });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality.pixelRatioCap || 1.5));
-    this.renderer.setSize(window.innerWidth, window.innerHeight);
-    this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.6;
-    this.container.appendChild(this.renderer.domElement);
-
-    this.postPipeline = new PostProcessingPipeline(this.renderer, this.scene, this.camera, this.quality);
+    this.scene = null;
+    this.camera = null;
+    this.renderer = null;
+    this.postPipeline = null;
+    this.environment = null;
+    this.terrain = null;
+    this.waterLayer = null;
+    this.roadNetwork = null;
+    this.airportBuilder = null;
+    this.cockpit3D = null;
+    this.npcTraffic = null;
+    this.damageEffects = null;
+    this.approachPathVisual = null;
+    this.cameraCtrl = null;
 
     this.hud = new FlightHUD(this.hudCanvas);
     this.hud.resize(window.innerWidth, window.innerHeight);
 
-    this.environment = new EnvironmentManager(this.scene, this.renderer, this.quality);
-    const aerialUniforms = this.environment.aerialUniforms;
-
     this.projection = new LocalProjection();
-    this.terrain = new TerrainManager(this.scene, this.projection, {
-      quality: this.quality,
-      aerialUniforms,
-      volumetricClouds: this.environment.volumetricClouds,
-    });
-
-    this.waterLayer = new WaterLayer(this.scene);
-    this.waterLayer.setEnabled(this.quality.enableWater);
-
-    this.roadNetwork = new RoadNetworkManager(this.scene, this.projection);
-    this.roadNetwork.setAerialUniforms(aerialUniforms);
-    this.airportBuilder = new AirportBuilder(this.scene);
-    this.airportBuilder.setAerialUniforms(aerialUniforms);
-    this.airportBuilder.applyQuality(this.quality);
     this.modelLoader = new AircraftModelLoader();
-    this.cockpit3D = new Cockpit3DManager(this.scene);
-    this.cockpit3D.ensureLoaded('B787').catch(() => {});
-    this.npcTraffic = new NpcTrafficManager(this.scene, this.modelLoader);
-    this.damageEffects = new DamageEffectsManager(this.scene);
     this.landingGuidance = new LandingGuidanceEngine();
-    this.approachPathVisual = new ApproachPathVisual(this.scene);
     this._lastGuidance = null;
     this._crashModalTimer = null;
     this.destRunwaysLocal = [];
     this.destAirport = null;
     this.destBaseElevM = null;
-    this.environment.onEnvMapUpdated = (envMap) => {
-      this.modelLoader.setEnvironmentMap(envMap, [this.playerMesh, this.npcTraffic.group]);
-      this.cockpit3D.setEnvironmentMap(envMap);
-      this.airportBuilder.setEnvironmentMap(envMap);
-    };
-    this.environment.onTailLightingUpdated = (color, strength, logoColor, logoStrength) => {
-      this.modelLoader.setTailLighting(color, strength, logoColor, logoStrength);
-    };
-    this.environment.onAtmosphereChanged = (atmosphere) => {
-      const { timeOfDay, weather } = atmosphere;
-      this.postPipeline.setAtmosphere(timeOfDay, weather);
-      this.waterLayer.syncAtmosphere(this.environment);
-      this.terrain.syncAtmosphere(this.environment);
-      this.airportBuilder.setAtmosphere(atmosphere);
-    };
-    this.cameraCtrl = new CameraController(this.camera, this.renderer.domElement);
 
     this.playerMesh = null;
     this.physics = null;
@@ -280,26 +241,37 @@ class FlightSimulatorApp {
     this.menuUI = new MenuUI({
       onTimeChange: (tod) => {
         this.config.timeOfDay = tod;
+        if (!this.worldInitialized) return;
         this.environment.setTimeOfDay(tod);
         this.roadNetwork?.update(0, this.physics?.position, tod, this.terrain);
       },
       onWeatherChange: (w) => {
         this.config.weather = w;
+        if (!this.worldInitialized) return;
         this.environment.setWeather(w);
       },
       onCameraChange: (cam) => {
         this.config.cameraMode = cam;
+        if (!this.worldInitialized) return;
         this.cameraCtrl.setMode(cam);
         this.cockpitInstrumentsOverride = null;
         this._syncInstrumentsVisibility();
       },
       onQualityChange: (qualityId) => {
+        if (!this.worldInitialized) {
+          const preset = getQualityPreset(qualityId);
+          this.config.qualityPreset = preset.id;
+          this.quality = preset;
+          saveQualityId(preset.id);
+          return;
+        }
         this.setQualityPreset(qualityId);
       },
       onAircraftChange: async (aircraftId, useNoLogo, liveryId) => {
         this.config.aircraftId = aircraftId;
         this.config.useNoLogo = Boolean(useNoLogo);
         if (liveryId) this.config.liveryId = liveryId;
+        if (!this.worldInitialized) return;
         await this.swapAircraftLive(aircraftId, this.config.useNoLogo, this.config.liveryId);
         this._syncInstrumentsVisibility();
       },
@@ -307,6 +279,7 @@ class FlightSimulatorApp {
         this.config.aircraftId = aircraftId;
         this.config.useNoLogo = false;
         this.config.liveryId = liveryId;
+        if (!this.worldInitialized) return;
         await this.swapAircraftLive(aircraftId, false, liveryId);
         this._syncInstrumentsVisibility();
       },
@@ -318,6 +291,10 @@ class FlightSimulatorApp {
         this.missionPlanner?.setApproachType(approachType);
       },
       onApplyFlightSetup: async (newState) => {
+        if (!this.hasStartedFlight) {
+          await this._startInitialFlight(newState);
+          return;
+        }
         const activeTab = document.querySelector('.menu-tab-btn.active')?.dataset?.tab;
         const shouldSyncMission = Boolean(
           this.missionPlanner && (this.missionPlanner.hasPendingChanges || activeTab === 'mission'),
@@ -337,6 +314,10 @@ class FlightSimulatorApp {
         }
       },
       onResume: () => {
+        if (!this.hasStartedFlight) {
+          this._startInitialFlight({ ...this.menuUI.state });
+          return;
+        }
         this.paused = false;
         this._syncPendingMissionOnMenuClose();
       },
@@ -346,37 +327,47 @@ class FlightSimulatorApp {
       onToggleLandingAid: (checked) => {
         this.landingGuidance.enabled = Boolean(checked);
         this.menuUI.syncLandingAidOptions(this.landingGuidance.enabled, this.landingGuidance.show3DPath);
-        this.instrumentsUI.showToast(
-          this.landingGuidance.enabled ? '已开启 ILS 仪表降落与五边路线辅助' : '已关闭仪表降落辅助',
-          1800,
-        );
+        if (this.hasStartedFlight) {
+          this.instrumentsUI.showToast(
+            this.landingGuidance.enabled ? '已开启 ILS 仪表降落与五边路线辅助' : '已关闭仪表降落辅助',
+            1800,
+          );
+        }
       },
       onToggleLanding3D: (checked) => {
         this.landingGuidance.show3DPath = Boolean(checked);
         this.menuUI.syncLandingAidOptions(this.landingGuidance.enabled, this.landingGuidance.show3DPath);
-        this.instrumentsUI.showToast(
-          this.landingGuidance.show3DPath ? '已开启 3D 五边天路航线与空中门框' : '已隐藏 3D 天路航线',
-          1800,
-        );
+        if (this.hasStartedFlight) {
+          this.instrumentsUI.showToast(
+            this.landingGuidance.show3DPath ? '已开启 3D 五边天路航线与空中门框' : '已隐藏 3D 天路航线',
+            1800,
+          );
+        }
       },
       onToggleNpcLabels: (checked) => {
         this.instrumentsUI.showNpcTags = checked;
       },
       onToggleRoads: (enabled) => {
+        this._pendingRoadsEnabled = Boolean(enabled);
         this.roadNetwork?.setEnabled(enabled);
-        this.instrumentsUI.showToast(enabled ? '已开启 3D 公路网与实时车流' : '已隐藏 3D 公路网', 1800);
+        if (this.hasStartedFlight) {
+          this.instrumentsUI.showToast(enabled ? '已开启 3D 公路网与实时车流' : '已隐藏 3D 公路网', 1800);
+        }
       },
       onToggleDamage: (enabled) => {
+        this._pendingDamageEnabled = Boolean(enabled);
         if (this.physics) {
           this.physics.damageEnabled = enabled;
           if (!enabled && this.physics.damage.crashed) {
             this.instrumentsUI.hideCrashReport();
             this.deployFlight(false);
           }
-          this.instrumentsUI.showToast(
-            enabled ? '已开启真实受损与坠毁物理模式' : '已关闭受损坠毁（自由无敌练习模式）',
-            2200,
-          );
+          if (this.hasStartedFlight) {
+            this.instrumentsUI.showToast(
+              enabled ? '已开启真实受损与坠毁物理模式' : '已关闭受损坠毁（自由无敌练习模式）',
+              2200,
+            );
+          }
         }
       },
       onToggleMute: (muted) => {
@@ -385,16 +376,23 @@ class FlightSimulatorApp {
       },
       onToggleVoiceCallouts: (enabled) => {
         this.cockpitVoice.setEnabled(enabled);
-        this.instrumentsUI.showToast(
-          enabled ? '已开启驾驶舱语音与航电告警提示' : '已关闭驾驶舱语音提示',
-          1800,
-        );
+        if (this.hasStartedFlight) {
+          this.instrumentsUI.showToast(
+            enabled ? '已开启驾驶舱语音与航电告警提示' : '已关闭驾驶舱语音提示',
+            1800,
+          );
+        }
       },
       onTabChange: (tab) => {
         if (tab === 'mission' && this.missionPlanner) {
-          if (this.physics) {
+          if (this.physics && this.hasStartedFlight) {
             const ll = this.projection.xzToLatLon(this.physics.position.x, this.physics.position.z);
             this.missionPlanner.updatePlayerPosition(ll.lat, ll.lon, this.physics.headingDeg);
+          } else {
+            const depAp = this.airports.find((a) => a.icao === this.menuUI?.state?.airportIcao) || this.airports[0];
+            if (depAp) {
+              this.missionPlanner.updatePlayerPosition(depAp.lat, depAp.lon, depAp.runways?.[0]?.headingDeg || 0);
+            }
           }
           requestAnimationFrame(() => this.missionPlanner.onTabShown());
         }
@@ -402,10 +400,17 @@ class FlightSimulatorApp {
     });
 
     this.missionPlanner = new MissionPlannerUI({
+      onMissionChange: (summaryText) => {
+        this.menuUI?.updateDispatchSummary(summaryText);
+      },
       onApproachTypeChange: (approachType) => {
         this.menuUI?.syncApproachType(approachType);
       },
       onApplyMission: async (plan) => {
+        if (!this.hasStartedFlight) {
+          await this._startInitialFlight({ ...this.menuUI.state }, plan);
+          return;
+        }
         this.menuUI.close();
         this.paused = false;
         if (plan?.approachType) {
@@ -470,24 +475,16 @@ class FlightSimulatorApp {
     this._bindEvents();
   }
 
+  /**
+   * Stage 1 startup: loads only lightweight airport & aircraft JSON metadata and opens
+   * the Pre-Flight Mission Setup screen immediately without spinning up the 3D engine.
+   */
   async init() {
     try {
-      this._setLoading('正在初始化 WebGPU 渲染管线...');
-      await this.renderer.init();
-
-      const isWebGPU = Boolean(this.renderer.backend?.isWebGPUBackend);
-      const backendName = isWebGPU ? 'WebGPU' : 'WebGL2 (Fallback)';
-      console.info('[Renderer] Active backend:', backendName);
-      window.__RENDERER_INFO__ = { backend: backendName, isWebGPU };
-
-      this.postPipeline.init();
-      this.terrain.applyQuality(this.quality, this.renderer);
-
-      this._setLoading('正在加载华北、山东及川藏滇商业机场、天空与机型参数...');
+      this._setLoading('正在加载全球机场目录与机型配置...');
       const [airports, specs] = await Promise.all([
         loadBeijingHebeiAirports(),
         this.modelLoader.loadSpecs(),
-        this.environment.init(),
       ]);
       this.airports = airports;
       const specList = Object.values(specs);
@@ -497,61 +494,206 @@ class FlightSimulatorApp {
       const initSpec = this.modelLoader.getSpec(this.config.aircraftId);
       this.missionPlanner.initData(this.airports, initAp, initSpec?.physics?.cruiseSpeedMs || 240);
 
-      // Initialize physics with default aircraft
-      this.physics = new FlightPhysics(this.modelLoader.getSpec(this.config.aircraftId));
-      this.physics.onTouchdown = (fpm) => {
-        this.audio.playTouchdown(fpm);
-        const windNow = this.environment.getWind(this.physics.altitudeM);
-        this.damageEffects.emitTouchdownSmoke(this.playerMesh, windNow, fpm);
-        const absFpm = Math.abs(fpm);
-        const grade = absFpm < 180 ? '轻柔接地 (Butter!)' : absFpm < 400 ? '标准接地' : '重着陆注意';
-        this.instrumentsUI.showToast(`主轮接地 · 下降率 ${fpm} fpm · ${grade}`, 4000);
-      };
-      this.physics.onGearTransit = () => {
-        this.audio.playGearTransit();
-      };
-      this.physics.onDamage = ({ severity, message, sparks, shake }) => {
-        if (shake) this.cameraCtrl.addShake(shake);
-        if (sparks && this.playerMesh) {
-          this.damageEffects.emitSparks(this.physics.position, this.physics.velocity, severity === 'heavy' ? 18 : 8);
-        }
-        if (severity === 'heavy' && this.audioInitialized) {
-          this.audio.playTouchdown(this.physics.lastTouchdownFpm ?? -650);
-        }
-        const now = performance.now();
-        if (message && (!this._lastDmgToast || now - this._lastDmgToast > 1800)) {
-          this._lastDmgToast = now;
-          this.instrumentsUI.showToast(`⚠ 机体受损：${message}`, 3200);
-        }
-      };
-      this.physics.onCrash = (report) => {
-        this.cockpitVoice.stopAllSpeech();
-        const spec = this.modelLoader.getSpec(this.config.aircraftId);
-        const scale = (spec?.geometry?.targetWingspanMeters || 45) / 48;
-        this.cameraCtrl.addShake(1.4);
-        this.damageEffects.triggerCrashExplosion(this.physics.position, this.physics.velocity, scale);
-        this._playCrashSound();
-        // Switch from cockpit to Orbit view on crash so the player can witness the crash wreckage!
-        if (this.config.cameraMode === 'cockpit') {
-          this.config.cameraMode = 'orbit';
-          this.cameraCtrl.setMode('orbit');
-          this.menuUI.syncCamera('orbit');
-          this.cockpitInstrumentsOverride = null;
-          this._syncInstrumentsVisibility();
-        }
-        clearTimeout(this._crashModalTimer);
-        this._crashModalTimer = setTimeout(() => {
-          if (this.physics?.damage?.crashed) {
-            this.instrumentsUI.showCrashReport(report);
-          }
-        }, 1250);
-      };
+      // Present pre-flight setup (Airline, Aircraft, Airport, Flight Mission) before loading 3D world
+      this.paused = true;
+      this.menuUI.setLaunchMode(true);
+      this.missionPlanner.setLaunchMode(true);
+      this.menuUI.updateDispatchSummary(this.missionPlanner.getMissionSummaryText());
+      this._hideLoading();
+      this.menuUI.open('options');
+    } catch (err) {
+      console.error('Simulator pre-flight init failed:', err);
+      this._setLoading(`初始化失败: ${err.message}`);
+    }
+  }
 
+  /**
+   * Stage 2 lazy init: builds the WebGPU/WebGL2 renderer, scene, terrain, airport builder,
+   * volumetric sky, 3D cockpit manager, NPC traffic, and flight physics on first launch.
+   */
+  async _ensureWorldInitialized() {
+    if (this.worldInitialized) return;
+
+    this._setLoading('正在初始化 WebGPU 渲染管线...');
+    this.quality = getQualityPreset(this.config.qualityPreset);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(
+      60,
+      window.innerWidth / window.innerHeight,
+      0.8,
+      440000,
+    );
+
+    this.renderer = new THREE.WebGPURenderer({
+      antialias: true,
+      logarithmicDepthBuffer: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality.pixelRatioCap || 1.5));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 0.6;
+    this.container.appendChild(this.renderer.domElement);
+
+    this.postPipeline = new PostProcessingPipeline(this.renderer, this.scene, this.camera, this.quality);
+    this.environment = new EnvironmentManager(this.scene, this.renderer, this.quality);
+    const aerialUniforms = this.environment.aerialUniforms;
+
+    this.terrain = new TerrainManager(this.scene, this.projection, {
+      quality: this.quality,
+      aerialUniforms,
+      volumetricClouds: this.environment.volumetricClouds,
+    });
+
+    this.waterLayer = new WaterLayer(this.scene);
+    this.waterLayer.setEnabled(this.quality.enableWater);
+
+    this.roadNetwork = new RoadNetworkManager(this.scene, this.projection);
+    this.roadNetwork.setAerialUniforms(aerialUniforms);
+    this.roadNetwork.setEnabled(this._pendingRoadsEnabled);
+
+    this.airportBuilder = new AirportBuilder(this.scene);
+    this.airportBuilder.setAerialUniforms(aerialUniforms);
+    this.airportBuilder.applyQuality(this.quality);
+
+    this.cockpit3D = new Cockpit3DManager(this.scene);
+    this.cockpit3D.ensureLoaded('B787').catch(() => {});
+    this.npcTraffic = new NpcTrafficManager(this.scene, this.modelLoader);
+    this.damageEffects = new DamageEffectsManager(this.scene);
+    this.approachPathVisual = new ApproachPathVisual(this.scene);
+
+    this.environment.onEnvMapUpdated = (envMap) => {
+      this.modelLoader.setEnvironmentMap(envMap, [this.playerMesh, this.npcTraffic.group]);
+      this.cockpit3D.setEnvironmentMap(envMap);
+      this.airportBuilder.setEnvironmentMap(envMap);
+    };
+    this.environment.onTailLightingUpdated = (color, strength, logoColor, logoStrength) => {
+      this.modelLoader.setTailLighting(color, strength, logoColor, logoStrength);
+    };
+    this.environment.onAtmosphereChanged = (atmosphere) => {
+      const { timeOfDay, weather } = atmosphere;
+      this.postPipeline.setAtmosphere(timeOfDay, weather);
+      this.waterLayer.syncAtmosphere(this.environment);
+      this.terrain.syncAtmosphere(this.environment);
+      this.airportBuilder.setAtmosphere(atmosphere);
+    };
+    this.cameraCtrl = new CameraController(this.camera, this.renderer.domElement);
+
+    await this.renderer.init();
+
+    const isWebGPU = Boolean(this.renderer.backend?.isWebGPUBackend);
+    const backendName = isWebGPU ? 'WebGPU' : 'WebGL2 (Fallback)';
+    console.info('[Renderer] Active backend:', backendName);
+    window.__RENDERER_INFO__ = { backend: backendName, isWebGPU };
+
+    this.postPipeline.init();
+    this.terrain.applyQuality(this.quality, this.renderer);
+
+    this._setLoading('正在初始化大气光照与物理飞行引擎...');
+    await this.environment.init();
+
+    // Initialize physics with selected aircraft
+    this.physics = new FlightPhysics(this.modelLoader.getSpec(this.config.aircraftId));
+    this.physics.damageEnabled = this._pendingDamageEnabled;
+    this.physics.onTouchdown = (fpm) => {
+      this.audio.playTouchdown(fpm);
+      const windNow = this.environment.getWind(this.physics.altitudeM);
+      this.damageEffects.emitTouchdownSmoke(this.playerMesh, windNow, fpm);
+      const absFpm = Math.abs(fpm);
+      const grade = absFpm < 180 ? '轻柔接地 (Butter!)' : absFpm < 400 ? '标准接地' : '重着陆注意';
+      this.instrumentsUI.showToast(`主轮接地 · 下降率 ${fpm} fpm · ${grade}`, 4000);
+    };
+    this.physics.onGearTransit = () => {
+      this.audio.playGearTransit();
+    };
+    this.physics.onDamage = ({ severity, message, sparks, shake }) => {
+      if (shake) this.cameraCtrl.addShake(shake);
+      if (sparks && this.playerMesh) {
+        this.damageEffects.emitSparks(this.physics.position, this.physics.velocity, severity === 'heavy' ? 18 : 8);
+      }
+      if (severity === 'heavy' && this.audioInitialized) {
+        this.audio.playTouchdown(this.physics.lastTouchdownFpm ?? -650);
+      }
+      const now = performance.now();
+      if (message && (!this._lastDmgToast || now - this._lastDmgToast > 1800)) {
+        this._lastDmgToast = now;
+        this.instrumentsUI.showToast(`⚠ 机体受损：${message}`, 3200);
+      }
+    };
+    this.physics.onCrash = (report) => {
+      this.cockpitVoice.stopAllSpeech();
+      const spec = this.modelLoader.getSpec(this.config.aircraftId);
+      const scale = (spec?.geometry?.targetWingspanMeters || 45) / 48;
+      this.cameraCtrl.addShake(1.4);
+      this.damageEffects.triggerCrashExplosion(this.physics.position, this.physics.velocity, scale);
+      this._playCrashSound();
+      // Switch from cockpit to Orbit view on crash so the player can witness the crash wreckage!
+      if (this.config.cameraMode === 'cockpit') {
+        this.config.cameraMode = 'orbit';
+        this.cameraCtrl.setMode('orbit');
+        this.menuUI.syncCamera('orbit');
+        this.cockpitInstrumentsOverride = null;
+        this._syncInstrumentsVisibility();
+      }
+      clearTimeout(this._crashModalTimer);
+      this._crashModalTimer = setTimeout(() => {
+        if (this.physics?.damage?.crashed) {
+          this.instrumentsUI.showCrashReport(report);
+        }
+      }, 1250);
+    };
+
+    this.worldInitialized = true;
+  }
+
+  /** Transitions from Pre-Flight Setup into the live 3D simulation for the first time. */
+  async _startInitialFlight(newState, explicitPlan = null) {
+    if (this._startingFlight) return;
+    this._startingFlight = true;
+    try {
+      const mergedState = { ...this.config, ...(newState || {}) };
+      const activeTab = document.querySelector('.menu-tab-btn.active')?.dataset?.tab;
+      const shouldUseMission = Boolean(
+        explicitPlan ||
+          (this.missionPlanner && (this.missionPlanner.hasPendingChanges || activeTab === 'mission')),
+      );
+      let chosenPlan = explicitPlan;
+      if (!chosenPlan && shouldUseMission && this.missionPlanner) {
+        chosenPlan = this.missionPlanner.getFlightPlan();
+      }
+      if (chosenPlan) {
+        this.activeFlightPlan = chosenPlan;
+        this.missionPlanner?.markApplied();
+        if (chosenPlan.approachType) {
+          mergedState.approachType = chosenPlan.approachType;
+          this.menuUI?.syncApproachType(chosenPlan.approachType);
+        }
+      }
+
+      Object.assign(this.config, mergedState);
+      this.menuUI.close();
+
+      await this._ensureWorldInitialized();
       await this.deployFlight(true);
+
+      this.hasStartedFlight = true;
+      this.paused = false;
+      document.body.classList.remove('pre-flight');
+      this.menuUI.setLaunchMode(false);
+      this.missionPlanner.setLaunchMode(false);
+      if (chosenPlan && this.flightPlanLocal) {
+        this.mapNavModal?.onFlightPlanUpdated(this.flightPlanLocal, this.activeFlightPlan);
+      }
       this._hideLoading();
 
-      this._lastTime = performance.now();
-      this._loop();
+      if (!this._loopStarted) {
+        this._loopStarted = true;
+        this._lastTime = performance.now();
+        this._loop();
+      }
     } catch (err) {
       console.error('Simulator init failed:', err);
       const isNoGpuCtx =
@@ -561,6 +703,8 @@ class FlightSimulatorApp {
         ? '（浏览器未能创建 WebGPU/WebGL2 上下文：请关闭多余 3D 标签页、刷新页面，或检查浏览器硬件加速是否开启）'
         : '';
       this._setLoading(`初始化失败: ${err.message}${hint}`);
+    } finally {
+      this._startingFlight = false;
     }
   }
 
@@ -1146,6 +1290,12 @@ class FlightSimulatorApp {
   }
 
   toggleMenu() {
+    if (this._startingFlight) return;
+    if (!this.hasStartedFlight) {
+      // Pressing ESC on the initial pre-flight screen exits setup and launches the 3D simulation
+      this._startInitialFlight({ ...this.menuUI.state });
+      return;
+    }
     if (this.mapNavModal?.isOpen()) {
       this.mapNavModal.close();
     }
@@ -1167,7 +1317,7 @@ class FlightSimulatorApp {
   }
 
   _toggleMapNavModal() {
-    if (this.menuUI?.isOpen) return;
+    if (!this.hasStartedFlight || this.menuUI?.isOpen) return;
     const opened = this.mapNavModal?.toggle();
     this.instrumentsUI.showToast(
       opened ? '已打开地图与机载导航视图（Ctrl+M 关闭）' : '已关闭地图与机载导航视图',
@@ -1400,8 +1550,8 @@ class FlightSimulatorApp {
     this.cockpitInstrumentsOverride = null;
     this._syncInstrumentsVisibility();
     const names = { chase: '尾随视角', orbit: '环绕视角', cockpit: '驾驶舱视角' };
-    const extra = next === 'cockpit' && this.cockpit3D.hasCockpit(this.config.aircraftId)
-      ? `（${this.cockpit3D.getActiveSeatLabel()} · Shift+C 切机位 · Shift+H 显隐2D仪表）`
+    const extra = next === 'cockpit' && this.cockpit3D?.hasCockpit(this.config.aircraftId)
+      ? `（${this.cockpit3D.getActiveSeatLabel()} · Shift+C 切机位 · H 显隐仪表盘）`
       : '';
     this.instrumentsUI.showToast(`视角已切换：${names[next]}${extra}`, 2600);
   }
@@ -1427,17 +1577,22 @@ class FlightSimulatorApp {
     }
     this._syncInstrumentsVisibility();
     this.instrumentsUI.showToast(
-      this.instrumentsHidden ? '已隐藏 2D 飞行仪表盘（按 Shift+H 恢复显示）' : '已恢复显示 2D 飞行仪表盘',
+      this.instrumentsHidden ? '已隐藏飞行仪表盘（按 H 恢复显示）' : '已恢复显示飞行仪表盘',
       1800,
     );
   }
 
   _bindEvents() {
     window.addEventListener('resize', () => {
-      this.camera.aspect = window.innerWidth / window.innerHeight;
-      this.camera.updateProjectionMatrix();
-      this.postPipeline.resize(window.innerWidth, window.innerHeight);
       this.hud.resize(window.innerWidth, window.innerHeight);
+      if (this.worldInitialized && this.camera && this.postPipeline) {
+        this.camera.aspect = window.innerWidth / window.innerHeight;
+        this.camera.updateProjectionMatrix();
+        this.postPipeline.resize(window.innerWidth, window.innerHeight);
+      }
+      if (this.menuUI?.isOpen && document.querySelector('.menu-tab-btn.active')?.dataset?.tab === 'mission') {
+        this.missionPlanner?.onTabShown();
+      }
     });
 
     // Unlock Web Audio on first user interaction
@@ -1460,6 +1615,7 @@ class FlightSimulatorApp {
       }
       if (e.code === 'Escape') {
         e.preventDefault();
+        if (this._startingFlight) return;
         if (this.mapNavModal?.isOpen()) {
           this.mapNavModal.close();
           return;
@@ -1467,15 +1623,22 @@ class FlightSimulatorApp {
         this.toggleMenu();
         return;
       }
-      if (this.paused || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+      if (this.paused || !this.hasStartedFlight || tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
 
-      // Shift+H: one-key hide/show all flight instruments (excluding Landing Aid & Map/Nav modal)
+      // Shift+H: toggle optional center green aviation HUD overlay
       if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && e.code === 'KeyH') {
         e.preventDefault();
         // Release held Shift from throttle-up key set so Shift+H doesn't nudge throttle
         this.keys.delete('ShiftLeft');
         this.keys.delete('ShiftRight');
-        if (!e.repeat) this._toggleInstrumentsHidden();
+        if (!e.repeat) {
+          this.showCenterHud = !this.showCenterHud;
+          if (this.instrumentsHidden) {
+            this.instrumentsUI.showToast('仪表盘当前已隐藏（按 H 恢复显示）', 1800);
+          } else {
+            this.instrumentsUI.showToast(this.showCenterHud ? '平视显示器 HUD 开启' : '平视显示器 HUD 关闭', 1500);
+          }
+        }
         return;
       }
 
@@ -1484,7 +1647,7 @@ class FlightSimulatorApp {
         e.preventDefault();
         this.keys.delete('ShiftLeft');
         this.keys.delete('ShiftRight');
-        if (!e.repeat && this.config.cameraMode === 'cockpit' && this.cockpit3D.hasCockpit(this.config.aircraftId)) {
+        if (!e.repeat && this.config.cameraMode === 'cockpit' && this.cockpit3D?.hasCockpit(this.config.aircraftId)) {
           this.cockpit3D.toggleSeatMode();
           this.cameraCtrl.cockpitLookYaw = 0;
           this.cameraCtrl.cockpitLookPitch = 0;
@@ -1526,11 +1689,8 @@ class FlightSimulatorApp {
           this.cycleCamera();
           break;
         case 'KeyH':
-          this.showCenterHud = !this.showCenterHud;
-          if (this.instrumentsHidden) {
-            this.instrumentsUI.showToast('仪表盘当前已隐藏（按 Shift+H 恢复显示）', 1800);
-          } else {
-            this.instrumentsUI.showToast(this.showCenterHud ? '平视显示器 HUD 开启' : '平视显示器 HUD 关闭', 1500);
+          if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+            this._toggleInstrumentsHidden();
           }
           break;
         case 'KeyL':

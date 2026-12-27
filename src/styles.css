@@ -148,7 +148,19 @@ kbd {
   transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s ease;
 }
 
-/* One-key instrument hide mode (Shift+H): hides all flight instrument panels & HUD,
+/* Pre-flight launch state: hide 3D HUD & instrument shells until the player starts flying */
+body.pre-flight #telemetry-panel,
+body.pre-flight #instrument-deck,
+body.pre-flight #center-hud-canvas,
+body.pre-flight .top-right-dock,
+body.pre-flight #npc-label-layer,
+body.pre-flight #cockpit-frame {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+/* One-key instrument hide mode (H): hides all flight instrument panels & HUD,
    keeping Landing Aid (#landing-aid-panel / #top-right-dock) and Map & Nav modal (#map-nav-overlay) intact */
 body.instruments-hidden #telemetry-panel {
   opacity: 0;
@@ -1127,6 +1139,69 @@ body.instruments-hidden #center-hud-canvas {
 }
 #esc-menu-overlay.open {
   display: flex;
+}
+#esc-menu-overlay.launch-mode {
+  background: radial-gradient(ellipse at 20% 0%, rgba(14, 116, 144, 0.28), rgba(3, 8, 18, 0.98) 65%);
+}
+#esc-menu-overlay.launch-mode .menu-modal {
+  background: rgba(6, 12, 24, 0.92);
+}
+#esc-menu-overlay.launch-mode #btn-menu-resume {
+  display: none;
+}
+
+.menu-dispatch-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 8px 24px;
+  background: rgba(8, 16, 32, 0.88);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.16);
+  flex-shrink: 0;
+}
+.dispatch-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 11px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  background: rgba(15, 23, 42, 0.72);
+  color: #e2e8f0;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.dispatch-pill:hover {
+  border-color: rgba(56, 189, 248, 0.65);
+  background: rgba(14, 116, 144, 0.22);
+}
+.dispatch-pill.is-active-tab {
+  border-color: rgba(56, 189, 248, 0.7);
+  background: rgba(14, 116, 144, 0.18);
+}
+.dp-lbl {
+  font-size: 10px;
+  letter-spacing: 0.4px;
+  color: #7dd3fc;
+  font-weight: 600;
+}
+.dp-val {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f8fafc;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 960px) {
+  .menu-dispatch-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding: 8px 14px;
+  }
 }
 
 .menu-modal {

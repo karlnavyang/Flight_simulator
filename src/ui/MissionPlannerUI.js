@@ -123,6 +123,24 @@ export class MissionPlannerUI {
     this.elSummaryCount = document.getElementById('mission-wpt-count');
     this.elHintBar = document.getElementById('mission-map-hint');
     this.elApproachDesc = document.getElementById('mission-approach-desc');
+    this.elApplyBtn = document.getElementById('btn-mission-apply');
+  }
+
+  setLaunchMode(isLaunch) {
+    if (this.elApplyBtn) {
+      this.elApplyBtn.textContent = isLaunch ? '确认飞行任务并开始飞行' : '应用飞行任务并同步至导航';
+    }
+  }
+
+  getMissionSummaryText() {
+    const plan = this.getFlightPlan();
+    const appShort = plan.approachMeta?.short || '五边直飞 ILS';
+    const wptTxt = this.waypoints.length > 0 ? ` (${this.waypoints.length}路点)` : '';
+    if (this.mode === 'transfer' && plan.destination) {
+      const depCode = this.departureAirport?.icao || '---';
+      return `转场 ${depCode}→${plan.destination.icao}${wptTxt} · ${appShort}`;
+    }
+    return `自由飞行${wptTxt} · ${appShort}`;
   }
 
   initData(airports, departureAirport, cruiseSpeedMs = 240) {
@@ -672,6 +690,7 @@ export class MissionPlannerUI {
     if (this.elSummaryCount) {
       this.elSummaryCount.textContent = `${this.waypoints.length} 个自定义路点`;
     }
+    this.callbacks.onMissionChange?.(this.getMissionSummaryText());
   }
 
   render() {

@@ -107,6 +107,8 @@ export class MenuUI {
   constructor(callbacks) {
     this.callbacks = callbacks;
     this.isOpen = false;
+    this.launchMode = false;
+    this._missionSummaryText = '';
     this.airports = [];
     this.aircraftSpecs = [];
 
@@ -181,6 +183,12 @@ export class MenuUI {
     this.elSelectedPath = document.getElementById('ap-selected-path');
     this.elSelectedMeta = document.getElementById('ap-selected-meta');
     this.elLocateBtn = document.getElementById('btn-ap-locate-selected');
+    this.elFooterTip = document.getElementById('menu-footer-tip');
+    this.elApplyBtn = document.getElementById('btn-menu-apply');
+    this.elDispAirline = document.getElementById('disp-airline');
+    this.elDispAircraft = document.getElementById('disp-aircraft');
+    this.elDispAirport = document.getElementById('disp-airport');
+    this.elDispMission = document.getElementById('disp-mission');
 
     this._bindEvents();
   }
@@ -211,14 +219,83 @@ export class MenuUI {
     this._renderSelectedSummary();
     this._renderRunwayOptions();
     this._syncButtonSelections();
+    this.updateDispatchSummary();
   }
 
-  open() {
+  setLaunchMode(isLaunch) {
+    this.launchMode = Boolean(isLaunch);
+    this.elOverlay?.classList.toggle('launch-mode', this.launchMode);
+    if (this.elFooterTip) {
+      this.elFooterTip.textContent = this.launchMode
+        ? '请先选择航空公司、机型、机场与飞行任务，确认后点击“开始飞行”加载 3D 场景（按 ESC 也可直接进入）。'
+        : '时间、天气与视角点击即刻生效；切换场景/机场/机型请点击“应用并开始飞行”。';
+    }
+    if (this.elApplyBtn) {
+      this.elApplyBtn.textContent = this.launchMode ? '开始飞行 · 加载 3D 场景' : '应用并开始飞行';
+    }
+  }
+
+  switchTab(tab) {
+    if (!tab) return;
+    document.querySelectorAll('.menu-tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+    document.querySelectorAll('.menu-page').forEach((p) => p.classList.toggle('active', p.id === `menu-page-${tab}`));
+    document.querySelectorAll('.dispatch-pill[data-jump-tab]').forEach((p) =>
+      p.classList.toggle('is-active-tab', p.dataset.jumpTab === tab),
+    );
+    if (this.callbacks.onTabChange) this.callbacks.onTabChange(tab);
+  }
+
+  updateDispatchSummary(missionText = null) {
+    if (typeof missionText === 'string') {
+      this._missionSummaryText = missionText;
+    }
+
+    const spec = this.aircraftSpecs.find((s) => s.id === this.state.aircraftId);
+    const supportsLivery = isAirlinerWithLiveries(this.state.aircraftId);
+    const preset = getPresetAirlineById(this.state.liveryId) || AIRLINE_PRESETS[0];
+
+    if (this.elDispAirline) {
+      if (!supportsLivery) {
+        this.elDispAirline.textContent = '通用涂装（非商业客机）';
+      } else if (this.state.useNoLogo) {
+        this.elDispAirline.textContent = '无 Logo 素模';
+      } else {
+        this.elDispAirline.textContent = `${preset.airlineCn} (${preset.iata})`;
+      }
+    }
+
+    if (this.elDispAircraft) {
+      this.elDispAircraft.textContent = spec ? `${spec.id} · ${spec.name}` : this.state.aircraftId;
+    }
+
+    const ap = this._getSelectedAirport();
+    if (this.elDispAirport && ap) {
+      const rwy = ap.runways?.[this.state.runwayIndex] || ap.runways?.[0];
+      const rwyTxt = rwy ? ` · 跑道 ${rwy.leIdent}/${rwy.heIdent}` : '';
+      this.elDispAirport.textContent = `${ap.icao} ${ap.cnName}${rwyTxt}`;
+    }
+
+    if (this.elDispMission) {
+      const scenNames = {
+        takeoff: '跑道起飞',
+        cruise: '高空巡航',
+        approach: '进近着陆',
+        emergency: '突发险情',
+      };
+      const scen = scenNames[this.state.scenario] || '跑道起飞';
+      this.elDispMission.textContent = this._missionSummaryText
+        ? `${scen} · ${this._missionSummaryText}`
+        : scen;
+    }
+  }
+
+  open(defaultTab = null) {
     this.isOpen = true;
     this.elOverlay.classList.add('open');
     this._syncButtonSelections();
-    const activeTab = document.querySelector('.menu-tab-btn.active')?.dataset?.tab;
-    if (this.callbacks.onTabChange && activeTab) this.callbacks.onTabChange(activeTab);
+    this.updateDispatchSummary();
+    const targetTab = defaultTab || document.querySelector('.menu-tab-btn.active')?.dataset?.tab || 'options';
+    this.switchTab(targetTab);
   }
 
   close() {
@@ -255,13 +332,17 @@ export class MenuUI {
   }
 
   _bindEvents() {
-    // Menu Tabs (1. 游戏选项 / 2. 机型选择 / 3. 飞行任务制定 / 4. 按键与系统)
+    // Menu Tabs (1. 机场与场景 / 2. 机型与航司 / 3. 飞行任务制定 / 4. 按键与系统)
     document.querySelectorAll('.menu-tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const tab = btn.dataset.tab;
-        document.querySelectorAll('.menu-tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
-        document.querySelectorAll('.menu-page').forEach((p) => p.classList.toggle('active', p.id === `menu-page-${tab}`));
-        if (this.callbacks.onTabChange) this.callbacks.onTabChange(tab);
+        this.switchTab(btn.dataset.tab);
+      });
+    });
+
+    // Top Pre-Flight Dispatch summary pills -> jump straight to the relevant tab
+    document.querySelectorAll('.dispatch-pill[data-jump-tab]').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        this.switchTab(pill.dataset.jumpTab);
       });
     });
 
@@ -270,6 +351,7 @@ export class MenuUI {
       btn.addEventListener('click', () => {
         this.state.scenario = btn.dataset.scenario;
         this._syncButtonSelections();
+        this.updateDispatchSummary();
       });
     });
 
@@ -353,6 +435,7 @@ export class MenuUI {
     // Runway select
     this.elRunwaySelect?.addEventListener('change', (e) => {
       this.state.runwayIndex = Number(e.target.value) || 0;
+      this.updateDispatchSummary();
     });
 
     // Livery toggle (Standard vs No-Logo) synced across Page 1 & Page 2
@@ -362,6 +445,7 @@ export class MenuUI {
         this._syncButtonSelections();
         this._renderLiveryOptions();
         this._renderAircraftOptions();
+        this.updateDispatchSummary();
         if (this.callbacks.onAircraftChange) {
           this.callbacks.onAircraftChange(this.state.aircraftId, this.state.useNoLogo, this.state.liveryId);
         }
@@ -464,6 +548,7 @@ export class MenuUI {
     this._renderSelectedSummary();
     this._renderRunwayOptions();
     this._renderAirportBrowser();
+    this.updateDispatchSummary();
     this.callbacks.onAirportPreview?.(ap);
   }
 
@@ -929,6 +1014,7 @@ export class MenuUI {
         this._syncButtonSelections();
         this._renderLiveryOptions();
         this._renderAircraftOptions();
+        this.updateDispatchSummary();
         if (this.callbacks.onLiveryChange) {
           this.callbacks.onLiveryChange(this.state.aircraftId, this.state.liveryId);
         } else if (this.callbacks.onAircraftChange) {
@@ -949,6 +1035,7 @@ export class MenuUI {
       }
       this._renderLiveryOptions();
       this._renderAircraftOptions();
+      this.updateDispatchSummary();
       if (this.callbacks.onAircraftChange) {
         this.callbacks.onAircraftChange(id, this.state.useNoLogo, this.state.liveryId);
       }
