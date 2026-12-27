@@ -194,6 +194,7 @@ export class InstrumentsUI {
     this.elBrakesBtn = document.getElementById('btn-brakes');
     this.elGearBtn = document.getElementById('btn-gear');
     this.elRevBtn = document.getElementById('btn-reverse');
+    this.elCockpitLightBtn = document.getElementById('btn-cockpit-light');
 
     // AP panel elements
     this.elApToggleBtn = document.getElementById('btn-ap-toggle');
@@ -286,6 +287,7 @@ export class InstrumentsUI {
     this.elBrakesBtn?.addEventListener('click', () => this.callbacks.onToggleBrakes());
     this.elGearBtn?.addEventListener('click', () => this.callbacks.onToggleGear());
     this.elRevBtn?.addEventListener('click', () => this.callbacks.onToggleReverse());
+    this.elCockpitLightBtn?.addEventListener('click', () => this.callbacks.onToggleCockpitLight?.());
 
     // AP Panel: Single toggle button (with top-left yellow LED) + Independent A/THR button + IAS/MACH C/O
     this.elApToggleBtn?.addEventListener('click', () => this.callbacks.onToggleAp());
@@ -391,6 +393,7 @@ export class InstrumentsUI {
     localTzOffsetMin = 480,
     simRate = 1,
     solarElevationDeg = null,
+    cockpitLightOn = true,
   }) {
     const iasMs = physics.iasMs ?? physics.airspeedMs;
     const iasKt = iasMs * MS_TO_KT;
@@ -562,6 +565,7 @@ export class InstrumentsUI {
     this.elBrakesBtn.classList.toggle('is-active-red', physics.brakes);
     this.elGearBtn.classList.toggle('is-active-green', physics.gearDown);
     this.elRevBtn.classList.toggle('is-active-amber', physics.reverseThrust);
+    this.elCockpitLightBtn?.classList.toggle('is-active-amber', Boolean(cockpitLightOn));
 
     // 3. AP Panel (Panel 4) — single AP button with top-left yellow LED + Independent A/THR button
     this.elApToggleBtn.classList.toggle('ap-engaged', physics.ap.enabled);

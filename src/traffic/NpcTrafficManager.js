@@ -470,7 +470,7 @@ export class NpcTrafficManager {
     npc.position.set(x, npc.orbitAltM, z);
   }
 
-  update(dt, isNightOrDusk, playerInfo = null) {
+  update(dt, isNightOrDusk, playerInfo = null, envMeta = null) {
     const stepDt = Math.min(dt, 0.05);
     this.elapsed += stepDt;
     const rwyY = this.baseElevM + 0.35;
@@ -730,6 +730,10 @@ export class NpcTrafficManager {
         groundSpeedMs: npc.speedMs,
         onGround: isRollout || isGroundTakeoff,
         lightsBoost: isNightOrDusk,
+        timeOfDay: envMeta?.timeOfDay ?? (isNightOrDusk ? 'night' : 'day'),
+        weather: envMeta?.weather ?? 'clear',
+        solarElevationDeg: envMeta?.solarElevationDeg ?? null,
+        cockpitLightOn: isRollout || isGroundTakeoff,
         flapAngleDeg: isApproach || isRollout ? 30 : isGroundTakeoff ? 15 : 0,
         speedbrakePos: isRollout || npc.rtoBraking ? 1 : 0,
         reversePos: isRollout || npc.rtoBraking ? 1 : 0,

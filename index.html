@@ -571,10 +571,17 @@
             </button>
 
             <!-- 反推 Reverse Thrust -->
-            <button id="btn-reverse" class="ctrl-toggle-btn ctrl-span-2" title="发动机反推开关 (R)">
+            <button id="btn-reverse" class="ctrl-toggle-btn" title="发动机反推开关 (R)">
               <span class="btn-led"></span>
-              <span class="ctrl-name">发动机反推 REV</span>
+              <span class="ctrl-name">反推 REV</span>
               <kbd>R</kbd>
+            </button>
+
+            <!-- 驾驶舱灯光 Cockpit Dome Light -->
+            <button id="btn-cockpit-light" class="ctrl-toggle-btn is-active-amber" title="驾驶舱内透灯光 开/关 (快捷键 I)">
+              <span class="btn-led"></span>
+              <span class="ctrl-name">驾驶舱灯</span>
+              <kbd>I</kbd>
             </button>
           </div>
         </div>
@@ -788,6 +795,15 @@
                   <button type="button" class="choice-btn active" data-camera="chase">尾随</button>
                   <button type="button" class="choice-btn" data-camera="orbit">环绕</button>
                   <button type="button" class="choice-btn" data-camera="cockpit">驾驶舱</button>
+                </div>
+              </div>
+
+              <!-- 驾驶舱灯光 -->
+              <div class="menu-section">
+                <label class="sec-label">驾驶舱灯光 <small>(玻璃内透与反光双重效果 · 快捷键 I)</small></label>
+                <div class="pill-grid grid-2">
+                  <button type="button" class="choice-btn active" data-cockpit-light="on">开灯（内透灯光）</button>
+                  <button type="button" class="choice-btn" data-cockpit-light="off">关灯（暗舱微光）</button>
                 </div>
               </div>
 
@@ -1050,6 +1066,7 @@
                 <li><span>机轮刹车开关</span><span><kbd>B</kbd></span></li>
                 <li><span>起落架收放</span><span><kbd>G</kbd></span></li>
                 <li><span>发动机反推开关</span><span><kbd>R</kbd></span></li>
+                <li><span>驾驶舱灯光开 / 关</span><span><kbd>I</kbd></span></li>
                 <li><span>自动驾驶 AP 开关</span><span><kbd>P</kbd></span></li>
                 <li><span>独立自动油门 A/THR 开关</span><span><kbd>T</kbd></span></li>
                 <li><span>仪表降落与五边路线辅助</span><span><kbd>L</kbd></span></li>

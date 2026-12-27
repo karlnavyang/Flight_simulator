@@ -297,9 +297,9 @@ export class Cockpit3DManager {
 
   /**
    * Syncs 3D cockpit transform, animates all mechanical flight controls, adjusts interior lighting
-   * for day/dusk/night, and refreshes live CanvasTexture avionics.
+   * for day/dusk/night and cockpit dome light ON/OFF mode, and refreshes live CanvasTexture avionics.
    */
-  update(dt, { aircraftMesh, spec, physics, guidance, activeAirport, destAirport, flightPlanLocal, allAirportsLocal, wind, isNightOrDusk }) {
+  update(dt, { aircraftMesh, spec, physics, guidance, activeAirport, destAirport, flightPlanLocal, allAirportsLocal, wind, isNightOrDusk, cockpitLightOn = true }) {
     if (!this.root.visible || !aircraftMesh || !physics) return;
     const entry = this._cache.get(this.activeAircraftId);
     if (!entry) return;
@@ -310,18 +310,25 @@ export class Cockpit3DManager {
     this.root.position.copy(aircraftMesh.position).add(worldOffset);
     this.root.quaternion.copy(aircraftMesh.quaternion);
 
-    // 2. Tune cockpit interior lighting for day vs dusk/night flight realism!
+    // 2. Tune cockpit interior lighting for Day/Night × Cockpit Dome Light ON/OFF!
     const [hemi, flood, fillL, fillR] = this._lights;
     if (isNightOrDusk) {
-      hemi.intensity = 0.25;
-      flood.intensity = 1.85; // Warm cozy backlit cockpit night glow!
-      fillL.intensity = 0.25;
-      fillR.intensity = 0.30;
+      if (cockpitLightOn) {
+        hemi.intensity = 0.28;
+        flood.intensity = 2.05; // Warm cozy backlit cockpit night dome glow!
+        fillL.intensity = 0.34;
+        fillR.intensity = 0.38;
+      } else {
+        hemi.intensity = 0.07;
+        flood.intensity = 0.16; // Dark-cockpit night ops: backlit instruments stand out crisply
+        fillL.intensity = 0.05;
+        fillR.intensity = 0.06;
+      }
     } else {
-      hemi.intensity = 0.95;
-      flood.intensity = 1.25;
-      fillL.intensity = 1.15;
-      fillR.intensity = 1.35;
+      hemi.intensity = cockpitLightOn ? 1.02 : 0.78;
+      flood.intensity = cockpitLightOn ? 1.45 : 0.32;
+      fillL.intensity = cockpitLightOn ? 1.22 : 0.92;
+      fillR.intensity = cockpitLightOn ? 1.40 : 1.05;
     }
 
     // 3. Animate mechanical flight controls from live FlightPhysics!

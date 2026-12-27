@@ -25,6 +25,12 @@ import { buildDetailedLandingGear, updateDetailedLandingGear } from './LandingGe
 import { applyAirlineLivery, applyParametricLivery } from './LiveryPainter.js';
 import { smoothAircraftNormals, attachA350PrecisionDetails, updateA350PrecisionDetails } from './A350DetailBuilder.js';
 import { upgradeAircraftWings } from './WingDetailBuilder.js';
+import {
+  assignCockpitGlassUVs,
+  createCockpitGlassMaterial,
+  createEvtolCanopyMaterial,
+  updateCockpitGlassMaterials,
+} from './CockpitGlassMaterial.js';
 
 /**
  * Custom PhysicalLightingModel that injects a gentle, irradiance-aware vertical-stabilizer
@@ -3617,6 +3623,7 @@ export class AircraftModelLoader {
       if (isParametricHQ) {
         await applyParametricLivery(wrapper, id, spec.defaultLivery || 'american', { envMap: this.envMap });
         wrapper.updateMatrixWorld(true);
+        this._installTranslucentCockpitGlass(wrapper, id, false);
 
         const rawAnchors =
           typeof parametricNode.userData?.anchors === 'string'
@@ -3820,11 +3827,95 @@ export class AircraftModelLoader {
           ? bindContinuousFairingsToFlaps(fairingData.rawFairings, carvedSurfaces?.flaps || [])
           : { fixedFairings: [], hingedFairings: [] };
 
-      return { template: wrapper, size: scaledSize, geometryData, fairingTemplates, carvedSurfaces, isAirliner };
+      // Install translucent + reflective dual-effect cockpit glass on EVTOL & any legacy/nologo models with glass meshes
+      const glassInfo = this._installTranslucentCockpitGlass(wrapper, id, id === 'EVTOL');
+
+      return {
+        template: wrapper,
+        size: scaledSize,
+        geometryData,
+        fairingTemplates,
+        carvedSurfaces,
+        isAirliner,
+        evtolBaseMap: glassInfo?.evtolBaseMap || null,
+      };
     })();
 
     this.cache.set(key, promise);
     return promise;
+  }
+
+  /**
+   * Replaces opaque black cockpit glass with lightweight standard MeshPhysicalMaterial
+   * (zero custom TSL shaders, instant load, shared built-in WebGPU/WebGL2 pipeline)
+   * with procedural translucent interior texture + glossy Fresnel sky reflection + ON/OFF lights.
+   */
+  _installTranslucentCockpitGlass(wrapper, id, isEvtol = false) {
+    if (isEvtol) {
+      let evtolBaseMap = null;
+      wrapper.traverse((obj) => {
+        if (!obj.isMesh || !obj.material) return;
+        const mat = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+        if (!mat?.map) return;
+        const side = mat.side ?? THREE.DoubleSide;
+        evtolBaseMap = mat.map;
+        obj.userData.cockpitGlassMeta = { isEvtol: true, side };
+        obj.material = createEvtolCanopyMaterial({
+          baseMap: evtolBaseMap,
+          envMap: this.envMap,
+          side,
+        });
+        mat.dispose?.();
+      });
+      return { evtolBaseMap };
+    }
+
+    const isGlassMat = (m) => {
+      if (!m?.name) return false;
+      const base = m.name.replace(/\.\d+$/, '');
+      return base === 'Glass' || /^(cockpit_?)?(glass|windshield)$/i.test(base);
+    };
+
+    const glassEntries = [];
+    wrapper.traverse((obj) => {
+      if (!obj.isMesh || !obj.material) return;
+      if (Array.isArray(obj.material)) {
+        const slots = [];
+        obj.material.forEach((m, idx) => {
+          if (isGlassMat(m)) slots.push(idx);
+        });
+        if (slots.length > 0) glassEntries.push({ mesh: obj, slots });
+      } else if (isGlassMat(obj.material)) {
+        glassEntries.push({ mesh: obj, slots: null });
+      }
+    });
+
+    if (glassEntries.length === 0) return { evtolBaseMap: null };
+
+    // Assign clean [0..1] planar cockpit UVs once on template geometry
+    assignCockpitGlassUVs(
+      glassEntries.map((e) => e.mesh),
+      wrapper,
+    );
+
+    for (const { mesh, slots } of glassEntries) {
+      const sampleMat = slots ? mesh.material[slots[0]] : mesh.material;
+      const side = sampleMat?.side ?? THREE.FrontSide;
+      mesh.userData.cockpitGlassMeta = { isEvtol: false, slots, side };
+
+      const glassMat = createCockpitGlassMaterial({ envMap: this.envMap, side });
+      if (slots) {
+        for (const sIdx of slots) {
+          mesh.material[sIdx]?.dispose?.();
+          mesh.material[sIdx] = glassMat;
+        }
+      } else {
+        mesh.material?.dispose?.();
+        mesh.material = glassMat;
+      }
+    }
+
+    return { evtolBaseMap: null };
   }
 
   _createAviationLamp({ position, colorHex, flareTex, lensRadius = 0.14, flareScale = 2.4 }) {
@@ -3867,12 +3958,44 @@ export class AircraftModelLoader {
       carvedSurfaces,
       isAirliner,
       isParametricHQ = false,
+      evtolBaseMap = null,
     } = await this._loadTemplate(id, useNoLogo);
 
     const root = new THREE.Group();
     root.name = `Aircraft_${id}${isNpc ? '_NPC' : '_Player'}`;
     const body = template.clone(true);
     root.add(body);
+
+    // Instantiate lightweight per-aircraft standard MeshPhysicalMaterial so each player/NPC aircraft
+    // can toggle ON/OFF dome lights independently while sharing ONE built-in WebGPU/WebGL2 shader pipeline!
+    const cockpitGlassMats = [];
+    body.traverse((obj) => {
+      const meta = obj.isMesh ? obj.userData?.cockpitGlassMeta : null;
+      if (!meta) return;
+      if (meta.isEvtol && evtolBaseMap) {
+        const canopyMat = createEvtolCanopyMaterial({
+          baseMap: evtolBaseMap,
+          envMap: this.envMap,
+          side: meta.side ?? THREE.DoubleSide,
+        });
+        obj.material = canopyMat;
+        cockpitGlassMats.push(canopyMat);
+      } else if (!meta.isEvtol) {
+        const glassMat = createCockpitGlassMaterial({
+          envMap: this.envMap,
+          side: meta.side ?? THREE.FrontSide,
+        });
+        if (Array.isArray(meta.slots) && Array.isArray(obj.material)) {
+          obj.material = obj.material.slice();
+          for (const sIdx of meta.slots) {
+            obj.material[sIdx] = glassMat;
+          }
+        } else {
+          obj.material = glassMat;
+        }
+        cockpitGlassMats.push(glassMat);
+      }
+    });
 
     // Clone livery-swappable materials per instance and bind native Blender hinged control surfaces & 3D fan rotors
     const parametricControls = [];
@@ -4186,6 +4309,7 @@ export class AircraftModelLoader {
     if (!root.userData.cabinEmissiveMats && cabinEmissiveMats.length) {
       root.userData.cabinEmissiveMats = cabinEmissiveMats;
     }
+    root.userData.cockpitGlassMats = cockpitGlassMats.length ? cockpitGlassMats : null;
     root.userData.isParametricHQ = isParametricHQ;
     root.userData.aircraftId = id;
     root.userData.a350Details = a350Details;
@@ -4604,6 +4728,9 @@ export class AircraftModelLoader {
       onGround = true,
       lightsBoost = false,
       timeOfDay = null,
+      weather = 'clear',
+      solarElevationDeg = null,
+      cockpitLightOn = true,
       flapAngleDeg = 0,
       speedbrakePos = 0,
       ctrlPitch = 0,
@@ -4682,7 +4809,7 @@ export class AircraftModelLoader {
       }
     }
 
-    // 1a-cabin. Night & dusk passenger cabin window interior glow (cockpit Glass remains strictly dark!)
+    // 1a-cabin. Night & dusk passenger cabin window interior glow
     const cabinMats = mesh?.userData?.cabinEmissiveMats;
     if (cabinMats) {
       const targetCabinGlow =
@@ -4700,6 +4827,18 @@ export class AircraftModelLoader {
           cm.emissiveIntensity = targetCabinGlow;
         }
       }
+    }
+
+    // 1a-glass. Translucent + reflective dual-effect cockpit windshield glass (ON/OFF interior dome light)
+    const cockpitGlassMats = mesh?.userData?.cockpitGlassMats;
+    if (cockpitGlassMats) {
+      updateCockpitGlassMaterials(cockpitGlassMats, dt, {
+        cockpitLightOn,
+        timeOfDay,
+        weather,
+        lightsBoost,
+        solarElevationDeg,
+      });
     }
 
     // 1b. Update detailed retractable landing gear (doors, folding legs, nose steering, bogie tilt, wheel spin)

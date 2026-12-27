@@ -124,6 +124,7 @@ export class MenuUI {
       timeOfDay: 'realtime',
       weather: 'clear',
       cameraMode: 'chase',
+      cockpitLightOn: true,
       qualityPreset: 'high',
     };
 
@@ -314,6 +315,11 @@ export class MenuUI {
     this._syncButtonSelections();
   }
 
+  syncCockpitLight(isOn) {
+    this.state.cockpitLightOn = Boolean(isOn);
+    this._syncButtonSelections();
+  }
+
   syncApproachType(approachType) {
     if (!approachType) return;
     this.state.approachType = approachType;
@@ -476,6 +482,15 @@ export class MenuUI {
         this.state.cameraMode = btn.dataset.camera;
         this._syncButtonSelections();
         this.callbacks.onCameraChange(this.state.cameraMode);
+      });
+    });
+
+    // Cockpit interior light ON/OFF (instant live preview!)
+    document.querySelectorAll('[data-cockpit-light]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.state.cockpitLightOn = btn.dataset.cockpitLight === 'on';
+        this._syncButtonSelections();
+        this.callbacks.onCockpitLightChange?.(this.state.cockpitLightOn);
       });
     });
 
@@ -1127,6 +1142,9 @@ export class MenuUI {
     );
     document.querySelectorAll('[data-camera]').forEach((b) =>
       b.classList.toggle('active', b.dataset.camera === this.state.cameraMode),
+    );
+    document.querySelectorAll('[data-cockpit-light]').forEach((b) =>
+      b.classList.toggle('active', (b.dataset.cockpitLight === 'on') === Boolean(this.state.cockpitLightOn)),
     );
     document.querySelectorAll('[data-quality]').forEach((b) =>
       b.classList.toggle('active', b.dataset.quality === this.state.qualityPreset),

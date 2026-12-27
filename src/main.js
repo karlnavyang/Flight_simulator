@@ -63,6 +63,7 @@ class FlightSimulatorApp {
       timeOfDay: 'realtime',
       weather: 'clear',
       cameraMode: 'chase',
+      cockpitLightOn: true,
       qualityPreset: loadSavedQualityId(),
     };
 
@@ -156,6 +157,9 @@ class FlightSimulatorApp {
       onToggleReverse: () => {
         if (!this.physics) return;
         this.physics.toggleReverseThrust();
+      },
+      onToggleCockpitLight: () => {
+        this._toggleCockpitLight();
       },
       onToggleAp: () => {
         this._toggleAutopilot();
@@ -260,6 +264,9 @@ class FlightSimulatorApp {
         this.cameraCtrl.setMode(cam);
         this.cockpitInstrumentsOverride = null;
         this._syncInstrumentsVisibility();
+      },
+      onCockpitLightChange: (isOn) => {
+        this._setCockpitLight(isOn, false);
       },
       onQualityChange: (qualityId) => {
         if (!this.worldInitialized) {
@@ -1352,6 +1359,9 @@ class FlightSimulatorApp {
           onGround: this.physics.onGround,
           lightsBoost: this.environment.isNightOrDusk(),
           timeOfDay: this.environment.timeOfDay,
+          weather: this.config.weather,
+          solarElevationDeg: this.environment.solarState?.elevationDeg ?? null,
+          cockpitLightOn: this.config.cockpitLightOn,
           flapAngleDeg: this.physics.flapAngleDeg,
           speedbrakePos: this.physics.speedbrakePos,
           ctrlPitch: this.physics.ctrlPitch,
@@ -1390,6 +1400,9 @@ class FlightSimulatorApp {
       onGround: this.physics.onGround,
       lightsBoost: this.environment.isNightOrDusk(),
       timeOfDay: this.environment.timeOfDay,
+      weather: this.config.weather,
+      solarElevationDeg: this.environment.solarState?.elevationDeg ?? null,
+      cockpitLightOn: this.config.cockpitLightOn,
       flapAngleDeg: this.physics.flapAngleDeg,
       speedbrakePos: this.physics.speedbrakePos,
       ctrlPitch: this.physics.ctrlPitch,
@@ -1685,6 +1698,11 @@ class FlightSimulatorApp {
         case 'KeyR':
           this.physics?.toggleReverseThrust();
           break;
+        case 'KeyI':
+          if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+            this._toggleCockpitLight();
+          }
+          break;
         case 'KeyP':
           this._toggleAutopilot();
           break;
@@ -1770,6 +1788,23 @@ class FlightSimulatorApp {
     this.roadNetwork?.update(0, this.physics?.position, this.environment.timeOfDay, this.terrain);
   }
 
+  _setCockpitLight(isOn, showToast = true) {
+    this.config.cockpitLightOn = Boolean(isOn);
+    this.menuUI?.syncCockpitLight(this.config.cockpitLightOn);
+    if (showToast && this.hasStartedFlight) {
+      this.instrumentsUI.showToast(
+        this.config.cockpitLightOn
+          ? '驾驶舱灯光：已开启（玻璃内透暖光 + 反光）'
+          : '驾驶舱灯光：已关闭（暗舱微光 + 玻璃反光）',
+        2000,
+      );
+    }
+  }
+
+  _toggleCockpitLight() {
+    this._setCockpitLight(!this.config.cockpitLightOn, true);
+  }
+
   _setSimRate(nextRate) {
     if (!this.SIM_RATES.includes(nextRate)) return;
     this.simRate = nextRate;
@@ -1835,12 +1870,21 @@ class FlightSimulatorApp {
         }
 
         // Advance NPC air traffic smoothly at matching simulation rate
-        this.npcTraffic.update(stepDt, this.environment.isNightOrDusk(), {
-          position: this.physics.position,
-          onGround: this.physics.onGround,
-          groundSpeedMs: this.physics.groundSpeedMs,
-          aglM: this.physics.aglM,
-        });
+        this.npcTraffic.update(
+          stepDt,
+          this.environment.isNightOrDusk(),
+          {
+            position: this.physics.position,
+            onGround: this.physics.onGround,
+            groundSpeedMs: this.physics.groundSpeedMs,
+            aglM: this.physics.aglM,
+          },
+          {
+            timeOfDay: this.environment.timeOfDay,
+            weather: this.config.weather,
+            solarElevationDeg: this.environment.solarState?.elevationDeg ?? null,
+          },
+        );
 
         if (this.physics.damage.crashed) {
           this.simRate = 1;
@@ -1867,6 +1911,9 @@ class FlightSimulatorApp {
         onGround: this.physics.onGround,
         lightsBoost: this.environment.isNightOrDusk(),
         timeOfDay: this.environment.timeOfDay,
+        weather: this.config.weather,
+        solarElevationDeg: this.environment.solarState?.elevationDeg ?? null,
+        cockpitLightOn: this.config.cockpitLightOn,
         flapAngleDeg: this.physics.flapAngleDeg,
         speedbrakePos: this.physics.speedbrakePos,
         ctrlPitch: this.physics.ctrlPitch,
@@ -1953,6 +2000,28 @@ class FlightSimulatorApp {
         terrainWarning: this.physics.terrainWarning,
         suppressLegacyWarnings: this.cockpitVoice.enabled,
       });
+    } else if (this.playerMesh && this.physics) {
+      // Keep cockpit glass lighting & cabin window glow live-previewing while ESC menu is open
+      AircraftModelLoader.updateVisuals(this.playerMesh, this.elapsed, {
+        dt,
+        gearPos: this.physics.gearPos,
+        groundSpeedMs: 0,
+        onGround: this.physics.onGround,
+        lightsBoost: this.environment.isNightOrDusk(),
+        timeOfDay: this.environment.timeOfDay,
+        weather: this.config.weather,
+        solarElevationDeg: this.environment.solarState?.elevationDeg ?? null,
+        cockpitLightOn: this.config.cockpitLightOn,
+        flapAngleDeg: this.physics.flapAngleDeg,
+        speedbrakePos: this.physics.speedbrakePos,
+        ctrlPitch: this.physics.ctrlPitch,
+        ctrlRoll: this.physics.ctrlRoll,
+        ctrlYaw: this.physics.ctrlYaw,
+        reversePos: this.physics.reversePos,
+        aglM: this.physics.aglM,
+        enableLandingSpot: this.quality?.enableLandingSpots ?? true,
+        n1Pct: 0,
+      });
     }
 
     // Compute real-time ILS & 5-Leg Approach Guidance and update 3D HITS Sky Corridor
@@ -1995,6 +2064,7 @@ class FlightSimulatorApp {
         allAirportsLocal: this.allAirportsLocal,
         wind,
         isNightOrDusk: this.environment.isNightOrDusk(),
+        cockpitLightOn: this.config.cockpitLightOn,
       });
     }
 
@@ -2086,6 +2156,7 @@ class FlightSimulatorApp {
       localTzOffsetMin,
       simRate: this.simRate,
       solarElevationDeg: this.environment.solarState?.elevationDeg ?? null,
+      cockpitLightOn: this.config.cockpitLightOn,
     });
 
     // Update enlarged 2-tab Map & Navigation modal when open

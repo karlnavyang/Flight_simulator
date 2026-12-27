@@ -1441,6 +1441,9 @@ body.instruments-hidden #center-hud-canvas {
   display: grid;
   gap: 6px;
 }
+.grid-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
 .grid-3 {
   grid-template-columns: repeat(3, 1fr);
 }
