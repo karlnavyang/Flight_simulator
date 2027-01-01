@@ -591,7 +591,14 @@ function analyzeAirframeGeometry(wrapper, size, isAirliner, colorSampler, fairin
   };
 
   if (!isAirliner) {
-    return { lights, dorsalY, surfaces: null };
+    const fuelDumpNozzles =
+      size.x >= 5
+        ? [
+            new THREE.Vector3(-size.x * 0.12, Math.max(0.25, ventralY + 0.15), halfLen * 0.35),
+            new THREE.Vector3(size.x * 0.12, Math.max(0.25, ventralY + 0.15), halfLen * 0.35),
+          ]
+        : [new THREE.Vector3(0, Math.max(0.15, ventralY), halfLen * 0.25)];
+    return { lights, dorsalY, surfaces: null, fuelDumpNozzles };
   }
 
   const wingZLim = halfLen * 0.58;
@@ -806,9 +813,21 @@ function analyzeAirframeGeometry(wrapper, size, isAirliner, colorSampler, fairin
     );
   }
 
+  const dumpR = slicePlaneX(tris, halfSpan * 0.78, -halfLen, wingZLim);
+  const dumpL = slicePlaneX(tris, -halfSpan * 0.78, -halfLen, wingZLim);
+  const fuelDumpNozzles = [
+    dumpL
+      ? new THREE.Vector3(dumpL.x, dumpL.yTE - 0.14, dumpL.zTE + 0.28)
+      : new THREE.Vector3(-halfSpan * 0.78, size.y * 0.34, halfLen * 0.16),
+    dumpR
+      ? new THREE.Vector3(dumpR.x, dumpR.yTE - 0.14, dumpR.zTE + 0.28)
+      : new THREE.Vector3(halfSpan * 0.78, size.y * 0.34, halfLen * 0.16),
+  ];
+
   return {
     lights,
     dorsalY,
+    fuelDumpNozzles,
     gearMounts: {
       noseAttachY,
       mainAttachY,
@@ -4315,6 +4334,7 @@ export class AircraftModelLoader {
     root.userData.a350Details = a350Details;
     root.userData.contactShadow = contactShadow;
     root.userData.size = size;
+    root.userData.fuelDumpNozzles = geometryData?.fuelDumpNozzles || null;
 
     // Bind current aircraft-only reflection map to newly created instance (including landing gear & control surfaces)
     if (this.envMap) {

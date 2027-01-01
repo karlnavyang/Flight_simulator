@@ -289,6 +289,8 @@ export class TerrainManager {
     this.cloudNoiseTex = vc?.noiseTex || this.microDetailTex;
     this.cloudUniforms = vc?.uniforms || {
       uWindOffset: uniform(new THREE.Vector2(0, 0)),
+      uOriginUvMacro: uniform(new THREE.Vector2(0, 0)),
+      uOriginUvMid: uniform(new THREE.Vector2(0, 0)),
       uCloudBottom: uniform(1850),
       uCloudTop: uniform(3550),
       uCoverage: uniform(0.43),
@@ -1072,8 +1074,8 @@ export class TerrainManager {
       const sunYClamped = max(sunL.y, float(0.16));
       const projXZ = positionWorld.xz.add(vec2(sunL.x, sunL.z).mul(dhCloud.div(sunYClamped)));
 
-      const cUvMacro = projXZ.mul(0.000018).add(cloudU.uWindOffset.mul(0.000018));
-      const cUvMid = projXZ.mul(0.000062).add(cloudU.uWindOffset.mul(0.000032));
+      const cUvMacro = projXZ.mul(0.000018).add(cloudU.uOriginUvMacro).add(cloudU.uWindOffset.mul(0.000018));
+      const cUvMid = projXZ.mul(0.000062).add(cloudU.uOriginUvMid).add(cloudU.uWindOffset.mul(0.000032));
       const cMacro = texture(cloudNoiseTex, cUvMacro).r;
       const cMid = texture(cloudNoiseTex, cUvMid).g;
       const cShape = cMacro.mul(0.62).add(cMid.mul(0.38));

@@ -118,6 +118,7 @@ export class EnvironmentManager {
     this.fillLight = new THREE.DirectionalLight(0xb8d4f0, 0.18);
     this.fillLight.position.set(-300, 180, -300);
     this.scene.add(this.fillLight);
+    this.scene.add(this.fillLight.target);
 
     // Controlled atmospheric sky-gradient PMREM environment map (zenith -> horizon -> sun glow -> ground bounce)
     // Strictly bounded radiance prevents raw Sky shader HDR blow-out on white aircraft paint while giving

@@ -10,6 +10,15 @@ import {
   normalizeHeadingDeg,
   shortestAngleDiffDeg,
 } from '../world/geo.js';
+import {
+  getFuelSpec,
+  getReserveFuelKg,
+  getDumpMinRemainKg,
+  getDefaultScenarioFuelKg,
+  distributeFuelToTanks,
+  consumeFuelFromTanks,
+  computeFuelFlowKgPerSec,
+} from './FuelSystem.js';
 
 export const FLAP_DETENTS_DEG = [0, 10, 20, 30, 40];
 
@@ -179,6 +188,141 @@ export class FlightPhysics {
     this.onGearTransit = null;
     this.onDamage = null; // ({ severity: 'warn'|'heavy', message, sparks?: bool, shake?: number })
     this.onCrash = null;  // ({ cause, stats, events })
+    this.onFuelDumpAutoStop = null; // (minRemainKg)
+    this.onFuelExhausted = null;    // ()
+
+    // Realistic Fuel System state (enabled by default; OFF = 100% original infinite-fuel flight)
+    this.fuelEnabled = true;
+    this.fuelCapacityKg = 0;
+    this.fuelCapacityLiters = 0;
+    this.fuelDensityKgPerL = 0.803;
+    this.fuelKg = 0;
+    this.fuelTanks = { leftKg: 0, centerKg: 0, rightKg: 0 };
+    this.fuelFlowKgPerHr = 0;
+    this.fuelDumpRateKgPerHr = 0;
+    this.fuelDumpActive = false;
+    this.fuelExhausted = false;
+    this.fuelLow = false;
+    this.fuelCritical = false;
+    this.fuelEnduranceSec = Infinity;
+    this.grossMassKg = spec?.physics?.massKg || 50000;
+    this.overweightForLanding = false;
+    this.refueling = {
+      active: false,
+      targetKg: 0,
+      startKg: 0,
+      rateKgPerSec: 0,
+      airportIcao: '',
+      airportName: '',
+      remainDistKm: 0,
+      legIndex: null,
+    };
+    this._initFuelForSpec(spec, getDefaultScenarioFuelKg(spec, 'takeoff'));
+  }
+
+  _initFuelForSpec(spec, initialKg = null) {
+    const f = getFuelSpec(spec);
+    this.fuelCapacityKg = f.capacityKg;
+    this.fuelCapacityLiters = f.capacityLiters;
+    this.fuelDensityKgPerL = f.densityKgPerL;
+    this.fuelDumpActive = false;
+    this.fuelDumpRateKgPerHr = 0;
+    this.fuelFlowKgPerHr = 0;
+    this.refueling.active = false;
+    const loadKg = initialKg != null ? initialKg : getDefaultScenarioFuelKg(spec, 'takeoff');
+    this.setFuelKg(loadKg);
+  }
+
+  _updateFuelStatusFlags() {
+    const f = getFuelSpec(this.spec);
+    this.grossMassKg = this.getEffectiveMassKg();
+    if (!this.fuelEnabled) {
+      this.fuelExhausted = false;
+      this.fuelLow = false;
+      this.fuelCritical = false;
+      this.fuelEnduranceSec = Infinity;
+      this.overweightForLanding = false;
+      return;
+    }
+    const reserveKg = getReserveFuelKg(this.spec);
+    this.fuelExhausted = this.fuelKg <= 0.001;
+    this.fuelCritical = !this.fuelExhausted && this.fuelKg <= Math.max(f.capacityKg * 0.05, reserveKg * 0.4);
+    this.fuelLow = !this.fuelExhausted && this.fuelKg <= Math.max(f.capacityKg * 0.12, reserveKg);
+    this.overweightForLanding = f.mlwKg != null && this.grossMassKg > f.mlwKg + 50;
+    const flowKgSec = this.fuelFlowKgPerHr / 3600;
+    const dumpKgSec = this.fuelDumpRateKgPerHr / 3600;
+    const totalOutSec = flowKgSec + dumpKgSec;
+    this.fuelEnduranceSec = this.fuelExhausted
+      ? 0
+      : flowKgSec > 1e-6
+        ? this.fuelKg / (dumpKgSec > 0 ? totalOutSec : flowKgSec)
+        : Infinity;
+  }
+
+  /** Effective aircraft mass (kg). Strictly returns spec.physics.massKg when fuel simulation is OFF. */
+  getEffectiveMassKg() {
+    const p = this.spec?.physics || { massKg: 50000 };
+    if (!this.fuelEnabled) return p.massKg;
+    const f = getFuelSpec(this.spec);
+    const zfw = f.zfwKg ?? (p.massKg - f.capacityKg * 0.5);
+    return clamp(zfw + this.fuelKg, f.oewKg || p.massKg * 0.55, f.mtowKg || p.massKg * 1.3);
+  }
+
+  setFuelEnabled(enabled) {
+    this.fuelEnabled = Boolean(enabled);
+    if (!this.fuelEnabled) {
+      this.fuelDumpActive = false;
+      this.fuelExhausted = false;
+      this.fuelLow = false;
+      this.fuelCritical = false;
+      this.fuelFlowKgPerHr = 0;
+      this.fuelDumpRateKgPerHr = 0;
+      this.overweightForLanding = false;
+      this.fuelEnduranceSec = Infinity;
+      this.refueling.active = false;
+      this.grossMassKg = this.spec?.physics?.massKg || 50000;
+    } else {
+      if (this.fuelKg <= 0.01) {
+        this.setFuelKg(getDefaultScenarioFuelKg(this.spec, 'takeoff'));
+      } else {
+        this._updateFuelStatusFlags();
+      }
+    }
+    return this.fuelEnabled;
+  }
+
+  setFuelKg(kg) {
+    const dist = distributeFuelToTanks(this.spec, kg);
+    this.fuelTanks = {
+      leftKg: dist.leftKg,
+      centerKg: dist.centerKg,
+      rightKg: dist.rightKg,
+    };
+    this.fuelKg = dist.totalKg;
+    if (this.fuelKg > 0.01) this.fuelExhausted = false;
+    this._updateFuelStatusFlags();
+    return this.fuelKg;
+  }
+
+  toggleFuelDump() {
+    if (!this.fuelEnabled) return { ok: false, reason: 'disabled' };
+    if (this.damage.crashed) return { ok: false, reason: 'crashed' };
+    if (this.fuelDumpActive) {
+      this.fuelDumpActive = false;
+      this.fuelDumpRateKgPerHr = 0;
+      return { ok: true, active: false };
+    }
+    if (this.onGround) {
+      return { ok: false, reason: 'on_ground' };
+    }
+    const minRemainKg = getDumpMinRemainKg(this.spec);
+    if (this.fuelKg <= minRemainKg + 0.05) {
+      return { ok: false, reason: 'min_reserve', minRemainKg };
+    }
+    const f = getFuelSpec(this.spec);
+    this.fuelDumpActive = true;
+    this.fuelDumpRateKgPerHr = f.dumpRateKgPerMin * 60;
+    return { ok: true, active: true, rateKgPerMin: f.dumpRateKgPerMin };
   }
 
   getVmoKt() {
@@ -403,6 +547,7 @@ export class FlightPhysics {
   }
 
   setSpec(spec) {
+    const prevFrac = this.fuelCapacityKg > 0 ? clamp(this.fuelKg / this.fuelCapacityKg, 0, 1) : 0.65;
     this.spec = spec;
     const { min, max } = this.getApSpeedBounds();
     const altBounds = this.getApAltBounds();
@@ -411,6 +556,8 @@ export class FlightPhysics {
     this.ap.targetSpeedKt = clamp(this.ap.targetSpeedKt, min, max);
     this.ap.targetMach = clamp(this.ap.targetMach, machBounds.min, machBounds.max);
     this.ap.targetAltitudeFt = clamp(this.ap.targetAltitudeFt, altBounds.min, altBounds.max);
+    const nextFuel = getFuelSpec(spec);
+    this._initFuelForSpec(spec, prevFrac * nextFuel.capacityKg);
     this._resetApIntegrators();
   }
 
@@ -435,6 +582,8 @@ export class FlightPhysics {
     apSpeedMode = 'ias',
     apMach = null,
     emergency = null,
+    fuelKg = null,
+    scenario = 'takeoff',
   } = {}) {
     this.position.set(x, y, z);
     this.headingDeg = normalizeHeadingDeg(headingDeg);
@@ -559,6 +708,14 @@ export class FlightPhysics {
       _tailStrikeCooldown: 0,
       _crashRollTarget: (Math.random() > 0.5 ? 1 : -1) * (15 + Math.random() * 10),
     };
+
+    const resolvedFuelKg = fuelKg != null ? fuelKg : getDefaultScenarioFuelKg(this.spec, scenario || (emergency ? 'emergency' : 'takeoff'));
+    this.fuelDumpActive = false;
+    this.fuelExhausted = false;
+    this.fuelFlowKgPerHr = 0;
+    this.fuelDumpRateKgPerHr = 0;
+    this.refueling.active = false;
+    this.setFuelKg(resolvedFuelKg);
   }
 
   /** Applies structural damage and triggers crash if integrity reaches 0%. */
@@ -725,6 +882,7 @@ export class FlightPhysics {
   /** Engine status label for top-left telemetry HUD */
   getEngineStatusText() {
     if (this.damage.crashed) return '发动机停车 / 起火';
+    if (this.fuelEnabled && this.fuelExhausted) return '燃油耗尽停车 (FUEL OUT)';
     if (this.damage.engineFireL && this.damage.engineFireR) return '双发火警失效 (DUAL FAIL)';
     if (this.emergency.engine1Failed || this.damage.engineFireL) {
       return this.reverseThrust ? '1发火警 / 2发反推' : '1发失效起火 (单发)';
@@ -753,9 +911,17 @@ export class FlightPhysics {
     const stepDt = Math.min(dt, 0.05);
     this._simTime += stepDt;
     const p = this.spec.physics;
+    const fuelSpec = getFuelSpec(this.spec);
+    const fuelOut = this.fuelEnabled && this.fuelKg <= 0.001;
+    const massKg = this.getEffectiveMassKg();
+    const massScale = this.fuelEnabled ? clamp(Math.sqrt(massKg / Math.max(1, p.massKg)), 0.84, 1.15) : 1.0;
 
     // Post-crash wreckage skid & tumble physics
     if (this.damage.crashed) {
+      this.fuelDumpActive = false;
+      this.fuelDumpRateKgPerHr = 0;
+      this.fuelFlowKgPerHr = 0;
+      this.refueling.active = false;
       this.throttle = 0;
       this.n1Pct = Math.max(0, this.n1Pct - 35 * stepDt);
       this.currentThrustN = 0;
@@ -926,7 +1092,7 @@ export class FlightPhysics {
         const deadEnginesAp =
           (this.emergency.engine1Failed || this.damage.engineFireL ? 1 : 0) +
           (this.damage.engineFireR ? 1 : 0);
-        const engineMultAp = deadEnginesAp >= 2 ? 0.0 : deadEnginesAp === 1 ? 0.52 : 1.0;
+        const engineMultAp = fuelOut || deadEnginesAp >= 2 ? 0.0 : deadEnginesAp === 1 ? 0.52 : 1.0;
         const maxAvailThrustN = p.maxThrustN * altThrustFactorAp * machThrustFactorAp * engineMultAp;
 
         // Compute target TAS from active IAS or MACH mode with automatic VMO & MMO envelope protection
@@ -935,13 +1101,13 @@ export class FlightPhysics {
         const qAp = 0.5 * rhoAp * vAirAp * vAirAp;
         const { flapFrac: flapFracAp, clBoost: flapClAp, cdBoost: flapCdAp } = this.getFlapAero(this.flapAngleDeg);
         const stallAoaAp = 15.5 + flapFracAp * 3.0;
-        const effStallIas = p.stallSpeedMs * (1 - flapFracAp * 0.24);
+        const effStallIas = p.stallSpeedMs * massScale * (1 - flapFracAp * 0.24);
         const effStallTas = effStallIas / Math.max(isaAp.sqrtSigma, 0.35);
         const flightPathDegAp = Math.asin(clamp(this.velocity.y / Math.max(this.airspeedMs, 10), -1, 1)) * RAD2DEG;
         const bankCos = Math.max(Math.cos(clamp(this.rollDeg, -60, 60) * DEG2RAD), 0.5);
 
         // Exact equilibrium CL & AoA needed to sustain level flight at current airspeed, altitude, flaps & bank
-        const clReq = clamp((p.massKg * 9.81) / Math.max(qAp * p.wingAreaM2 * bankCos, 1), 0.02, 2.2);
+        const clReq = clamp((massKg * 9.81) / Math.max(qAp * p.wingAreaM2 * bankCos, 1), 0.02, 2.2);
         const aoaTrimDeg = clamp(((clReq - p.cl0 - flapClAp) / p.clAlpha) * RAD2DEG, -6, stallAoaAp - 3.5);
 
         // Estimated aerodynamic drag at current configuration (including transonic wave drag)
@@ -1001,10 +1167,10 @@ export class FlightPhysics {
 
         // 2. Auto-Throttle (Exact Drag + Gravity Climb Feedforward + PI + Acceleration Damping)
         const cosAoa = Math.max(Math.cos(clamp(this.aoaDeg, -20, 25) * DEG2RAD), 0.75);
-        const climbGravityN = p.massKg * 9.81 * Math.sin(flightPathDegAp * DEG2RAD);
+        const climbGravityN = massKg * 9.81 * Math.sin(flightPathDegAp * DEG2RAD);
         const reqThrustN = (dragEstN + climbGravityN) / cosAoa;
         const thrFF = maxAvailThrustN > 1 ? reqThrustN / maxAvailThrustN : 0;
-        const maxAccel = Math.max(maxAvailThrustN / p.massKg, 0.5);
+        const maxAccel = Math.max(maxAvailThrustN / massKg, 0.5);
         const desiredAccel = clamp(spdErr * 0.38, -2.2, 2.2);
         const thrFb = (desiredAccel - ap.accelFilt * 0.35) / maxAccel;
 
@@ -1089,11 +1255,11 @@ export class FlightPhysics {
             const qF = 0.5 * isaF.rho * vAirF * vAirF;
             const { flapFrac: ffF, clBoost: fClF } = this.getFlapAero(this.flapAngleDeg);
             const stallAoaF = 15.5 + ffF * 3.0;
-            const effStallIasF = p.stallSpeedMs * (1 - ffF * 0.24);
+            const effStallIasF = p.stallSpeedMs * massScale * (1 - ffF * 0.24);
             const bankCosF = Math.max(Math.cos(clamp(this.rollDeg, -45, 45) * DEG2RAD), 0.65);
 
             // Exact equilibrium AoA at current speed, flap setting & bank angle
-            const clReqF = clamp((p.massKg * 9.81) / Math.max(qF * p.wingAreaM2 * bankCosF, 1), 0.04, 2.1);
+            const clReqF = clamp((massKg * 9.81) / Math.max(qF * p.wingAreaM2 * bankCosF, 1), 0.04, 2.1);
             const aoaTrimF = clamp(((clReqF - p.cl0 - fClF) / p.clAlpha) * RAD2DEG, -6, stallAoaF - 3.8);
 
             // Alpha-floor / low-speed protection: gently lower target FPA if nearing stall speed
@@ -1143,7 +1309,7 @@ export class FlightPhysics {
         const deadEnginesT =
           (this.emergency.engine1Failed || this.damage.engineFireL ? 1 : 0) +
           (this.damage.engineFireR ? 1 : 0);
-        const engineMultT = deadEnginesT >= 2 ? 0.0 : deadEnginesT === 1 ? 0.52 : 1.0;
+        const engineMultT = fuelOut || deadEnginesT >= 2 ? 0.0 : deadEnginesT === 1 ? 0.52 : 1.0;
         const maxAvailThrustT = p.maxThrustN * atfT * mtfT * engineMultT;
 
         const { targetTasMs: targetTasT } = this.getApTargetTasInfo(this.position.y);
@@ -1151,7 +1317,7 @@ export class FlightPhysics {
         const qT = 0.5 * isaT.rho * vAirT * vAirT;
         const { cdBoost: flapCdT } = this.getFlapAero(this.flapAngleDeg);
         const bankCosT = Math.max(Math.cos(clamp(this.rollDeg, -60, 60) * DEG2RAD), 0.5);
-        const clReqT = clamp((p.massKg * 9.81) / Math.max(qT * p.wingAreaM2 * bankCosT, 1), 0.02, 2.2);
+        const clReqT = clamp((massKg * 9.81) / Math.max(qT * p.wingAreaM2 * bankCosT, 1), 0.02, 2.2);
         const cdWaveT = this.getWaveDragCd(machT);
         const betaTRad = this.sideslipDeg * DEG2RAD;
         const cdEstT =
@@ -1166,10 +1332,10 @@ export class FlightPhysics {
 
         const fpaDegT = Math.asin(clamp(this.velocity.y / Math.max(this.airspeedMs, 10), -1, 1)) * RAD2DEG;
         const cosAoaT = Math.max(Math.cos(clamp(this.aoaDeg, -20, 25) * DEG2RAD), 0.75);
-        const climbGravityT = p.massKg * 9.81 * Math.sin(fpaDegT * DEG2RAD);
+        const climbGravityT = massKg * 9.81 * Math.sin(fpaDegT * DEG2RAD);
         const reqThrustT = (dragEstT + climbGravityT) / cosAoaT;
         const thrFFT = maxAvailThrustT > 1 ? reqThrustT / maxAvailThrustT : 0;
-        const maxAccelT = Math.max(maxAvailThrustT / p.massKg, 0.5);
+        const maxAccelT = Math.max(maxAvailThrustT / massKg, 0.5);
         const spdErrT = targetTasT - this.airspeedMs;
         const desiredAccelT = clamp(spdErrT * 0.36, -2.0, 2.0);
         const thrFbT = (desiredAccelT - ap.accelFilt * 0.35) / maxAccelT;
@@ -1280,8 +1446,8 @@ export class FlightPhysics {
     } else if (this.onGround) {
       // Fixed-wing on runway: zero pitch authority while stationary/taxiing;
       // elevator smoothly builds controlled rotation authority approaching Vr (~140-160 kt)
-      const vrMin = p.takeoffSpeedMs * 0.65;
-      const vrFull = p.takeoffSpeedMs * 0.94;
+      const vrMin = p.takeoffSpeedMs * massScale * 0.65;
+      const vrFull = p.takeoffSpeedMs * massScale * 0.94;
       const rawAuth = clamp((this.airspeedMs - vrMin) / Math.max(1, vrFull - vrMin), 0, 1);
       // Cap ground rotation speed to a smooth commercial airliner rate (~7.5 deg/s) to prevent sudden over-rotation
       const groundRateCap = clamp(7.5 / Math.max(p.pitchRateDegS, 1), 0.3, 0.55);
@@ -1372,18 +1538,19 @@ export class FlightPhysics {
     this.airspeedMs = speed;
     this.groundSpeedMs = Math.hypot(this.velocity.x, this.velocity.z);
 
-    // Engine spool lag & thrust calculation (accounting for single or dual damaged/burning engines)
+    // Engine spool lag & thrust calculation (accounting for single or dual damaged/burning engines and fuel exhaustion)
     const deadEngines =
       (this.emergency.engine1Failed || this.damage.engineFireL ? 1 : 0) +
       (this.damage.engineFireR ? 1 : 0);
-    const engineMult = deadEngines >= 2 ? 0.0 : deadEngines === 1 ? 0.52 : 1.0;
+    const engineMult = fuelOut || deadEngines >= 2 ? 0.0 : deadEngines === 1 ? 0.52 : 1.0;
 
     // Realistic jet engine spool-up/spool-down lag
     const spoolRate = p.vtol ? 8.0 : 1.15;
     this.effectiveThrottle += (this.throttle - this.effectiveThrottle) * clamp(stepDt * spoolRate, 0, 1);
 
-    const targetN1 =
-      deadEngines >= 2
+    const targetN1 = fuelOut
+      ? this.onGround ? 0 : clamp(this.iasMs * 0.14, 4, 14)
+      : deadEngines >= 2
         ? 0
         : deadEngines === 1
           ? 22 + this.effectiveThrottle * 44
@@ -1397,7 +1564,9 @@ export class FlightPhysics {
     const iasCurMs = speed * isa.sqrtSigma;
 
     let netThrustN = 0;
-    if (this.reverseThrust) {
+    if (fuelOut) {
+      netThrustN = 0;
+    } else if (this.reverseThrust) {
       // Reverse thrust acts opposite to motion (~42% max thrust braking)
       netThrustN = -p.maxThrustN * 0.42 * (0.35 + this.effectiveThrottle * 0.65) * engineMult;
     } else if (p.vtol) {
@@ -1407,17 +1576,82 @@ export class FlightPhysics {
     }
     this.currentThrustN = netThrustN;
 
+    // Real-time fuel consumption & emergency jettison (only active when fuelEnabled is ON and not actively refueling)
+    if (this.fuelEnabled && !this.refueling?.active) {
+      const burnKgPerSec = computeFuelFlowKgPerSec(this.spec, {
+        effectiveThrottle: this.effectiveThrottle,
+        currentThrustN: this.currentThrustN,
+        altM: this.position.y,
+        reverseThrust: this.reverseThrust,
+        deadEngines,
+        onGround: this.onGround,
+        crashed: this.damage.crashed,
+        fuelExhausted: fuelOut,
+      });
+      this.fuelFlowKgPerHr = burnKgPerSec * 3600;
+      const burnConsumed = consumeFuelFromTanks(this.fuelTanks, burnKgPerSec * stepDt);
+      this.fuelTanks = {
+        leftKg: burnConsumed.leftKg,
+        centerKg: burnConsumed.centerKg,
+        rightKg: burnConsumed.rightKg,
+      };
+      this.fuelKg = burnConsumed.totalKg;
+
+      if (this.fuelDumpActive) {
+        if (this.onGround) {
+          this.fuelDumpActive = false;
+          this.fuelDumpRateKgPerHr = 0;
+        } else {
+          const minRemainKg = getDumpMinRemainKg(this.spec);
+          if (this.fuelKg <= minRemainKg + 0.01) {
+            this.fuelDumpActive = false;
+            this.fuelDumpRateKgPerHr = 0;
+            this.onFuelDumpAutoStop?.(minRemainKg);
+          } else {
+            const dumpStepKg = Math.min(
+              (fuelSpec.dumpRateKgPerMin / 60) * stepDt,
+              Math.max(0, this.fuelKg - minRemainKg),
+            );
+            const dumpConsumed = consumeFuelFromTanks(this.fuelTanks, dumpStepKg);
+            this.fuelTanks = {
+              leftKg: dumpConsumed.leftKg,
+              centerKg: dumpConsumed.centerKg,
+              rightKg: dumpConsumed.rightKg,
+            };
+            this.fuelKg = dumpConsumed.totalKg;
+            this.fuelDumpRateKgPerHr = fuelSpec.dumpRateKgPerMin * 60;
+          }
+        }
+      } else {
+        this.fuelDumpRateKgPerHr = 0;
+      }
+
+      if (this.fuelKg <= 0.001) {
+        this.fuelKg = 0;
+        if (!this.fuelExhausted) {
+          this.fuelExhausted = true;
+          this.onFuelExhausted?.();
+        }
+      }
+      this._updateFuelStatusFlags();
+    } else {
+      this.fuelFlowKgPerHr = 0;
+      this.fuelDumpRateKgPerHr = 0;
+      this.fuelDumpActive = false;
+    }
+
     const accel = new THREE.Vector3(0, -9.81 + extraDowndraft, 0);
     let liftWeightRatio = 0;
 
     if (p.vtol) {
-      // Smooth VTOL / drone flight model
-      const liftAcc = (this.effectiveThrottle * 1.85) * 9.81;
+      // Smooth VTOL / drone flight model (respects fuel exhaustion when fuelEnabled is ON)
+      const liftFactor = fuelOut ? 0 : this.effectiveThrottle * 1.85;
+      const liftAcc = liftFactor * 9.81 * (this.fuelEnabled ? (p.massKg / Math.max(1, massKg)) : 1.0);
       accel.y += liftAcc * Math.cos(pRad) * Math.cos(rRad);
-      const fwdSpeedTarget = -Math.sin(pRad) * p.cruiseSpeedMs * 1.4;
-      accel.x += (Math.sin(hRad) * fwdSpeedTarget - this.velocity.x) * 1.2;
-      accel.z += (-Math.cos(hRad) * fwdSpeedTarget - this.velocity.z) * 1.2;
-      accel.y += (-this.velocity.y) * 1.1;
+      const fwdSpeedTarget = fuelOut ? 0 : -Math.sin(pRad) * p.cruiseSpeedMs * 1.4;
+      accel.x += (Math.sin(hRad) * fwdSpeedTarget - this.velocity.x) * (fuelOut ? 0.25 : 1.2);
+      accel.z += (-Math.cos(hRad) * fwdSpeedTarget - this.velocity.z) * (fuelOut ? 0.25 : 1.2);
+      accel.y += (-this.velocity.y) * (fuelOut ? 0.2 : 1.1);
       if (this.speedbrake) {
         accel.x -= this.velocity.x * 1.5;
         accel.z -= this.velocity.z * 1.5;
@@ -1461,7 +1695,7 @@ export class FlightPhysics {
 
       // Lift coefficient with nonlinear Fowler flaps, ground effect & realistic stall drop-off
       let cl = (p.cl0 + flapCl + p.clAlpha * aoaRad) * liftGeMult;
-      const effectiveStallIas = p.stallSpeedMs * (1 - flapFrac * 0.24);
+      const effectiveStallIas = p.stallSpeedMs * massScale * (1 - flapFrac * 0.24);
       const isStalling = airborne && (aoaDeg > stallAoa || iasCurMs < effectiveStallIas * 0.96);
       if (aoaDeg > stallAoa) {
         cl *= Math.max(0.35, 1 - (aoaDeg - stallAoa) * 0.075);
@@ -1479,11 +1713,11 @@ export class FlightPhysics {
       const dragN = q * p.wingAreaM2 * cd;
 
       // Thrust vector along nose
-      accel.addScaledVector(forward, netThrustN / p.massKg);
+      accel.addScaledVector(forward, netThrustN / massKg);
 
       // Lift acts strictly perpendicular to air-relative velocity vector & banked by roll angle,
       // conserving mechanical energy so climbing naturally trades excess thrust/speed for altitude
-      const liftAcc = liftN / p.massKg;
+      const liftAcc = liftN / massKg;
       liftWeightRatio = liftAcc / 9.81;
       this.gForce = clamp(liftWeightRatio, -1.5, 4.5);
 
@@ -1514,7 +1748,7 @@ export class FlightPhysics {
 
       // Drag opposes air velocity
       if (speed > 0.5) {
-        const dragAcc = dragN / p.massKg;
+        const dragAcc = dragN / massKg;
         accel.addScaledVector(airVel, -dragAcc / speed);
       }
 
@@ -1523,7 +1757,7 @@ export class FlightPhysics {
       if (airborne && horizAirSpdNow > 10) {
         const cyBeta = 0.52;
         const sideForceN = -q * p.wingAreaM2 * cyBeta * betaRad;
-        const sideAccel = clamp(sideForceN / p.massKg, -6.5, 6.5);
+        const sideAccel = clamp(sideForceN / massKg, -6.5, 6.5);
         accel.x += rightHorizX * sideAccel;
         accel.z += rightHorizZ * sideAccel;
         this.lateralG = clamp(-sideAccel / 9.81, -0.5, 0.5);
@@ -1582,7 +1816,11 @@ export class FlightPhysics {
         const gearReady = this.gearPos >= 0.75 && !this.damage.gearDamaged;
         const onPaved = isOnRunwayFn ? isOnRunwayFn(this.position.x, this.position.z) : true;
 
-        // Auto-disengage AP & A/THR upon touchdown (and retard throttle to idle if A/THR was driving it)
+        // Auto-disengage AP, A/THR & fuel jettison upon touchdown
+        if (this.fuelDumpActive) {
+          this.fuelDumpActive = false;
+          this.fuelDumpRateKgPerHr = 0;
+        }
         if (this.ap.enabled) this.ap.enabled = false;
         if (this.ap.autoThrottle) {
           this.ap.autoThrottle = false;
@@ -1630,6 +1868,12 @@ export class FlightPhysics {
               dmg,
               absFpm >= 860 ? `严重重着陆（${impactFpm} fpm · 起落架受损）` : `重着陆结构受损（${impactFpm} fpm）`,
               { sparks: true, shake: 0.7, fire: absFpm >= 950 },
+            );
+          } else if (this.fuelEnabled && this.overweightForLanding && absFpm >= 420 && absFpm < 610) {
+            this.applyDamage(
+              12,
+              `超最大着陆重量重着陆 (OVERWEIGHT ${Math.round(this.grossMassKg / 1000)}t · ${impactFpm} fpm)`,
+              { sparks: true, shake: 0.45 },
             );
           } else if (this.onTouchdown) {
             this.onTouchdown(this.lastTouchdownFpm);

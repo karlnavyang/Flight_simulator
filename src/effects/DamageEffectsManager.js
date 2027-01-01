@@ -19,6 +19,50 @@ function createSoftParticleTexture(inner, mid, outer) {
   return tex;
 }
 
+function createFuelStreamTexture() {
+  const w = 128;
+  const h = 256;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  ctx.clearRect(0, 0, w, h);
+
+  // With flipY=true: y=h is uv.y=0 (nozzle tip), y=0 is uv.y=1 (plume tail).
+  // Smoothly ramp in at nozzle and feather cleanly to zero at the tail.
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+  for (let y = 0; y < h; y++) {
+    const t = 1 - y / (h - 1); // 0 at nozzle -> 1 at tail
+    const leadIn = Math.min(1, t / 0.06);
+    const tailFade = Math.pow(Math.max(0, 1 - t), 1.35);
+    const env = leadIn * tailFade;
+    for (let x = 0; x < w; x++) {
+      const u = x / w;
+      const ang = u * Math.PI * 2;
+      // Seamless circumferential wispy vapor streaks
+      const streak =
+        0.72 +
+        0.16 * Math.sin(ang * 3 + t * 5.2) +
+        0.12 * Math.cos(ang * 5 - t * 8.4) +
+        0.08 * Math.sin(ang * 7 + t * 13.0);
+      const a = Math.max(0, Math.min(1, env * streak));
+      const idx = (y * w + x) * 4;
+      d[idx] = 244;
+      d[idx + 1] = 249;
+      d[idx + 2] = 255;
+      d[idx + 3] = Math.round(a * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 /**
  * Renders 3D visual effects for aircraft damage & crashes:
  * - Trailing engine fire & dark smoke plumes (in flight or on ground)
@@ -52,8 +96,24 @@ export class DamageEffectsManager {
       'rgba(210, 218, 228, 0.50)',
       'rgba(195, 205, 218, 0.0)',
     );
+    this.fuelMistTex = createSoftParticleTexture(
+      'rgba(242, 248, 255, 0.85)',
+      'rgba(220, 236, 252, 0.50)',
+      'rgba(198, 222, 245, 0.0)',
+    );
+    this.fuelStreamTex = createFuelStreamTexture();
+
+    // Layer A: Attached dual volumetric spray plume cones (100% continuous at any speed/FPS)
+    this.fuelPlumeGroup = new THREE.Group();
+    this.fuelPlumeGroup.name = 'FuelDumpPlumeGroup';
+    this.fuelPlumeGroup.visible = false;
+    this.group.add(this.fuelPlumeGroup);
+    this._fuelPlumeRigs = []; // [{ rig, innerMesh, outerMesh, innerMat, outerMat }]
+    this._fuelPlumeTime = 0;
 
     this.particles = []; // { sprite, vel, age, maxAge, startScale, endScale, startOpacity, gravity }
+    this.fuelParticles = []; // Layer B: Gap-free interpolated trailing mist billows
+    this._prevNozzlePositions = [];
     this.debris = [];    // { mesh, vel, rotVel, age, maxAge }
     this._emitAccum = 0;
 
@@ -68,6 +128,14 @@ export class DamageEffectsManager {
       p.sprite.material.dispose();
     }
     this.particles = [];
+
+    for (const p of this.fuelParticles) {
+      this.group.remove(p.sprite);
+      p.sprite.material.dispose();
+    }
+    this.fuelParticles = [];
+    this._prevNozzlePositions = [];
+    if (this.fuelPlumeGroup) this.fuelPlumeGroup.visible = false;
 
     for (const d of this.debris) {
       this.group.remove(d.mesh);
@@ -246,10 +314,170 @@ export class DamageEffectsManager {
     }
   }
 
-  /** Continuous update for engine fire/smoke trails, wreckage fire, particles, and debris physics. */
+  _ensureFuelPlumeRig(index) {
+    while (this._fuelPlumeRigs.length <= index) {
+      const rig = new THREE.Group();
+      // CylinderGeometry(rTop, rBottom): rotateX(+PI/2) + translate(0,0,0.5) places rBottom (uv.y=0) at z=0 nozzle tip
+      // and flares straight aft to rTop (uv.y=1) at z=+1.0.
+      const innerGeo = new THREE.CylinderGeometry(1.35, 0.16, 1.0, 14, 1, true);
+      innerGeo.rotateX(Math.PI / 2);
+      innerGeo.translate(0, 0, 0.5);
+      const innerMat = new THREE.MeshBasicMaterial({
+        map: this.fuelStreamTex,
+        color: 0xf4faff,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const innerMesh = new THREE.Mesh(innerGeo, innerMat);
+      rig.add(innerMesh);
+
+      const outerGeo = new THREE.CylinderGeometry(3.8, 0.32, 1.0, 14, 1, true);
+      outerGeo.rotateX(Math.PI / 2);
+      outerGeo.translate(0, 0, 0.5);
+      const outerMat = new THREE.MeshBasicMaterial({
+        map: this.fuelStreamTex,
+        color: 0xdceeff,
+        transparent: true,
+        opacity: 0.40,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      });
+      const outerMesh = new THREE.Mesh(outerGeo, outerMat);
+      rig.add(outerMesh);
+
+      this.fuelPlumeGroup.add(rig);
+      this._fuelPlumeRigs.push({ rig, innerMesh, outerMesh, innerMat, outerMat });
+    }
+    return this._fuelPlumeRigs[index];
+  }
+
+  _spawnFuelMist({ pos, vel, startScale = 2.2, endScale = 13.5, maxAge = 2.6, opacity = 0.30, gravity = -0.6 }) {
+    if (this.fuelParticles.length > 260) {
+      const oldest = this.fuelParticles.shift();
+      this.group.remove(oldest.sprite);
+      oldest.sprite.material.dispose();
+    }
+    const mat = new THREE.SpriteMaterial({
+      map: this.fuelMistTex,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+      color: new THREE.Color(0.95, 0.98, 1.0),
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.copy(pos);
+    sprite.scale.set(startScale, startScale, 1);
+    this.group.add(sprite);
+    this.fuelParticles.push({
+      sprite,
+      vel: vel.clone(),
+      age: 0,
+      maxAge,
+      startScale,
+      endScale,
+      startOpacity: opacity,
+      gravity,
+    });
+  }
+
+  /** Continuous update for engine fire/smoke trails, fuel jettison plumes & mist wake, wreckage fire, particles, and debris physics. */
   update(dt, physics, aircraftMesh, terrainHeightFn, wind) {
     const stepDt = Math.min(dt, 0.05);
     this._emitAccum += stepDt;
+
+    // Two-layer continuous fuel jettison visual:
+    // Layer A = dual attached volumetric spray plume cones (gap-free at any airspeed/FPS)
+    // Layer B = interpolated overlapping trailing vapor mist billows blending off the cone tails
+    if (physics?.fuelEnabled && physics.fuelDumpActive && !physics.onGround && !physics.damage.crashed && aircraftMesh) {
+      this._fuelPlumeTime += stepDt;
+      aircraftMesh.updateMatrixWorld(true);
+      const size = aircraftMesh.userData?.size;
+      const span = size?.x || 40;
+      const len = size?.z || 40;
+      const s = Math.max(0.28, Math.min(1.65, span / 52));
+      const nozzles = aircraftMesh.userData?.fuelDumpNozzles?.length
+        ? aircraftMesh.userData.fuelDumpNozzles
+        : [
+            new THREE.Vector3(-span * 0.39, (size?.y || 12) * 0.34, len * 0.08),
+            new THREE.Vector3(span * 0.39, (size?.y || 12) * 0.34, len * 0.08),
+          ];
+
+      const aftDir = new THREE.Vector3(0, 0, 1).transformDirection(aircraftMesh.matrixWorld).normalize();
+      const upDir = new THREE.Vector3(0, 1, 0).transformDirection(aircraftMesh.matrixWorld).normalize();
+      // Slight ~4° downward gravity sag relative to aircraft aft axis
+      const plumeDir = aftDir.clone().addScaledVector(upDir, -0.07).normalize();
+      const plumeQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), plumeDir);
+      const wVx = (wind?.vx || 0) * 0.55;
+      const wVz = (wind?.vz || 0) * 0.55;
+
+      this.fuelPlumeGroup.visible = true;
+      for (let i = 0; i < this._fuelPlumeRigs.length; i++) {
+        this._fuelPlumeRigs[i].rig.visible = i < nozzles.length;
+      }
+
+      const emitPos = new THREE.Vector3();
+      for (let i = 0; i < nozzles.length; i++) {
+        const wp = nozzles[i].clone().applyMatrix4(aircraftMesh.matrixWorld);
+        const rigEntry = this._ensureFuelPlumeRig(i);
+        rigEntry.rig.visible = true;
+        rigEntry.rig.position.copy(wp);
+        rigEntry.rig.quaternion.copy(plumeQuat);
+
+        const pulse = 0.94 + 0.06 * Math.sin(this._fuelPlumeTime * 15.0 + i * 2.1);
+        rigEntry.innerMesh.scale.set(s * pulse, s * pulse, 24 * s);
+        rigEntry.outerMesh.scale.set(s * (1.0 + 0.06 * Math.cos(this._fuelPlumeTime * 11.0 + i)), s * (1.0 + 0.06 * Math.cos(this._fuelPlumeTime * 11.0 + i)), 54 * s);
+        rigEntry.innerMesh.rotation.z = this._fuelPlumeTime * 2.6 * (i % 2 === 0 ? 1 : -1);
+        rigEntry.outerMesh.rotation.z = -this._fuelPlumeTime * 1.4 * (i % 2 === 0 ? 1 : -1);
+        rigEntry.innerMat.opacity = 0.68 + 0.08 * Math.sin(this._fuelPlumeTime * 18.0 + i);
+        rigEntry.outerMat.opacity = 0.36 + 0.06 * Math.cos(this._fuelPlumeTime * 13.0 + i);
+
+        // Layer B: spawn interpolated billowing vapor puffs off the cone mid-tail (no gaps even at high airspeed!)
+        const tailAnchor = wp.clone().addScaledVector(plumeDir, 18 * s);
+        const prevAnchor = this._prevNozzlePositions[i];
+        if (!prevAnchor || prevAnchor.distanceTo(tailAnchor) > 180 * s) {
+          this._spawnFuelMist({
+            pos: tailAnchor,
+            vel: new THREE.Vector3(wVx + (Math.random() - 0.5) * 1.8 * s, -1.6 * s, wVz + (Math.random() - 0.5) * 1.8 * s),
+            startScale: 2.2 * s,
+            endScale: 13.5 * s,
+            maxAge: 2.2 + Math.random() * 1.2,
+            opacity: 0.30,
+            gravity: -0.6,
+          });
+        } else {
+          const distMoved = prevAnchor.distanceTo(tailAnchor);
+          const subSteps = Math.max(2, Math.min(8, Math.ceil(distMoved / (2.0 * s))));
+          for (let k = 1; k <= subSteps; k++) {
+            const frac = k / subSteps;
+            emitPos.lerpVectors(prevAnchor, tailAnchor, frac);
+            emitPos.x += (Math.random() - 0.5) * 0.9 * s;
+            emitPos.y += (Math.random() - 0.5) * 0.6 * s;
+            emitPos.z += (Math.random() - 0.5) * 0.9 * s;
+            this._spawnFuelMist({
+              pos: emitPos,
+              vel: new THREE.Vector3(
+                wVx + (Math.random() - 0.5) * 2.0 * s,
+                -1.6 * s + (Math.random() - 0.5) * 0.8 * s,
+                wVz + (Math.random() - 0.5) * 2.0 * s,
+              ),
+              startScale: 2.2 * s,
+              endScale: 13.5 * s,
+              maxAge: 2.2 + Math.random() * 1.2,
+              opacity: 0.30,
+              gravity: -0.6,
+            });
+          }
+        }
+        this._prevNozzlePositions[i] = tailAnchor;
+      }
+      this._prevNozzlePositions.length = nozzles.length;
+    } else {
+      if (this.fuelPlumeGroup) this.fuelPlumeGroup.visible = false;
+      this._prevNozzlePositions = [];
+    }
 
     // Emit continuous fire/smoke if aircraft has engine fire, severe damage, belly scraping, or crashed wreckage
     if (physics && aircraftMesh && this._emitAccum >= 0.06) {
@@ -329,6 +557,27 @@ export class DamageEffectsManager {
       const sc = p.startScale + (p.endScale - p.startScale) * t;
       p.sprite.scale.set(sc, sc, 1);
       p.sprite.material.opacity = p.startOpacity * (1 - t);
+    }
+
+    // Advance dedicated fuel jettison vapor mist particles (smooth expansion + gentle dispersion + quadratic fade)
+    for (let i = this.fuelParticles.length - 1; i >= 0; i--) {
+      const p = this.fuelParticles[i];
+      p.age += stepDt;
+      if (p.age >= p.maxAge) {
+        this.group.remove(p.sprite);
+        p.sprite.material.dispose();
+        this.fuelParticles.splice(i, 1);
+        continue;
+      }
+      const t = p.age / p.maxAge;
+      p.vel.y += p.gravity * stepDt;
+      p.vel.x *= Math.max(0, 1 - 0.35 * stepDt);
+      p.vel.z *= Math.max(0, 1 - 0.35 * stepDt);
+      p.sprite.position.addScaledVector(p.vel, stepDt);
+      const sc = p.startScale + (p.endScale - p.startScale) * Math.pow(t, 0.78);
+      p.sprite.scale.set(sc, sc, 1);
+      const fade = (1 - t) * (1 - t);
+      p.sprite.material.opacity = p.startOpacity * fade;
     }
 
     // Advance 3D tumbling debris chunks with terrain bounce & friction

@@ -6,6 +6,8 @@ import {
   clamp,
   latLonToTile,
   lerp,
+  shortestDeltaLonDeg,
+  wrapLonDeg,
 } from '../world/geo.js';
 import { haversineKmAndBearing } from '../ui/MissionPlannerUI.js';
 
@@ -361,9 +363,10 @@ export class RouteProfileEngine {
       const seg = legSegments[i];
       if (clampedD <= seg.endDistKm || i === legSegments.length - 1) {
         const t = seg.distKm > 1e-4 ? clamp((clampedD - seg.startDistKm) / seg.distKm, 0, 1) : 0;
+        const dLon = shortestDeltaLonDeg(seg.fromLon, seg.toLon);
         return {
           lat: lerp(seg.fromLat, seg.toLat, t),
-          lon: lerp(seg.fromLon, seg.toLon, t),
+          lon: wrapLonDeg(seg.fromLon + dLon * t),
           bearingDeg: seg.bearingDeg,
           legIndex: seg.legIndex,
         };

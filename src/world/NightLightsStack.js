@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import viirsIndexData from '../data/viirs_index.json';
-import { latLonToTile, tileBounds, clamp } from './geo.js';
+import { latLonToTile, tileBounds, tileXRangeWrapped, clamp } from './geo.js';
 
 const VIIRS_Z = viirsIndexData?.z || 8;
 const ONLINE_VIIRS_URL = (z, x, y) =>
@@ -174,8 +174,7 @@ export class NightLightsStack {
     const maxCoord = (1 << this.z) - 1;
     const tNW = latLonToTile(nw.lat, nw.lon, this.z);
     const tSE = latLonToTile(se.lat, se.lon, this.z);
-    const x0 = clamp(Math.min(tNW.x, tSE.x), 0, maxCoord);
-    const x1 = clamp(Math.max(tNW.x, tSE.x), 0, maxCoord);
+    const xList = tileXRangeWrapped(nw.lon, se.lon, this.z);
     const y0 = clamp(Math.min(tNW.y, tSE.y), 0, maxCoord);
     const y1 = clamp(Math.max(tNW.y, tSE.y), 0, maxCoord);
 
@@ -185,7 +184,7 @@ export class NightLightsStack {
 
     let stampedAny = false;
     for (let ty = y0; ty <= y1; ty++) {
-      for (let tx = x0; tx <= x1; tx++) {
+      for (const tx of xList) {
         const key = `${tx}/${ty}`;
         const cached = this.tileCache.get(key);
         if (cached) {
@@ -253,13 +252,11 @@ export class NightLightsStack {
 
   _stampTile(rec) {
     if (!rec?.img || (rec.img.width === 0 && rec.img.naturalWidth === 0)) return false;
-    const b = rec.bounds;
-    const nw = this.projection.latLonToXZ(b.north, b.west);
-    const se = this.projection.latLonToXZ(b.south, b.east);
-    const tileMinX = Math.min(nw.x, se.x);
-    const tileMaxX = Math.max(nw.x, se.x);
-    const tileMinZ = Math.min(nw.z, se.z);
-    const tileMaxZ = Math.max(nw.z, se.z);
+    const tb = this.projection.tileBoundsToXZ(rec.bounds);
+    const tileMinX = tb.minX;
+    const tileMaxX = tb.maxX;
+    const tileMinZ = tb.minZ;
+    const tileMaxZ = tb.maxZ;
     const tileW = tileMaxX - tileMinX;
     const tileD = tileMaxZ - tileMinZ;
     if (tileW <= 1 || tileD <= 1) return false;

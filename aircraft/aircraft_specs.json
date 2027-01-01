@@ -5,7 +5,8 @@
     "length": "meters",
     "speed": "m/s (and knots in UI)",
     "thrust": "Newtons (N)",
-    "rates": "deg/s"
+    "rates": "deg/s",
+    "fuel": "liters (volume), kg (mass), kg/h (flow), kg/min (dump)"
   },
   "defaultAircraft": "B787",
   "aircraft": {
@@ -52,6 +53,31 @@
         "yawRateDegS": 4.5,
         "damping": 2.4,
         "vtol": false
+      },
+      "fuel": {
+        "manualSource": "Boeing 787-8 Airport Planning Manual",
+        "fuelType": "Jet-A1",
+        "densityKgPerL": 0.803,
+        "capacityLiters": 126903,
+        "capacityKg": 101894,
+        "oewKg": 119975,
+        "zfwKg": 126000,
+        "mtowKg": 227930,
+        "mlwKg": 172365,
+        "cruiseBurnKgPerHr": 5150,
+        "idleBurnKgPerHr": 680,
+        "maxThrustBurnKgPerHr": 13400,
+        "cruiseThrustFrac": 0.208,
+        "reserveMinutes": 45,
+        "contingencyPct": 0.05,
+        "taxiFuelKg": 450,
+        "climbExtraKg": 1950,
+        "maxRangeKm": 14816,
+        "dumpCapable": true,
+        "dumpSystemLabel": "翼尖应急放油系统",
+        "dumpRateKgPerMin": 1360,
+        "dumpMinRemainKg": 7000,
+        "tanks": { "leftKg": 16800, "centerKg": 68294, "rightKg": 16800 }
       }
     },
     "B747": {
@@ -97,6 +123,31 @@
         "yawRateDegS": 4.0,
         "damping": 2.3,
         "vtol": false
+      },
+      "fuel": {
+        "manualSource": "Boeing 747-8I Airport Planning Manual",
+        "fuelType": "Jet-A1",
+        "densityKgPerL": 0.803,
+        "capacityLiters": 238609,
+        "capacityKg": 191603,
+        "oewKg": 220128,
+        "zfwKg": 256000,
+        "mtowKg": 447696,
+        "mlwKg": 312072,
+        "cruiseBurnKgPerHr": 10600,
+        "idleBurnKgPerHr": 1400,
+        "maxThrustBurnKgPerHr": 26800,
+        "cruiseThrustFrac": 0.202,
+        "reserveMinutes": 45,
+        "contingencyPct": 0.05,
+        "taxiFuelKg": 850,
+        "climbExtraKg": 3750,
+        "maxRangeKm": 14310,
+        "dumpCapable": true,
+        "dumpSystemLabel": "翼尖应急放油系统",
+        "dumpRateKgPerMin": 2000,
+        "dumpMinRemainKg": 12000,
+        "tanks": { "leftKg": 55800, "centerKg": 80003, "rightKg": 55800 }
       }
     },
     "B737": {
@@ -142,6 +193,31 @@
         "yawRateDegS": 5.5,
         "damping": 2.6,
         "vtol": false
+      },
+      "fuel": {
+        "manualSource": "Boeing 737-800 Airport Planning Manual",
+        "fuelType": "Jet-A1",
+        "densityKgPerL": 0.803,
+        "capacityLiters": 26024,
+        "capacityKg": 20897,
+        "oewKg": 41413,
+        "zfwKg": 57500,
+        "mtowKg": 79016,
+        "mlwKg": 66361,
+        "cruiseBurnKgPerHr": 2580,
+        "idleBurnKgPerHr": 380,
+        "maxThrustBurnKgPerHr": 6500,
+        "cruiseThrustFrac": 0.210,
+        "reserveMinutes": 45,
+        "contingencyPct": 0.05,
+        "taxiFuelKg": 200,
+        "climbExtraKg": 750,
+        "maxRangeKm": 5436,
+        "dumpCapable": true,
+        "dumpSystemLabel": "应急放油阀",
+        "dumpRateKgPerMin": 380,
+        "dumpMinRemainKg": 2200,
+        "tanks": { "leftKg": 3915, "centerKg": 13067, "rightKg": 3915 }
       }
     },
     "A320": {
@@ -187,6 +263,31 @@
         "yawRateDegS": 5.5,
         "damping": 2.7,
         "vtol": false
+      },
+      "fuel": {
+        "manualSource": "Airbus A320neo Aircraft Characteristics Manual",
+        "fuelType": "Jet-A1",
+        "densityKgPerL": 0.803,
+        "capacityLiters": 23740,
+        "capacityKg": 19063,
+        "oewKg": 44300,
+        "zfwKg": 59000,
+        "mtowKg": 79000,
+        "mlwKg": 67400,
+        "cruiseBurnKgPerHr": 2060,
+        "idleBurnKgPerHr": 320,
+        "maxThrustBurnKgPerHr": 5400,
+        "cruiseThrustFrac": 0.205,
+        "reserveMinutes": 45,
+        "contingencyPct": 0.05,
+        "taxiFuelKg": 180,
+        "climbExtraKg": 670,
+        "maxRangeKm": 6300,
+        "dumpCapable": true,
+        "dumpSystemLabel": "应急放油阀",
+        "dumpRateKgPerMin": 360,
+        "dumpMinRemainKg": 2000,
+        "tanks": { "leftKg": 6220, "centerKg": 6623, "rightKg": 6220 }
       }
     },
     "A350": {
@@ -232,6 +333,31 @@
         "yawRateDegS": 4.5,
         "damping": 2.4,
         "vtol": false
+      },
+      "fuel": {
+        "manualSource": "Airbus A350-900 Aircraft Characteristics Manual",
+        "fuelType": "Jet-A1",
+        "densityKgPerL": 0.800,
+        "capacityLiters": 140795,
+        "capacityKg": 112636,
+        "oewKg": 142400,
+        "zfwKg": 170000,
+        "mtowKg": 283000,
+        "mlwKg": 207000,
+        "cruiseBurnKgPerHr": 5700,
+        "idleBurnKgPerHr": 740,
+        "maxThrustBurnKgPerHr": 14600,
+        "cruiseThrustFrac": 0.215,
+        "reserveMinutes": 45,
+        "contingencyPct": 0.05,
+        "taxiFuelKg": 480,
+        "climbExtraKg": 2120,
+        "maxRangeKm": 15000,
+        "dumpCapable": true,
+        "dumpSystemLabel": "翼尖应急放油系统",
+        "dumpRateKgPerMin": 1200,
+        "dumpMinRemainKg": 10000,
+        "tanks": { "leftKg": 21500, "centerKg": 69636, "rightKg": 21500 }
       }
     },
     "A380": {
@@ -277,6 +403,31 @@
         "yawRateDegS": 3.8,
         "damping": 2.2,
         "vtol": false
+      },
+      "fuel": {
+        "manualSource": "Airbus A380-800 Aircraft Characteristics Manual",
+        "fuelType": "Jet-A1",
+        "densityKgPerL": 0.800,
+        "capacityLiters": 320000,
+        "capacityKg": 256000,
+        "oewKg": 277000,
+        "zfwKg": 318000,
+        "mtowKg": 575000,
+        "mlwKg": 394000,
+        "cruiseBurnKgPerHr": 13200,
+        "idleBurnKgPerHr": 1650,
+        "maxThrustBurnKgPerHr": 31500,
+        "cruiseThrustFrac": 0.273,
+        "reserveMinutes": 45,
+        "contingencyPct": 0.05,
+        "taxiFuelKg": 1100,
+        "climbExtraKg": 4700,
+        "maxRangeKm": 14816,
+        "dumpCapable": true,
+        "dumpSystemLabel": "翼尖应急放油系统",
+        "dumpRateKgPerMin": 2500,
+        "dumpMinRemainKg": 15000,
+        "tanks": { "leftKg": 78000, "centerKg": 100000, "rightKg": 78000 }
       }
     },
     "EVTOL": {
@@ -316,6 +467,31 @@
         "yawRateDegS": 22,
         "damping": 3.5,
         "vtol": true
+      },
+      "fuel": {
+        "manualSource": "Hybrid eVTOL Air Taxi Flight Manual",
+        "fuelType": "SAF 混动航煤",
+        "densityKgPerL": 0.800,
+        "capacityLiters": 240,
+        "capacityKg": 192,
+        "oewKg": 1850,
+        "zfwKg": 2210,
+        "mtowKg": 2450,
+        "mlwKg": 2400,
+        "cruiseBurnKgPerHr": 118,
+        "idleBurnKgPerHr": 18,
+        "maxThrustBurnKgPerHr": 225,
+        "cruiseThrustFrac": 0.70,
+        "reserveMinutes": 15,
+        "contingencyPct": 0.05,
+        "taxiFuelKg": 2,
+        "climbExtraKg": 6,
+        "maxRangeKm": 360,
+        "dumpCapable": true,
+        "dumpSystemLabel": "尾部应急排油阀",
+        "dumpRateKgPerMin": 28,
+        "dumpMinRemainKg": 18,
+        "tanks": { "leftKg": 0, "centerKg": 192, "rightKg": 0 }
       }
     },
     "drone": {
@@ -355,6 +531,31 @@
         "yawRateDegS": 45,
         "damping": 4.5,
         "vtol": true
+      },
+      "fuel": {
+        "manualSource": "Heavy-Lift Hybrid Survey UAV Manual",
+        "fuelType": "航空汽油",
+        "densityKgPerL": 0.720,
+        "capacityLiters": 6.0,
+        "capacityKg": 4.32,
+        "oewKg": 11.7,
+        "zfwKg": 13.7,
+        "mtowKg": 18.5,
+        "mlwKg": 18.0,
+        "cruiseBurnKgPerHr": 3.35,
+        "idleBurnKgPerHr": 0.45,
+        "maxThrustBurnKgPerHr": 6.2,
+        "cruiseThrustFrac": 0.675,
+        "reserveMinutes": 10,
+        "contingencyPct": 0.05,
+        "taxiFuelKg": 0.04,
+        "climbExtraKg": 0.11,
+        "maxRangeKm": 105,
+        "dumpCapable": true,
+        "dumpSystemLabel": "机腹应急放油口",
+        "dumpRateKgPerMin": 1.2,
+        "dumpMinRemainKg": 0.4,
+        "tanks": { "leftKg": 0, "centerKg": 4.32, "rightKg": 0 }
       }
     }
   }

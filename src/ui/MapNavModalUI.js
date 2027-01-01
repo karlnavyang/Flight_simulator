@@ -6,8 +6,11 @@ import {
   clamp,
   dirXZToHeading,
   latLonToTileFloat,
+  lerp,
   normalizeHeadingDeg,
+  shortestDeltaLonDeg,
   tileToLatLon,
+  wrapLonDeg,
 } from '../world/geo.js';
 import { haversineKmAndBearing } from './MissionPlannerUI.js';
 
@@ -267,12 +270,12 @@ export class MapNavModalUI {
           const worldPx = 256 * Math.pow(2, this.zoom);
           const cTile = latLonToTileFloat(this.centerLat, this.centerLon, 0);
           const ll = tileToLatLon(
-            clamp(cTile.x - dx / worldPx, 0.0005, 0.9995),
+            (((cTile.x - dx / worldPx) % 1) + 1) % 1,
             clamp(cTile.y - dy / worldPx, 0.02, 0.98),
             0,
           );
           this.centerLat = clamp(ll.lat, -80.0, 80.0);
-          this.centerLon = clamp(ll.lon, -179.5, 179.5);
+          this.centerLon = wrapLonDeg(ll.lon);
           this._renderCurrent();
           return;
         }
@@ -339,11 +342,11 @@ export class MapNavModalUI {
           if (!this.followPlayer) {
             const worldPx = 256 * Math.pow(2, this.zoom);
             const pTile = latLonToTileFloat(beforeLL.lat, beforeLL.lon, 0);
-            const newCenterTileX = clamp(pTile.x - (mx - this._mapViewW * 0.5) / worldPx, 0.0005, 0.9995);
+            const newCenterTileX = (((pTile.x - (mx - this._mapViewW * 0.5) / worldPx) % 1) + 1) % 1;
             const newCenterTileY = clamp(pTile.y - (my - this._mapViewH * 0.5) / worldPx, 0.02, 0.98);
             const cLL = tileToLatLon(newCenterTileX, newCenterTileY, 0);
             this.centerLat = clamp(cLL.lat, -80.0, 80.0);
-            this.centerLon = clamp(cLL.lon, -179.5, 179.5);
+            this.centerLon = wrapLonDeg(cLL.lon);
           }
           this._updateMapToolbar();
           this._renderCurrent();
@@ -549,16 +552,28 @@ export class MapNavModalUI {
       return;
     }
     let minMx = Infinity, maxMx = -Infinity, minMy = Infinity, maxMy = -Infinity;
+    let prevUnwrappedX = null;
+    let prevRawModX = null;
     for (const p of pts) {
       const m = latLonToTileFloat(p.lat, p.lon, 0);
-      if (m.x < minMx) minMx = m.x;
-      if (m.x > maxMx) maxMx = m.x;
+      let ux = m.x;
+      if (prevUnwrappedX !== null) {
+        let dx = m.x - prevRawModX;
+        if (dx > 0.5) dx -= 1;
+        if (dx < -0.5) dx += 1;
+        ux = prevUnwrappedX + dx;
+      }
+      prevUnwrappedX = ux;
+      prevRawModX = m.x;
+      if (ux < minMx) minMx = ux;
+      if (ux > maxMx) maxMx = ux;
       if (m.y < minMy) minMy = m.y;
       if (m.y > maxMy) maxMy = m.y;
     }
-    const centerLL = tileToLatLon((minMx + maxMx) * 0.5, (minMy + maxMy) * 0.5, 0);
+    const midWrappedX = ((((minMx + maxMx) * 0.5) % 1) + 1) % 1;
+    const centerLL = tileToLatLon(midWrappedX, (minMy + maxMy) * 0.5, 0);
     this.centerLat = clamp(centerLL.lat, -80.0, 80.0);
-    this.centerLon = clamp(centerLL.lon, -179.5, 179.5);
+    this.centerLon = wrapLonDeg(centerLL.lon);
 
     const viewW = this._mapViewW || this.mapCanvas?.parentElement?.clientWidth || 900;
     const viewH = this._mapViewH || this.mapCanvas?.parentElement?.clientHeight || 560;
@@ -586,7 +601,10 @@ export class MapNavModalUI {
       const gsKt = Math.round(physics.groundSpeedMs * MS_TO_KT);
       const altFt = Math.round(physics.altitudeM * M_TO_FT);
       const vsFpm = Math.round(physics.verticalSpeedMs * M_TO_FT * 60);
-      this.elLiveStrip.textContent = `HDG ${hdgStr}° · IAS ${iasKt} KT · GS ${gsKt} KT · ALT ${altFt} FT · V/S ${vsFpm >= 0 ? '+' : ''}${vsFpm}`;
+      const fuelTxt = physics.fuelEnabled
+        ? ` · FUEL ${Math.round(clamp((physics.fuelKg / Math.max(0.01, physics.fuelCapacityKg || 1)) * 100, 0, 100))}%`
+        : '';
+      this.elLiveStrip.textContent = `HDG ${hdgStr}° · IAS ${iasKt} KT · GS ${gsKt} KT · ALT ${altFt} FT · V/S ${vsFpm >= 0 ? '+' : ''}${vsFpm}${fuelTxt}`;
     }
 
     if (this.activeTab === 'map' && this.followPlayer && !this._dragging) {
@@ -680,8 +698,11 @@ export class MapNavModalUI {
     const worldPx = 256 * Math.pow(2, this.zoom);
     const c = latLonToTileFloat(this.centerLat, this.centerLon, 0);
     const p = latLonToTileFloat(lat, lon, 0);
+    let dx = p.x - c.x;
+    if (dx > 0.5) dx -= 1;
+    if (dx < -0.5) dx += 1;
     return {
-      x: this._mapViewW * 0.5 + (p.x - c.x) * worldPx,
+      x: this._mapViewW * 0.5 + dx * worldPx,
       y: this._mapViewH * 0.5 + (p.y - c.y) * worldPx,
     };
   }
@@ -689,9 +710,34 @@ export class MapNavModalUI {
   _screenToLatLon(sx, sy) {
     const worldPx = 256 * Math.pow(2, this.zoom);
     const c = latLonToTileFloat(this.centerLat, this.centerLon, 0);
-    const tx = clamp(c.x + (sx - this._mapViewW * 0.5) / worldPx, 0.0001, 0.9999);
+    const tx = (((c.x + (sx - this._mapViewW * 0.5) / worldPx) % 1) + 1) % 1;
     const ty = clamp(c.y + (sy - this._mapViewH * 0.5) / worldPx, 0.005, 0.995);
     return tileToLatLon(tx, ty, 0);
+  }
+
+  _traceShortestRoute(ctx, pts, stepsPerSeg = 20) {
+    if (!pts || pts.length < 2) return;
+    const worldPx = 256 * Math.pow(2, this.zoom);
+    const wrapThreshold = worldPx * 0.45;
+    let prevSp = null;
+    ctx.beginPath();
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const dLon = shortestDeltaLonDeg(a.lon, b.lon);
+      for (let s = i === 0 ? 0 : 1; s <= stepsPerSeg; s++) {
+        const t = s / stepsPerSeg;
+        const lat = lerp(a.lat, b.lat, t);
+        const lon = wrapLonDeg(a.lon + dLon * t);
+        const sp = this._latLonToScreen(lat, lon);
+        if (!prevSp || Math.abs(sp.x - prevSp.x) > wrapThreshold) {
+          ctx.moveTo(sp.x, sp.y);
+        } else {
+          ctx.lineTo(sp.x, sp.y);
+        }
+        prevSp = sp;
+      }
+    }
   }
 
   _hitTestAirport(mx, my, radiusPx) {
@@ -758,27 +804,31 @@ export class MapNavModalUI {
         const [xs, ys] = entry.split('/');
         const tx = Number(xs);
         const ty = Number(ys);
-        const dx = w * 0.5 + (tx - c.x) * tilePx;
         const dy = h * 0.5 + (ty - c.y) * tilePx;
-        if (dx + tilePx < 0 || dx > w || dy + tilePx < 0 || dy > h) continue;
-        const img = this._getTileImage(drawZ, tx, ty, false);
-        if (img) ctx.drawImage(img, dx, dy, tilePx + 0.85, tilePx + 0.85);
+        if (dy + tilePx < 0 || dy > h) continue;
+        for (const shift of [-n, 0, n]) {
+          const dx = w * 0.5 + (tx + shift - c.x) * tilePx;
+          if (dx + tilePx < 0 || dx > w) continue;
+          const img = this._getTileImage(drawZ, tx, ty, false);
+          if (img) ctx.drawImage(img, dx, dy, tilePx + 0.85, tilePx + 0.85);
+        }
       }
       return;
     }
 
     const halfTilesX = Math.ceil(w / (2 * tilePx)) + 1;
     const halfTilesY = Math.ceil(h / (2 * tilePx)) + 1;
-    const minTx = Math.max(0, Math.floor(c.x) - halfTilesX);
-    const maxTx = Math.min(n - 1, Math.floor(c.x) + halfTilesX);
+    const minRawTx = Math.floor(c.x) - halfTilesX;
+    const maxRawTx = Math.floor(c.x) + halfTilesX;
     const minTy = Math.max(0, Math.floor(c.y) - halfTilesY);
     const maxTy = Math.min(n - 1, Math.floor(c.y) + halfTilesY);
 
-    for (let tx = minTx; tx <= maxTx; tx++) {
+    for (let rawTx = minRawTx; rawTx <= maxRawTx; rawTx++) {
+      const tx = ((rawTx % n) + n) % n;
       for (let ty = minTy; ty <= maxTy; ty++) {
         const img = this._getTileImage(drawZ, tx, ty, allowOnline);
         if (!img) continue;
-        const dx = w * 0.5 + (tx - c.x) * tilePx;
+        const dx = w * 0.5 + (rawTx - c.x) * tilePx;
         const dy = h * 0.5 + (ty - c.y) * tilePx;
         ctx.drawImage(img, dx, dy, tilePx + 0.85, tilePx + 0.85);
       }
@@ -837,15 +887,17 @@ export class MapNavModalUI {
     const br = this._screenToLatLon(w, h);
     const latStart = Math.max(-80, Math.floor(br.lat / gridStep) * gridStep);
     const latEnd = Math.min(80, Math.ceil(tl.lat / gridStep) * gridStep);
-    const lonStart = Math.max(-180, Math.floor(tl.lon / gridStep) * gridStep);
-    const lonEnd = Math.min(180, Math.ceil(br.lon / gridStep) * gridStep);
+    const worldPxGrid = 256 * Math.pow(2, this.zoom);
+    const halfSpanDeg = (w / (2 * worldPxGrid)) * 360;
+    const lonStart = Math.floor((this.centerLon - halfSpanDeg) / gridStep) * gridStep;
+    const lonEnd = Math.ceil((this.centerLon + halfSpanDeg) / gridStep) * gridStep;
 
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
     ctx.lineWidth = 1;
     ctx.font = '10px Consolas, monospace';
     ctx.fillStyle = 'rgba(148, 163, 184, 0.65)';
     for (let lat = latStart; lat <= latEnd + 1e-6; lat += gridStep) {
-      const p1 = this._latLonToScreen(lat, lonStart);
+      const p1 = this._latLonToScreen(lat, this.centerLon);
       if (p1.y < -4 || p1.y > h + 4) continue;
       ctx.beginPath();
       ctx.moveTo(0, p1.y);
@@ -855,16 +907,17 @@ export class MapNavModalUI {
       const latTag = Math.abs(lat) < 1e-6 ? '0°' : `${absLat}°${lat > 0 ? 'N' : 'S'}`;
       ctx.fillText(latTag, 8, p1.y - 4);
     }
-    for (let lon = lonStart; lon <= lonEnd + 1e-6; lon += gridStep) {
-      const p1 = this._latLonToScreen(latEnd, lon);
-      if (p1.x < -4 || p1.x > w + 4) continue;
+    for (let rawLon = lonStart; rawLon <= lonEnd + 1e-6; rawLon += gridStep) {
+      const px = w * 0.5 + ((rawLon - this.centerLon) / 360) * worldPxGrid;
+      if (px < -4 || px > w + 4) continue;
       ctx.beginPath();
-      ctx.moveTo(p1.x, 0);
-      ctx.lineTo(p1.x, h);
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, h);
       ctx.stroke();
-      const absLon = Math.abs(lon).toFixed(gridStep < 1 ? 1 : 0);
-      const lonTag = Math.abs(lon) < 1e-6 ? '0°' : `${absLon}°${lon > 0 ? 'E' : 'W'}`;
-      ctx.fillText(lonTag, p1.x + 4, h - 8);
+      const wl = wrapLonDeg(rawLon);
+      const absLon = Math.abs(wl).toFixed(gridStep < 1 ? 1 : 0);
+      const lonTag = Math.abs(wl) < 1e-6 ? '0°' : Math.abs(Math.abs(wl) - 180) < 1e-4 ? '180°' : `${absLon}°${wl > 0 ? 'E' : 'W'}`;
+      ctx.fillText(lonTag, px + 4, h - 8);
     }
 
     const xzToScreen = (wx, wz) => {
@@ -951,13 +1004,7 @@ export class MapNavModalUI {
         ctx.strokeStyle = 'rgba(192, 132, 252, 0.35)';
         ctx.lineWidth = 1.8;
         ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        const pDep = this._latLonToScreen(depAp.lat, depAp.lon);
-        ctx.moveTo(pDep.x, pDep.y);
-        for (let i = 0; i <= activeIdx; i++) {
-          const sp = this._latLonToScreen(legs[i].lat, legs[i].lon);
-          ctx.lineTo(sp.x, sp.y);
-        }
+        this._traceShortestRoute(ctx, [depAp, ...legs.slice(0, activeIdx + 1)]);
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.restore();
@@ -965,20 +1012,14 @@ export class MapNavModalUI {
 
       // 5b. Active leg (aircraft -> active waypoint) with bright magenta glow
       const actLeg = legs[activeIdx];
-      const pAct = this._latLonToScreen(actLeg.lat, actLeg.lon);
       ctx.save();
       ctx.strokeStyle = 'rgba(232, 121, 249, 0.36)';
       ctx.lineWidth = 6.5;
-      ctx.beginPath();
-      ctx.moveTo(pPlayer.x, pPlayer.y);
-      ctx.lineTo(pAct.x, pAct.y);
+      this._traceShortestRoute(ctx, [playerLL, actLeg]);
       ctx.stroke();
 
       ctx.strokeStyle = '#f0abfc';
       ctx.lineWidth = 2.6;
-      ctx.beginPath();
-      ctx.moveTo(pPlayer.x, pPlayer.y);
-      ctx.lineTo(pAct.x, pAct.y);
       ctx.stroke();
 
       // 5c. Remaining upcoming legs (active -> ... -> destination)
@@ -986,12 +1027,7 @@ export class MapNavModalUI {
         ctx.strokeStyle = 'rgba(217, 70, 239, 0.32)';
         ctx.lineWidth = 5.5;
         ctx.lineJoin = 'round';
-        ctx.beginPath();
-        for (let i = activeIdx; i < legs.length; i++) {
-          const sp = this._latLonToScreen(legs[i].lat, legs[i].lon);
-          if (i === activeIdx) ctx.moveTo(sp.x, sp.y);
-          else ctx.lineTo(sp.x, sp.y);
-        }
+        this._traceShortestRoute(ctx, legs.slice(activeIdx));
         ctx.stroke();
 
         ctx.strokeStyle = '#e879f9';
@@ -1005,8 +1041,11 @@ export class MapNavModalUI {
         const sa = this._latLonToScreen(fromLL.lat, fromLL.lon);
         const sb = this._latLonToScreen(toLL.lat, toLL.lon);
         if (Math.hypot(sb.x - sa.x, sb.y - sa.y) < 68) return;
-        const midX = (sa.x + sb.x) * 0.5;
-        const midY = (sa.y + sb.y) * 0.5;
+        const midLat = (fromLL.lat + toLL.lat) * 0.5;
+        const midLon = wrapLonDeg(fromLL.lon + shortestDeltaLonDeg(fromLL.lon, toLL.lon) * 0.5);
+        const sm = this._latLonToScreen(midLat, midLon);
+        const midX = sm.x;
+        const midY = sm.y;
         const legInfo = haversineKmAndBearing(fromLL.lat, fromLL.lon, toLL.lat, toLL.lon);
         const tag = `${legInfo.distKm.toFixed(legInfo.distKm < 10 ? 1 : 0)}km · ${String(Math.round(legInfo.bearingDeg)).padStart(3, '0')}°`;
         ctx.font = 'bold 10px Consolas, monospace';
@@ -1063,11 +1102,14 @@ export class MapNavModalUI {
           ctx.font = isActive ? 'bold 11px Consolas, "PingFang SC", sans-serif' : '10.5px Consolas, "PingFang SC", sans-serif';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          const lbl = `${isPassed ? '✓' : `${i + 1}:`}${lg.shortName || lg.name}`;
+          const prefix = lg.isRefuelStop ? '⛽' : isPassed ? '✓' : `${i + 1}:`;
+          const lbl = `${prefix}${lg.shortName || lg.name}${lg.isRefuelStop && lg.refuelCompleted ? '✓' : ''}`;
           const tw = ctx.measureText(lbl).width + 8;
           ctx.fillStyle = 'rgba(15, 23, 42, 0.84)';
           ctx.fillRect(9, -9, tw, 18);
-          ctx.fillStyle = isPassed ? '#94a3b8' : isActive ? '#fdf4ff' : '#e9d5ff';
+          ctx.fillStyle = lg.isRefuelStop
+            ? lg.refuelCompleted ? '#86efac' : '#fde68a'
+            : isPassed ? '#94a3b8' : isActive ? '#fdf4ff' : '#e9d5ff';
           ctx.fillText(lbl, 13, 0);
         }
         ctx.restore();
@@ -1133,6 +1175,7 @@ export class MapNavModalUI {
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
 
+      const trailWrapThreshold = 256 * Math.pow(2, this.zoom) * 0.45;
       const firstSp = this._latLonToScreen(trailPts[0].lat, trailPts[0].lon);
       ctx.beginPath();
       ctx.moveTo(firstSp.x, firstSp.y);
@@ -1142,14 +1185,22 @@ export class MapNavModalUI {
         const sp = this._latLonToScreen(trailPts[i].lat, trailPts[i].lon);
         const dx = sp.x - lastX;
         const dy = sp.y - lastY;
-        if (dx * dx + dy * dy >= 1.8) {
+        if (Math.abs(dx) > trailWrapThreshold) {
+          ctx.moveTo(sp.x, sp.y);
+          lastX = sp.x;
+          lastY = sp.y;
+        } else if (dx * dx + dy * dy >= 1.8) {
           ctx.lineTo(sp.x, sp.y);
           lastX = sp.x;
           lastY = sp.y;
         }
       }
       const curSp = this._latLonToScreen(playerLL.lat, playerLL.lon);
-      ctx.lineTo(curSp.x, curSp.y);
+      if (Math.abs(curSp.x - lastX) > trailWrapThreshold) {
+        ctx.moveTo(curSp.x, curSp.y);
+      } else {
+        ctx.lineTo(curSp.x, curSp.y);
+      }
       ctx.stroke();
 
       // Subtle origin dot at trail start so full flight history from departure is clearly anchored
@@ -1892,11 +1943,13 @@ export class MapNavModalUI {
           const row = document.createElement('div');
           row.className = `mn-list-row mn-leg-row${m.active ? ' is-active' : ''}${m.passed ? ' is-passed' : ''}`;
           row.title = '点击切换为当前导航航段';
-          const badgeText = m.passed ? '✓' : lg.isDestination ? '目标' : String(idx + 1);
-          const badgeCls = m.passed ? 'is-passed' : lg.isDestination ? 'is-dest' : '';
-          const metaText = m.passed
-            ? '已飞越'
-            : `${m.distKm.toFixed(1)}km · ${String(Math.round(m.bearingDeg)).padStart(3, '0')}°`;
+          const badgeText = m.passed ? '✓' : lg.isRefuelStop ? '⛽' : lg.isDestination ? '目标' : String(idx + 1);
+          const badgeCls = m.passed ? 'is-passed' : lg.isRefuelStop ? 'is-refuel' : lg.isDestination ? 'is-dest' : '';
+          const metaText = lg.isRefuelStop && lg.refuelCompleted
+            ? '已加油 ✓'
+            : m.passed
+              ? '已飞越'
+              : `${m.distKm.toFixed(1)}km · ${String(Math.round(m.bearingDeg)).padStart(3, '0')}°`;
           row.innerHTML = `
             <div class="mn-list-main">
               <span class="mn-leg-badge ${badgeCls}">${badgeText}</span>

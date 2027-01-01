@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { highpModelViewMatrix, highpModelNormalViewMatrix } from 'three/tsl';
 import { FlightAudio } from '../audio/FlightAudio.js';
 import { CockpitVoice } from './audio/CockpitVoice.js';
 import { FlightHUD } from '../hud/FlightHUD.js';
@@ -15,6 +16,14 @@ import { getQualityPreset, loadSavedQualityId, saveQualityId } from './rendering
 import { AircraftModelLoader } from './aircraft/ModelLoader.js';
 import { getPresetAirlineById, isAirlinerWithLiveries } from './aircraft/LiveryPainter.js';
 import { FlightPhysics, computeISA } from './aircraft/FlightPhysics.js';
+import {
+  getFuelSpec,
+  computeSegmentFuelPlan,
+  computeRemainingSegmentKmAfterStop,
+  getDefaultScenarioFuelKg,
+  greatCircleKm,
+  formatFuelWeight,
+} from './aircraft/FuelSystem.js';
 import { NpcTrafficManager } from './traffic/NpcTrafficManager.js';
 import { DamageEffectsManager } from './effects/DamageEffectsManager.js';
 import { CameraController } from './camera/CameraController.js';
@@ -50,6 +59,8 @@ class FlightSimulatorApp {
     this.SIM_RATES = [1, 2, 5, 10];
     this.simRate = 1;
     this.simTimeMs = Date.now();
+    this._renderOriginX = 0;
+    this._renderOriginZ = 0;
 
     // Active flight configuration
     this.config = {
@@ -66,6 +77,7 @@ class FlightSimulatorApp {
       cameraMode: 'chase',
       cockpitLightOn: true,
       qualityPreset: loadSavedQualityId(),
+      fuelEnabled: true,
     };
 
     // Keyboard state
@@ -109,6 +121,10 @@ class FlightSimulatorApp {
     this.destRunwaysLocal = [];
     this.destAirport = null;
     this.destBaseElevM = null;
+    this.stopoverAirportsLocal = [];
+    this.stopoverRunwaysLocal = [];
+    this._airborneSinceRefuel = false;
+    this._stopStableTimer = 0;
 
     this.playerMesh = null;
     this.physics = null;
@@ -166,14 +182,14 @@ class FlightSimulatorApp {
       onToggleCockpitLight: () => {
         this._toggleCockpitLight();
       },
+      onToggleFuelDump: () => {
+        this._toggleFuelDump();
+      },
       onToggleAp: () => {
         this._toggleAutopilot();
       },
       onToggleAutoThrottle: () => {
         this._toggleAutoThrottle();
-      },
-      onToggleApNav: () => {
-        this._toggleApNavManaged();
       },
       onToggleApSpeedMode: () => {
         if (!this.physics) return;
@@ -325,11 +341,19 @@ class FlightSimulatorApp {
         this.missionPlanner?.setApproachType(approachType);
       },
       onApplyFlightSetup: async (newState) => {
-        if (!this.hasStartedFlight) {
-          await this._startInitialFlight(newState);
-          return;
-        }
         const activeTab = document.querySelector('.menu-tab-btn.active')?.dataset?.tab;
+        const shouldGuardMission = Boolean(
+          this.missionPlanner &&
+            this.missionPlanner.hasMission() &&
+            (this.missionPlanner.hasPendingChanges || activeTab === 'mission' || !this.hasStartedFlight),
+        );
+        if (shouldGuardMission && !this.missionPlanner.checkAndGuardOverRange()) {
+          this.menuUI.switchTab('mission');
+          return false;
+        }
+        if (!this.hasStartedFlight) {
+          return await this._startInitialFlight(newState);
+        }
         const shouldSyncMission = Boolean(
           this.missionPlanner && (this.missionPlanner.hasPendingChanges || activeTab === 'mission'),
         );
@@ -444,6 +468,20 @@ class FlightSimulatorApp {
       onApproachTypeChange: (approachType) => {
         this.menuUI?.syncApproachType(approachType);
       },
+      onFuelEnabledChange: (enabled) => {
+        this.config.fuelEnabled = Boolean(enabled);
+        if (this.physics) {
+          this.physics.setFuelEnabled(this.config.fuelEnabled);
+        }
+        if (this.hasStartedFlight) {
+          this.instrumentsUI.showToast(
+            this.config.fuelEnabled
+              ? '已开启真实燃油系统：飞行中消耗燃油并受载重影响'
+              : '已关闭燃油消耗（无限燃油模式，完全同原版飞行）',
+            2600,
+          );
+        }
+      },
       onApplyMission: async (plan) => {
         if (!this.hasStartedFlight) {
           await this._startInitialFlight({ ...this.menuUI.state }, plan);
@@ -454,6 +492,10 @@ class FlightSimulatorApp {
         if (plan?.approachType) {
           this.config.approachType = plan.approachType;
           this.menuUI?.syncApproachType(plan.approachType);
+        }
+        if (typeof plan?.fuelEnabled === 'boolean') {
+          this.config.fuelEnabled = plan.fuelEnabled;
+          this.physics?.setFuelEnabled(plan.fuelEnabled);
         }
         if (this.menuUI?.state?.airportIcao && this.menuUI.state.airportIcao !== this.config.airportIcao) {
           this.config.airportIcao = this.menuUI.state.airportIcao;
@@ -572,6 +614,10 @@ class FlightSimulatorApp {
       logarithmicDepthBuffer: true,
       powerPreference: 'high-performance',
     });
+    // Compute modelViewMatrix & normalViewMatrix on CPU in IEEE-754 float64 so aircraft control surfaces,
+    // engine reverser sleeves, cockpit instruments, and clipmap terrain never suffer float32 matrix jitter.
+    this.renderer.nodes.modelViewMatrix = highpModelViewMatrix;
+    this.renderer.nodes.modelNormalViewMatrix = highpModelNormalViewMatrix;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality.pixelRatioCap || 1.5));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
@@ -640,6 +686,17 @@ class FlightSimulatorApp {
     // Initialize physics with selected aircraft
     this.physics = new FlightPhysics(this.modelLoader.getSpec(this.config.aircraftId));
     this.physics.damageEnabled = this._pendingDamageEnabled;
+    this.physics.setFuelEnabled(this.config.fuelEnabled);
+    this.physics.onFuelDumpAutoStop = (minRemainKg) => {
+      const cap = this.physics?.fuelCapacityKg || 50000;
+      this.instrumentsUI.showToast(
+        `放油已自动停止：已达立管最低保护余油 (${formatFuelWeight(minRemainKg, cap)})`,
+        3400,
+      );
+    };
+    this.physics.onFuelExhausted = () => {
+      this.instrumentsUI.showToast('⚠ 警告：燃油已完全耗尽，发动机熄火！请立即寻找最近跑道迫降！', 5000);
+    };
     this.physics.onTouchdown = (fpm) => {
       this.audio.playTouchdown(fpm);
       const windNow = this.environment.getWind(this.physics.altitudeM);
@@ -699,6 +756,15 @@ class FlightSimulatorApp {
     try {
       const mergedState = { ...this.config, ...(newState || {}) };
       const activeTab = document.querySelector('.menu-tab-btn.active')?.dataset?.tab;
+      if (
+        !explicitPlan &&
+        this.missionPlanner &&
+        this.missionPlanner.hasMission() &&
+        !this.missionPlanner.checkAndGuardOverRange()
+      ) {
+        this.menuUI.open('mission');
+        return false;
+      }
       const shouldUseMission = Boolean(
         explicitPlan ||
           (this.missionPlanner && (this.missionPlanner.hasPendingChanges || activeTab === 'mission')),
@@ -714,9 +780,15 @@ class FlightSimulatorApp {
           mergedState.approachType = chosenPlan.approachType;
           this.menuUI?.syncApproachType(chosenPlan.approachType);
         }
+        if (typeof chosenPlan.fuelEnabled === 'boolean') {
+          mergedState.fuelEnabled = chosenPlan.fuelEnabled;
+        }
       } else {
         this.activeFlightPlan = null;
         this.flightPlanLocal = null;
+        if (this.missionPlanner && typeof this.missionPlanner.fuelEnabled === 'boolean') {
+          mergedState.fuelEnabled = this.missionPlanner.fuelEnabled;
+        }
       }
 
       Object.assign(this.config, mergedState);
@@ -815,9 +887,9 @@ class FlightSimulatorApp {
     } catch (_) {}
   }
 
-  /** Checks if world (x, z) is on any active departure or transfer-destination paved runway/apron. */
+  /** Checks if world (x, z) is on any active departure, refueling-stop, or transfer-destination paved runway/apron. */
   _isOnPavedRunway(x, z) {
-    const allRwys = [...this.activeRunwaysLocal, ...this.destRunwaysLocal];
+    const allRwys = [...this.activeRunwaysLocal, ...this.stopoverRunwaysLocal, ...this.destRunwaysLocal];
     for (const r of allRwys) {
       const dx = x - r.centerX;
       const dz = z - r.centerZ;
@@ -849,6 +921,9 @@ class FlightSimulatorApp {
     this.damageEffects.clear();
     this.flightTrail = [];
     this._lastTrailMeta = null;
+    this._renderOriginX = 0;
+    this._renderOriginZ = 0;
+    this.environment?.volumetricClouds?.setOriginOffset?.(0, 0);
     if (showLoader) this._setLoading('正在加载地形瓦片、3D跑道与周边NPC机群...');
 
     const airport =
@@ -932,10 +1007,13 @@ class FlightSimulatorApp {
     const rwyY = this.activeBaseElevM + 0.35;
 
     // Deploy scenario initial conditions
+    this.physics.setFuelEnabled(this.config.fuelEnabled);
     this.environment.setWindOverride(null);
     this.landingGuidance.resetForScenario(this.config.scenario, this.config.approachType);
     this.menuUI.syncLandingAidOptions(this.landingGuidance.enabled, this.landingGuidance.show3DPath);
     this._applyScenario(this.config.scenario, rwy, rwyY, spec);
+    this._airborneSinceRefuel = !this.physics.onGround;
+    this._stopStableTimer = 0;
     this.cockpitVoice.reset(this.physics);
     this.physics.applyToMesh(this.playerMesh);
     // Record initial departure/spawn position so the flight track begins cleanly from point 0
@@ -984,7 +1062,8 @@ class FlightSimulatorApp {
     // Keep mission planner synced with departure airport & re-project active route if present
     this.missionPlanner?.setDepartureAirport(airport, spec);
     if (this.activeFlightPlan) {
-      await this.applyFlightPlan(this.activeFlightPlan, true);
+      const loadPlannedFuel = this.config.scenario === 'takeoff' || this.config.scenario === 'cruise';
+      await this.applyFlightPlan(this.activeFlightPlan, true, { loadPlannedFuel });
     }
 
     // Snap camera immediately
@@ -1033,6 +1112,7 @@ class FlightSimulatorApp {
         apEnabled: false,
         apAltFt: 10000,
         apSpeedKt: isVtol ? Math.round(p.cruiseSpeedMs * 0.85 * MS_TO_KT) : 250,
+        scenario: 'takeoff',
       });
     } else if (scenario === 'cruise') {
       const cruiseAltM = isVtol ? 1200 : 9450; // ~31,000 ft (FL310 real airliner cruise!)
@@ -1059,6 +1139,7 @@ class FlightSimulatorApp {
         apSpeedKt: cruiseIasKt,
         apSpeedMode: isVtol ? 'ias' : 'mach',
         apMach: nomMach,
+        scenario: 'cruise',
       });
     } else if (scenario === 'approach' || scenario === 'pattern') {
       const prof = this.landingGuidance.getAircraftProfile(spec);
@@ -1085,6 +1166,7 @@ class FlightSimulatorApp {
           apEnabled: false,
           apAltFt: Math.round((legAltM * M_TO_FT) / 100) * 100,
           apSpeedKt: Math.round(prof.stages.downwind.iasKt),
+          scenario: 'approach',
         });
       } else if (appType === 'radar_vector_30') {
         // 3. 30° 雷达引导切入: Approach from right at 30° intercept angle below 3° G/S to capture LOC first, then G/S!
@@ -1111,6 +1193,7 @@ class FlightSimulatorApp {
           apEnabled: false,
           apAltFt: Math.round((platformAltM * M_TO_FT) / 100) * 100,
           apSpeedKt: Math.round(prof.stages.base.iasKt),
+          scenario: 'approach',
         });
       } else if (appType === 'base_entry') {
         // 4. 四边切入（转弯对中）: Directly on Base leg heading perpendicular toward centerline, ready for Turn 4->5
@@ -1134,6 +1217,7 @@ class FlightSimulatorApp {
           apEnabled: false,
           apAltFt: Math.round((baseAltM * M_TO_FT) / 100) * 100,
           apSpeedKt: Math.round(prof.stages.base.iasKt),
+          scenario: 'approach',
         });
       } else if (appType === 'crosswind_circling') {
         // 5. 强侧风 / 盘旋换端进近: Strong ~18kt crosswind + approach past LE end to circle onto opposite HE runway end!
@@ -1163,6 +1247,7 @@ class FlightSimulatorApp {
           apEnabled: false,
           apAltFt: Math.round((legAltM * M_TO_FT) / 100) * 100,
           apSpeedKt: Math.round(prof.stages.downwind.iasKt),
+          scenario: 'approach',
         });
       } else {
         // 1. 五边直飞（ILS 对准跑道）: 8.2 km out dead-center on 3.0° ILS glideslope
@@ -1184,6 +1269,7 @@ class FlightSimulatorApp {
           apEnabled: false,
           apAltFt: Math.round((rwyY + 300) * M_TO_FT),
           apSpeedKt: Math.round(prof.stages.finalFar.iasKt),
+          scenario: 'approach',
         });
       }
     } else if (scenario === 'emergency') {
@@ -1210,6 +1296,7 @@ class FlightSimulatorApp {
             title: '紧急告警：1号左发空中失效 (ENG 1 FAIL)',
             description: '剩余推力约 52% 并伴随左偏航力矩。请用右舵(E)与副翼配平，保持安全空速备降前方跑道！',
           },
+          scenario: 'emergency',
         });
       } else if (emType === 'wind_shear') {
         // Force stormy high-wind weather for maximum drama
@@ -1236,6 +1323,7 @@ class FlightSimulatorApp {
             title: '紧急告警：低空微下击暴流 / 强风切变',
             description: '进近航道遭遇强烈侧风与下沉气流！请增加油门(Shift)稳住姿态，必要时拉起复飞！',
           },
+          scenario: 'emergency',
         });
       } else {
         // Low-altitude pull-up terrain recovery
@@ -1260,8 +1348,35 @@ class FlightSimulatorApp {
             title: '近地告警：低空失高紧急复飞 (PULL UP)',
             description: '飞机处于低空俯冲姿态！立即推满油门(Shift)并拉杆(S/↓)建立爬升，随后放起落架重新进近！',
           },
+          scenario: 'emergency',
         });
       }
+    }
+  }
+
+  _toggleFuelDump() {
+    if (!this.physics) return;
+    const res = this.physics.toggleFuelDump();
+    if (!res.ok) {
+      const cap = this.physics.fuelCapacityKg || 50000;
+      if (res.reason === 'disabled') {
+        this.instrumentsUI.showToast('燃油消耗开关已关闭（无限燃油模式），无法空中放油', 2200);
+      } else if (res.reason === 'on_ground') {
+        this.instrumentsUI.showToast('地面状态下禁止空中放油（离地后方可启用）', 2200);
+      } else if (res.reason === 'min_reserve') {
+        this.instrumentsUI.showToast(
+          `当前油量已达立管最低保护余油 (${formatFuelWeight(res.minRemainKg, cap)})，无法继续放油`,
+          2600,
+        );
+      }
+      return;
+    }
+    if (res.active) {
+      const label = getFuelSpec(this.modelLoader.getSpec(this.config.aircraftId)).dumpSystemLabel;
+      const rateTxt = res.rateKgPerMin >= 100 ? `${Math.round(res.rateKgPerMin)} kg/min` : `${res.rateKgPerMin.toFixed(1)} kg/min`;
+      this.instrumentsUI.showToast(`💧 ${label}已开启！放油速率 ${rateTxt}（再按 J 关闭）`, 3000);
+    } else {
+      this.instrumentsUI.showToast('空中放油已关闭', 1800);
     }
   }
 
@@ -1514,13 +1629,17 @@ class FlightSimulatorApp {
    * Activates a flight plan created in the Mission Planner (Transfer or Free Flight with waypoints),
    * projects all legs into local 3D coordinates, and builds the destination airport's 3D runway if Transfer mode.
    */
-  async applyFlightPlan(plan, silent = false) {
+  async applyFlightPlan(plan, silent = false, { loadPlannedFuel = false } = {}) {
     const approachType = plan?.approachType || this.config.approachType || 'final_ils';
     const approachMeta = MISSION_APPROACH_MODES[approachType] || MISSION_APPROACH_MODES.final_ils;
     this.config.approachType = approachMeta.id;
     this.menuUI?.syncApproachType(approachMeta.id);
 
     const hasLegs = Boolean(plan && Array.isArray(plan.legs) && plan.legs.length > 0);
+    if (typeof plan?.fuelEnabled === 'boolean') {
+      this.config.fuelEnabled = plan.fuelEnabled;
+      this.physics?.setFuelEnabled(plan.fuelEnabled);
+    }
     if (!hasLegs) {
       this.activeFlightPlan = null;
       this.flightPlanLocal = null;
@@ -1531,6 +1650,8 @@ class FlightSimulatorApp {
       this.destRunwaysLocal = [];
       this.destAirport = null;
       this.destBaseElevM = null;
+      this.stopoverAirportsLocal = [];
+      this.stopoverRunwaysLocal = [];
       this.airportBuilder?.clearDestination();
       if (this.roadNetwork && this.activeRunwaysLocal) {
         this.roadNetwork.resetForWorld(
@@ -1561,6 +1682,8 @@ class FlightSimulatorApp {
         x: xz.x,
         z: xz.z,
         elevM: this.activeBaseElevM,
+        isRefuelStop: Boolean(leg.isRefuelStop),
+        refuelCompleted: false,
       };
     });
 
@@ -1575,38 +1698,88 @@ class FlightSimulatorApp {
       legs: projectedLegs,
     };
 
-    // Build destination airport 3D runways when Transfer mode targets a different airport
+    // Build 3D runways & lights for all intermediate refueling stops AND transfer destination airport
+    const transferEntries = [];
+    const seenTransferIcao = new Set();
+    this.stopoverAirportsLocal = [];
+    this.stopoverRunwaysLocal = [];
+    this.destRunwaysLocal = [];
+    this.destAirport = null;
+    this.destBaseElevM = null;
+
+    const sampleSafeElev = async (ap) => {
+      const offlineElev = await this.terrain.sampleOfflineElevationAtLatLon(ap.lat, ap.lon);
+      if (offlineElev != null) {
+        return ap.elevationM != null ? ap.elevationM * 0.5 + offlineElev * 0.5 : offlineElev;
+      }
+      return ap.elevationM ?? this.activeBaseElevM ?? 35;
+    };
+
+    for (let i = 0; i < projectedLegs.length; i++) {
+      const lg = projectedLegs[i];
+      if (!lg.isRefuelStop || !lg.icao || lg.icao === this.activeAirport?.icao) continue;
+      if (seenTransferIcao.has(lg.icao)) continue;
+      const stopAp = this.airports.find((a) => a.icao === lg.icao);
+      if (!stopAp) continue;
+      seenTransferIcao.add(stopAp.icao);
+      const stopRwys = resolveAirportRunwaysLocal(stopAp, this.projection);
+      const stopElevM = await sampleSafeElev(stopAp);
+      lg.elevM = stopElevM;
+      this.stopoverAirportsLocal.push({
+        airport: stopAp,
+        icao: stopAp.icao,
+        runwaysLocal: stopRwys,
+        elevM: stopElevM,
+        legIndex: i,
+      });
+      this.stopoverRunwaysLocal.push(...stopRwys);
+      transferEntries.push({
+        airport: stopAp,
+        runwaysLocal: stopRwys,
+        elevM: stopElevM,
+        isRefuelStop: true,
+      });
+    }
+
     if (plan.mode === 'transfer' && plan.destination && plan.destination.icao !== this.activeAirport?.icao) {
       const destAp = plan.destination;
       const destRunwaysLocal = resolveAirportRunwaysLocal(destAp, this.projection);
+      const destElevM = await sampleSafeElev(destAp);
       this.destRunwaysLocal = destRunwaysLocal;
       this.destAirport = destAp;
-      const offlineElev = await this.terrain.sampleOfflineElevationAtLatLon(destAp.lat, destAp.lon);
-      const destElevM = destAp.elevationM != null ? destAp.elevationM * 0.5 + offlineElev * 0.5 : offlineElev;
       this.destBaseElevM = destElevM;
-      // Update destination leg elevation
       const lastLeg = projectedLegs[projectedLegs.length - 1];
       if (lastLeg && lastLeg.isDestination) lastLeg.elevM = destElevM;
-      await this.airportBuilder.buildDestinationAirport(destAp, destRunwaysLocal, destElevM);
-      this.roadNetwork.resetForWorld(
-        this.activeRunwaysLocal,
-        this.destRunwaysLocal,
-        this.terrain,
-        this.activeBaseElevM,
-        this.activeFacilityZones,
-      );
+      if (!seenTransferIcao.has(destAp.icao)) {
+        transferEntries.push({
+          airport: destAp,
+          runwaysLocal: destRunwaysLocal,
+          elevM: destElevM,
+          isRefuelStop: false,
+        });
+      }
+    }
+
+    if (transferEntries.length > 0) {
+      await this.airportBuilder.buildTransferAirports(transferEntries);
     } else {
-      this.destRunwaysLocal = [];
-      this.destAirport = null;
-      this.destBaseElevM = null;
       this.airportBuilder.clearDestination();
-      this.roadNetwork.resetForWorld(
-        this.activeRunwaysLocal,
-        [],
-        this.terrain,
-        this.activeBaseElevM,
-        this.activeFacilityZones,
-      );
+    }
+    this.roadNetwork.resetForWorld(
+      this.activeRunwaysLocal,
+      [...this.stopoverRunwaysLocal, ...this.destRunwaysLocal],
+      this.terrain,
+      this.activeBaseElevM,
+      this.activeFacilityZones,
+    );
+
+    // Load planned takeoff fuel when fuel simulation is ON and aircraft is on ground or starting a cruise mission
+    if (
+      this.config.fuelEnabled &&
+      (this.physics?.onGround || loadPlannedFuel) &&
+      plan.fuelPlan?.plannedTakeoffFuelKg != null
+    ) {
+      this.physics.setFuelKg(plan.fuelPlan.plannedTakeoffFuelKg);
     }
 
     // Sync mission's chosen 5-mode professional approach onto LandingGuidance & crosswind weather if applicable
@@ -1715,12 +1888,14 @@ class FlightSimulatorApp {
     const px = this.physics.position.x;
     const pz = this.physics.position.z;
 
-    // 1. Auto-sequence intermediate waypoints with speed-adaptive turn anticipation
+    // 1. Auto-sequence regular intermediate waypoints with speed-adaptive turn anticipation
+    //    (NEVER auto-sequence past an uncompleted refueling stop — must land & stop to refuel!)
     const distM = Math.hypot(leg.x - px, leg.z - pz);
-    const captureM = !leg.isDestination
+    const isPendingRefuelStop = Boolean(leg.isRefuelStop && !leg.refuelCompleted);
+    const captureM = !leg.isDestination && !isPendingRefuelStop
       ? clamp(Math.max(this.physics.groundSpeedMs * 9, 1500), 1500, 3200)
       : 0;
-    if (!leg.isDestination && !this.physics.onGround && distM < captureM && idx < fp.legs.length - 1) {
+    if (!leg.isDestination && !isPendingRefuelStop && !this.physics.onGround && distM < captureM && idx < fp.legs.length - 1) {
       fp.activeLegIndex = idx + 1;
       const nextLeg = fp.legs[fp.activeLegIndex];
       // Immediately update AP heading/altitude/speed to the newly sequenced waypoint before announcing!
@@ -1828,6 +2003,172 @@ class FlightSimulatorApp {
           this.physics.ap.targetMach = clamp(guide.targetMach, machBounds.min, machBounds.max);
         }
       }
+    }
+
+    // 4. Gently step AP altitude/speed down when closing within 45 km of an uncompleted refueling stop
+    if (isPendingRefuelStop && distM < 45000 && !this.physics.onGround) {
+      const stopElevFt = Math.round((leg.elevM ?? this.activeBaseElevM ?? 35) * M_TO_FT);
+      const approachAltFt = stopElevFt + (spec?.physics?.vtol ? 600 : 1800);
+      const altBounds = this.physics.getApAltBounds();
+      const spdBounds = this.physics.getApSpeedBounds();
+      this.physics.ap.navPhase = 'APP';
+      if (this.physics.ap.targetAltitudeFt > approachAltFt) {
+        const blend = clamp(distM / 45000, 0, 1);
+        const stepAlt = Math.round((approachAltFt + (this.physics.ap.targetAltitudeFt - approachAltFt) * blend) / 100) * 100;
+        this.physics.ap.targetAltitudeFt = clamp(stepAlt, altBounds.min, altBounds.max);
+      }
+      if (!spec?.physics?.vtol && distM < 22000) {
+        this.physics.ap.speedMode = 'ias';
+        this.physics.ap.targetSpeedKt = clamp(Math.min(this.physics.ap.targetSpeedKt, 195), spdBounds.min, spdBounds.max);
+      }
+    }
+  }
+
+  /**
+   * Automatic refueling after landing and coming to a complete stop (fuelEnabled === true).
+   * Calculates remaining segment distance to next refueling stop or final destination,
+   * smoothly pumps fuel up to required mass, and advances any planned refuel-stop leg.
+   */
+  _updateAutoRefueling(simDt, spec) {
+    if (!this.physics || !spec) return;
+    if (!this.physics.fuelEnabled || this.physics.damage.crashed) {
+      this.physics.refueling.active = false;
+      this._stopStableTimer = 0;
+      return;
+    }
+
+    const fuelSpec = getFuelSpec(spec);
+    if (!this.physics.onGround && this.physics.aglM > 10) {
+      this._airborneSinceRefuel = true;
+    }
+    if (this.physics.onGround && this.physics.groundSpeedMs < 0.8) {
+      this._stopStableTimer += simDt;
+    } else {
+      this._stopStableTimer = 0;
+    }
+
+    const ref = this.physics.refueling;
+    if (ref.active) {
+      if (!this.physics.onGround || this.physics.groundSpeedMs > 2.5) {
+        ref.active = false;
+        this.instrumentsUI.showToast('飞机移动，加油管已断开', 2400);
+        return;
+      }
+      const addKg = Math.min(ref.rateKgPerSec * simDt, Math.max(0, ref.targetKg - this.physics.fuelKg));
+      this.physics.setFuelKg(this.physics.fuelKg + addKg);
+      if (this.physics.fuelKg >= ref.targetKg - 0.05) {
+        this.physics.setFuelKg(ref.targetKg);
+        ref.active = false;
+        this._airborneSinceRefuel = false;
+        this._stopStableTimer = 0;
+        if (ref.legIndex != null && this.flightPlanLocal?.legs?.[ref.legIndex]) {
+          const doneLeg = this.flightPlanLocal.legs[ref.legIndex];
+          doneLeg.refuelCompleted = true;
+          if (ref.legIndex < this.flightPlanLocal.legs.length - 1) {
+            this.flightPlanLocal.activeLegIndex = ref.legIndex + 1;
+            if (this.routeStaticProfile) {
+              this.routeAutoPlan = this.routeProfileEngine.buildAutoFlightProfile(this.routeStaticProfile, spec);
+            }
+            this.mapNavModal?.onFlightPlanUpdated(this.flightPlanLocal, this.activeFlightPlan);
+          }
+        }
+        this.instrumentsUI.showToast(
+          `✅ 加油完成！当前油量 ${formatFuelWeight(ref.targetKg, fuelSpec.capacityKg)}，已满足剩余 ${Math.round(ref.remainDistKm)} km 航程，可继续起飞！`,
+          4200,
+        );
+      }
+      return;
+    }
+
+    if (!this._airborneSinceRefuel || this._stopStableTimer < 1.5) return;
+
+    const pLL = this.projection.xzToLatLon(this.physics.position.x, this.physics.position.z);
+    const legs = this.flightPlanLocal?.legs || [];
+    let matchedLegIndex = null;
+    let nearestAp = null;
+    let bestDistKm = Infinity;
+
+    // Prioritize an uncompleted planned refueling-stop airport within 6.5 km
+    for (let i = 0; i < legs.length; i++) {
+      const lg = legs[i];
+      if (!lg.isRefuelStop || lg.refuelCompleted) continue;
+      const dKm = greatCircleKm(pLL.lat, pLL.lon, lg.lat, lg.lon);
+      if (dKm <= 6.5 && dKm < bestDistKm) {
+        bestDistKm = dKm;
+        matchedLegIndex = i;
+        nearestAp = this.airports.find((a) => a.icao === lg.icao) || {
+          icao: lg.icao || 'STOP',
+          cnName: lg.name || lg.shortName || '经停加油站',
+          lat: lg.lat,
+          lon: lg.lon,
+        };
+      }
+    }
+
+    // Otherwise check any airport within 5.5 km (mid-route diversion refueling)
+    if (!nearestAp) {
+      for (const ap of this.airports || []) {
+        const dKm = greatCircleKm(pLL.lat, pLL.lon, ap.lat, ap.lon);
+        if (dKm <= 5.5 && dKm < bestDistKm) {
+          bestDistKm = dKm;
+          nearestAp = ap;
+        }
+      }
+    }
+
+    if (!nearestAp || legs.length === 0) return;
+
+    // Calculate remaining segment distance to the next uncompleted refueling stop or final destination
+    const remInfo = computeRemainingSegmentKmAfterStop(
+      legs,
+      { lat: nearestAp.lat, lon: nearestAp.lon },
+      matchedLegIndex,
+      this.flightPlanLocal.activeLegIndex || 0,
+    );
+    if (matchedLegIndex == null && (this.flightPlanLocal.activeLegIndex || 0) >= legs.length) {
+      this._airborneSinceRefuel = false;
+      return;
+    }
+
+    if (!remInfo.hasRemaining) {
+      if (matchedLegIndex != null && legs[matchedLegIndex]) {
+        legs[matchedLegIndex].refuelCompleted = true;
+        if (matchedLegIndex < legs.length - 1) {
+          this.flightPlanLocal.activeLegIndex = matchedLegIndex + 1;
+          this.mapNavModal?.onFlightPlanUpdated(this.flightPlanLocal, this.activeFlightPlan);
+        }
+      }
+      this._airborneSinceRefuel = false;
+      return;
+    }
+
+    const nextSegDistKm = remInfo.remainDistKm;
+
+    const segPlan = computeSegmentFuelPlan(spec, nextSegDistKm);
+    const targetKg = Math.min(fuelSpec.capacityKg, Math.max(this.physics.fuelKg, segPlan.requiredFuelKg));
+    if (targetKg > this.physics.fuelKg + 0.5) {
+      ref.active = true;
+      ref.startKg = this.physics.fuelKg;
+      ref.targetKg = targetKg;
+      ref.rateKgPerSec = Math.max(0.5, (targetKg - this.physics.fuelKg) / 3.5);
+      ref.airportIcao = nearestAp.icao || '';
+      ref.airportName = nearestAp.cnName || nearestAp.icao || '';
+      ref.remainDistKm = nextSegDistKm;
+      ref.legIndex = matchedLegIndex;
+      this.instrumentsUI.showToast(
+        `⛽ 已于 ${ref.airportIcao} ${ref.airportName} 停稳，按剩余航程 (${Math.round(nextSegDistKm)} km) 自动加注燃油至 ${formatFuelWeight(targetKg, fuelSpec.capacityKg)}...`,
+        4000,
+      );
+    } else {
+      if (matchedLegIndex != null && legs[matchedLegIndex]) {
+        legs[matchedLegIndex].refuelCompleted = true;
+        if (matchedLegIndex < legs.length - 1) {
+          this.flightPlanLocal.activeLegIndex = matchedLegIndex + 1;
+          this.mapNavModal?.onFlightPlanUpdated(this.flightPlanLocal, this.activeFlightPlan);
+        }
+        this.instrumentsUI.showToast('油量已满足剩余航程，已切换至下一航段！', 3000);
+      }
+      this._airborneSinceRefuel = false;
     }
   }
 
@@ -1984,6 +2325,11 @@ class FlightSimulatorApp {
           break;
         case 'KeyR':
           this.physics?.toggleReverseThrust();
+          break;
+        case 'KeyJ':
+          if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+            this._toggleFuelDump();
+          }
           break;
         case 'KeyI':
           if (!e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -2189,7 +2535,10 @@ class FlightSimulatorApp {
 
       this.physics.applyToMesh(this.playerMesh);
 
-      // Update 3D fire, smoke, sparks & crash debris VFX
+      // Automatic refueling when landed and completely stopped at an intermediate stop or airport
+      this._updateAutoRefueling(simDt, spec);
+
+      // Update 3D fire, smoke, sparks, fuel jettison mist & crash debris VFX
       this.damageEffects.update(
         simDt,
         this.physics,
@@ -2315,6 +2664,7 @@ class FlightSimulatorApp {
       destRunwaysLocal: this.destRunwaysLocal,
       destAirport: this.destAirport,
       destBaseElevM: this.destBaseElevM,
+      stopoverAirportsLocal: this.stopoverAirportsLocal,
     });
     if (!this.paused) {
       this.cockpitVoice.update({ dt, physics: this.physics, spec, guidance });
@@ -2352,9 +2702,43 @@ class FlightSimulatorApp {
     // Lock SkyMesh & starfield to exact final camera position (zero lag at any distance/altitude)
     this.environment.syncSkyToCamera(this.camera.position);
 
-    // Update directional sun glare screen-space projection & render via HDR PostProcessingPipeline
-    this.postPipeline.updateSun(this.environment.sunVec, this.camera);
-    this.postPipeline.render();
+    // Render-Time Floating Origin (4096 m snapped grid with 6144 m hysteresis):
+    // Keeps camera, aircraft, shadow-map frustums, and all world-space TSL shaders within ±6.1 km of (0, y, 0)
+    // even thousands of km into long-haul cruise — completely eliminating float32 mesh/reverser/shadow jitter!
+    const REBASE_STEP = 4096;
+    const REBASE_THRESHOLD = 6144;
+    if (
+      Math.abs(this.camera.position.x - this._renderOriginX) > REBASE_THRESHOLD ||
+      Math.abs(this.camera.position.z - this._renderOriginZ) > REBASE_THRESHOLD
+    ) {
+      this._renderOriginX = Math.round(this.camera.position.x / REBASE_STEP) * REBASE_STEP;
+      this._renderOriginZ = Math.round(this.camera.position.z / REBASE_STEP) * REBASE_STEP;
+    }
+    const ox = this._renderOriginX;
+    const oz = this._renderOriginZ;
+    this.environment.volumetricClouds?.setOriginOffset?.(ox, oz);
+
+    if (ox !== 0 || oz !== 0) {
+      this.scene.position.set(-ox, 0, -oz);
+      this.scene.updateMatrixWorld(true);
+      this.camera.position.x -= ox;
+      this.camera.position.z -= oz;
+      this.camera.updateMatrixWorld(true);
+    }
+
+    try {
+      // Update directional sun glare screen-space projection & render via HDR PostProcessingPipeline
+      this.postPipeline.updateSun(this.environment.sunVec, this.camera);
+      this.postPipeline.render();
+    } finally {
+      if (ox !== 0 || oz !== 0) {
+        this.scene.position.set(0, 0, 0);
+        this.scene.updateMatrixWorld(true);
+        this.camera.position.x += ox;
+        this.camera.position.z += oz;
+        this.camera.updateMatrixWorld(true);
+      }
+    }
 
     // Render optional center 2D FlightHUD (auto-on in cockpit fallback; when 3D HUD glass is active, toggleable via H)
     const hudVisible = !this.instrumentsHidden && (
@@ -2393,6 +2777,12 @@ class FlightSimulatorApp {
         terrainWarning: this.physics.terrainWarning,
         aircraftName: spec.id,
         landingGuidance: guidance,
+        fuelEnabled: this.physics.fuelEnabled,
+        fuelKg: this.physics.fuelKg,
+        fuelCapacityKg: this.physics.fuelCapacityKg,
+        fuelDumpActive: this.physics.fuelDumpActive,
+        fuelLow: this.physics.fuelLow,
+        fuelExhausted: this.physics.fuelExhausted,
         targetAirport: {
           icao: gRwy?.icao || this.activeAirport.icao,
           distKm: Math.hypot(dx, dz) / 1000,

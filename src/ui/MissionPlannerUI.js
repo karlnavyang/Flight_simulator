@@ -5,10 +5,19 @@ import {
   RAD2DEG,
   clamp,
   latLonToTileFloat,
+  lerp,
+  shortestDeltaLonDeg,
   tileToLatLon,
   normalizeHeadingDeg,
+  wrapLonDeg,
 } from '../world/geo.js';
 import { RouteProfileEngine } from '../guidance/RouteProfileEngine.js';
+import {
+  getFuelSpec,
+  planMissionFuel,
+  formatFuelWeight,
+  formatFuelVolume,
+} from '../aircraft/FuelSystem.js';
 
 const ONLINE_ESRI_SAT_URL = (z, x, y) =>
   `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
@@ -104,6 +113,12 @@ export class MissionPlannerUI {
     this.hasPendingChanges = false;
     this.hasConfiguredMission = false;
 
+    // Fuel planning state (ON by default; OFF = infinite fuel, 100% original behavior)
+    this.fuelEnabled = true;
+    this.autoFuelMode = true;
+    this.customTakeoffFuelKg = null;
+    this.lastFuelPlan = null;
+
     // Interactive map camera (Web Mercator fractional coordinates at zoom = this.zoom)
     this.centerLat = 39.75;
     this.centerLon = 116.45;
@@ -157,6 +172,21 @@ export class MissionPlannerUI {
     this.elKpiMsa = document.getElementById('mp-kpi-msa');
     this.elKpiCruise = document.getElementById('mp-kpi-cruise');
     this.elKpiTcTd = document.getElementById('mp-kpi-tctd');
+
+    // Fuel system card elements inside Mission Planner sidebar
+    this.elFuelToggle = document.getElementById('mission-fuel-toggle');
+    this.elFuelModeBadge = document.getElementById('mission-fuel-mode-badge');
+    this.elFuelOffNote = document.getElementById('mission-fuel-off-note');
+    this.elFuelBody = document.getElementById('mission-fuel-body');
+    this.elFuelCapLine = document.getElementById('mission-fuel-cap-line');
+    this.elFuelTakeoffVal = document.getElementById('mission-fuel-takeoff-val');
+    this.elFuelSlider = document.getElementById('mission-fuel-slider');
+    this.elFuelAutoBtn = document.getElementById('btn-mission-fuel-auto');
+    this.elFuelBreakdown = document.getElementById('mission-fuel-breakdown');
+    this.elFuelAlert = document.getElementById('mission-fuel-alert');
+    this.elAutoRefuelBtn = document.getElementById('btn-mission-auto-refuel');
+    this.elRefuelSelect = document.getElementById('mission-refuel-select');
+    this.elAddRefuelBtn = document.getElementById('btn-mission-add-refuel');
   }
 
   _syncZoomDisplay() {
@@ -178,16 +208,22 @@ export class MissionPlannerUI {
 
   getMissionSummaryText() {
     if (!this.hasMission()) {
-      return '无飞行任务';
+      return this.fuelEnabled ? '无飞行任务' : '无飞行任务 (不耗油)';
     }
     const plan = this.getFlightPlan();
     const appShort = plan.approachMeta?.short || '五边直飞 ILS';
+    const refuelCnt = this.waypoints.filter((w) => w.isRefuelStop).length;
     const wptTxt = this.waypoints.length > 0 ? ` (${this.waypoints.length}路点)` : '';
+    const refuelTxt = !this.fuelEnabled
+      ? ' · 不耗油'
+      : refuelCnt > 0
+        ? ` · 加油经停×${refuelCnt}`
+        : '';
     if (this.mode === 'transfer' && plan.destination) {
       const depCode = this.departureAirport?.icao || '---';
-      return `转场 ${depCode}→${plan.destination.icao}${wptTxt} · ${appShort}`;
+      return `转场 ${depCode}→${plan.destination.icao}${wptTxt}${refuelTxt} · ${appShort}`;
     }
-    return `自由航线${wptTxt} · ${appShort}`;
+    return `自由航线${wptTxt}${refuelTxt} · ${appShort}`;
   }
 
   initData(airports, departureAirport, specOrSpeed = 240) {
@@ -225,6 +261,21 @@ export class MissionPlannerUI {
       }
     }
 
+    // Populate manual refueling stop dropdown
+    if (this.elRefuelSelect) {
+      this.elRefuelSelect.innerHTML = '';
+      const placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = '选择中途加油机场...';
+      this.elRefuelSelect.appendChild(placeholder);
+      for (const ap of this.airports) {
+        const opt = document.createElement('option');
+        opt.value = ap.icao;
+        opt.textContent = `${ap.icao} · ${ap.cnName}`;
+        this.elRefuelSelect.appendChild(opt);
+      }
+    }
+
     // Keep flight mission empty by default (no pre-populated destination airport)
     if (this.destIcao && (this.destIcao === departureAirport?.icao || !this.airports.some((a) => a.icao === this.destIcao))) {
       this.destIcao = '';
@@ -243,10 +294,13 @@ export class MissionPlannerUI {
     if (this.autoProfile?.staticProfile) {
       this.autoProfile = this.profileEngine.buildAutoFlightProfile(this.autoProfile.staticProfile, this.aircraftSpec);
       this._updateProfileKpis();
+      this._updateFuelPlanUI();
       this._renderWaypointRowsOnly();
       this._renderProfileChart();
     } else if (this.hasMission()) {
       this._scheduleProfileUpdate(true);
+    } else {
+      this._updateFuelPlanUI();
     }
   }
 
@@ -291,7 +345,11 @@ export class MissionPlannerUI {
     if (plan.approachType && MISSION_APPROACH_MODES[plan.approachType]) {
       this.approachType = plan.approachType;
     }
-    this.waypoints = (plan.waypoints || []).map((w) => ({ ...w }));
+    if (typeof plan.fuelEnabled === 'boolean') {
+      this.fuelEnabled = plan.fuelEnabled;
+      if (this.elFuelToggle) this.elFuelToggle.checked = this.fuelEnabled;
+    }
+    this.waypoints = (plan.waypoints || []).map((w) => ({ ...w, isRefuelStop: Boolean(w.isRefuelStop) }));
     this._wptSeq = this.waypoints.length + 1;
     this.hasPendingChanges = false;
     this.hasConfiguredMission = Boolean(plan.legs && plan.legs.length > 0);
@@ -368,6 +426,8 @@ export class MissionPlannerUI {
         lon: w.lon,
         isAirport: Boolean(w.isAirport),
         icao: w.icao || null,
+        isRefuelStop: Boolean(w.isRefuelStop),
+        refuelCompleted: false,
         targetAltFt: pn?.plannedAltFt ?? null,
         plannedSpeedKt: pn?.plannedSpeedKt ?? null,
         plannedMach: pn?.plannedMach ?? null,
@@ -395,6 +455,12 @@ export class MissionPlannerUI {
     }
 
     const approachMeta = MISSION_APPROACH_MODES[this.approachType] || MISSION_APPROACH_MODES.final_ils;
+    const fuelSpec = this.aircraftSpec ? getFuelSpec(this.aircraftSpec) : null;
+    const plannedTakeoffFuelKg = this.lastFuelPlan
+      ? this.autoFuelMode || this.customTakeoffFuelKg == null
+        ? this.lastFuelPlan.recommendedTakeoffFuelKg
+        : clamp(this.customTakeoffFuelKg, fuelSpec ? fuelSpec.capacityKg * 0.1 : 0, fuelSpec ? fuelSpec.capacityKg : Infinity)
+      : null;
 
     return {
       mode: this.mode,
@@ -402,9 +468,13 @@ export class MissionPlannerUI {
       approachMeta,
       departure: this.departureAirport,
       destination: destAirport,
-      waypoints: this.waypoints.map((w) => ({ ...w })),
+      waypoints: this.waypoints.map((w) => ({ ...w, isRefuelStop: Boolean(w.isRefuelStop) })),
       legs,
       autoProfile: this.autoProfile || null,
+      fuelEnabled: this.fuelEnabled,
+      fuelPlan: this.lastFuelPlan
+        ? { ...this.lastFuelPlan, plannedTakeoffFuelKg }
+        : null,
     };
   }
 
@@ -446,16 +516,28 @@ export class MissionPlannerUI {
       this.zoom = 8.6;
     } else {
       let minMx = Infinity, maxMx = -Infinity, minMy = Infinity, maxMy = -Infinity;
+      let prevUnwrappedX = null;
+      let prevRawModX = null;
       for (const p of pts) {
         const m = latLonToTileFloat(p.lat, p.lon, 0);
-        if (m.x < minMx) minMx = m.x;
-        if (m.x > maxMx) maxMx = m.x;
+        let ux = m.x;
+        if (prevUnwrappedX !== null) {
+          let dx = m.x - prevRawModX;
+          if (dx > 0.5) dx -= 1;
+          if (dx < -0.5) dx += 1;
+          ux = prevUnwrappedX + dx;
+        }
+        prevUnwrappedX = ux;
+        prevRawModX = m.x;
+        if (ux < minMx) minMx = ux;
+        if (ux > maxMx) maxMx = ux;
         if (m.y < minMy) minMy = m.y;
         if (m.y > maxMy) maxMy = m.y;
       }
-      const centerLL = tileToLatLon((minMx + maxMx) * 0.5, (minMy + maxMy) * 0.5, 0);
+      const midWrappedX = ((((minMx + maxMx) * 0.5) % 1) + 1) % 1;
+      const centerLL = tileToLatLon(midWrappedX, (minMy + maxMy) * 0.5, 0);
       this.centerLat = clamp(centerLL.lat, -80.0, 80.0);
-      this.centerLon = clamp(centerLL.lon, -179.5, 179.5);
+      this.centerLon = wrapLonDeg(centerLL.lon);
 
       const viewW = this.viewW || this.canvas?.parentElement?.clientWidth || 720;
       const viewH = this.viewH || this.canvas?.parentElement?.clientHeight || 480;
@@ -546,10 +628,54 @@ export class MissionPlannerUI {
       this.render();
     });
 
-    // Apply Flight Plan button
+    // Apply Flight Plan button (guard against impossible over-range plan when fuelEnabled is ON)
     document.getElementById('btn-mission-apply')?.addEventListener('click', () => {
+      if (!this.checkAndGuardOverRange()) return;
       this.markApplied();
       this.callbacks.onApplyMission(this.getFlightPlan());
+    });
+
+    // Fuel system toggle switch
+    this.elFuelToggle?.addEventListener('change', (e) => {
+      this.fuelEnabled = Boolean(e.target.checked);
+      this.hasPendingChanges = true;
+      this.callbacks.onFuelEnabledChange?.(this.fuelEnabled);
+      this._syncUi();
+      this.render();
+    });
+
+    // Manual takeoff fuel percentage slider
+    this.elFuelSlider?.addEventListener('input', (e) => {
+      if (!this.aircraftSpec) return;
+      const pct = clamp(Number(e.target.value) / 100, 0.1, 1.0);
+      const fuelSpec = getFuelSpec(this.aircraftSpec);
+      this.autoFuelMode = false;
+      this.customTakeoffFuelKg = fuelSpec.capacityKg * pct;
+      this.hasPendingChanges = true;
+      this._updateFuelPlanUI();
+    });
+
+    // Snap back to auto-computed takeoff fuel
+    this.elFuelAutoBtn?.addEventListener('click', () => {
+      this.autoFuelMode = true;
+      this.customTakeoffFuelKg = null;
+      this.hasPendingChanges = true;
+      this._updateFuelPlanUI();
+    });
+
+    // One-click insert optimal intermediate refueling stops
+    this.elAutoRefuelBtn?.addEventListener('click', () => {
+      this._applyRecommendedRefuelStops();
+    });
+
+    // Manual add refueling stop airport button
+    this.elAddRefuelBtn?.addEventListener('click', () => {
+      const icao = this.elRefuelSelect?.value;
+      if (!icao) return;
+      const ap = this.airports.find((a) => a.icao === icao);
+      if (!ap) return;
+      this._toggleOrAddRefuelAirport(ap, true);
+      if (this.elRefuelSelect) this.elRefuelSelect.value = '';
     });
 
     // Interactive Canvas Pan / Zoom / Click-to-Add-Waypoint / Click-Airport
@@ -582,11 +708,11 @@ export class MissionPlannerUI {
         // Convert pixel delta to Web Mercator delta at current continuous zoom
         const worldPx = 256 * Math.pow(2, this.zoom);
         const cTile = latLonToTileFloat(this.centerLat, this.centerLon, 0);
-        const nextTileX = clamp(cTile.x - dx / worldPx, 0.0005, 0.9995);
+        const nextTileX = (((cTile.x - dx / worldPx) % 1) + 1) % 1;
         const nextTileY = clamp(cTile.y - dy / worldPx, 0.02, 0.98);
         const ll = tileToLatLon(nextTileX, nextTileY, 0);
         this.centerLat = clamp(ll.lat, -80.0, 80.0);
-        this.centerLon = clamp(ll.lon, -179.5, 179.5);
+        this.centerLon = wrapLonDeg(ll.lon);
         this.render();
         return;
       }
@@ -605,7 +731,7 @@ export class MissionPlannerUI {
           this.elTooltip.innerHTML = `
             <div class="tt-title">${hit.icao}${hit.iata ? '/' + hit.iata : ''} · ${hit.cnName}</div>
             <div class="tt-sub">${hit.province} · ${hit.runways.length}跑道 · 距起点 ${info.distKm.toFixed(1)}km (${String(Math.round(info.bearingDeg)).padStart(3, '0')}°)</div>
-            <div class="tt-action">${this.mode === 'transfer' ? '点击设为转场目标机场' : '点击添加为航路点'}</div>
+            <div class="tt-action">${this.mode === 'transfer' ? '点击设为目标 · Shift/右键设为加油经停' : '点击添加路点 · Shift/右键设为加油经停'}</div>
           `;
         } else if (this.elTooltip) {
           this.elTooltip.style.display = 'none';
@@ -626,9 +752,13 @@ export class MissionPlannerUI {
       const my = e.clientY - rect.top;
       if (mx < 0 || mx > this.viewW || my < 0 || my > this.viewH) return;
 
-      // Did user click an airport?
+      // Did user click an airport? (Shift+Click toggles/adds as refueling stop!)
       const hitAp = this._hitTestAirport(mx, my, 13);
       if (hitAp) {
+        if (e.shiftKey) {
+          this._toggleOrAddRefuelAirport(hitAp, false);
+          return;
+        }
         if (this.mode === 'transfer') {
           if (hitAp.icao !== this.departureAirport?.icao) {
             this.destIcao = hitAp.icao;
@@ -648,6 +778,7 @@ export class MissionPlannerUI {
             lon: hitAp.lon,
             isAirport: true,
             icao: hitAp.icao,
+            isRefuelStop: false,
           });
           this._wptSeq++;
           this.hasPendingChanges = true;
@@ -673,6 +804,18 @@ export class MissionPlannerUI {
       this.render();
     });
 
+    this.canvas.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      if (!this.viewW) return;
+      const rect = this.canvas.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const hitAp = this._hitTestAirport(mx, my, 15);
+      if (hitAp) {
+        this._toggleOrAddRefuelAirport(hitAp, false);
+      }
+    });
+
     this.canvas.addEventListener(
       'wheel',
       (e) => {
@@ -688,11 +831,11 @@ export class MissionPlannerUI {
         // Zoom smoothly around mouse cursor position
         const worldPx = 256 * Math.pow(2, this.zoom);
         const pTile = latLonToTileFloat(beforeLL.lat, beforeLL.lon, 0);
-        const newCenterX = clamp(pTile.x - (mx - this.viewW * 0.5) / worldPx, 0.0005, 0.9995);
+        const newCenterX = (((pTile.x - (mx - this.viewW * 0.5) / worldPx) % 1) + 1) % 1;
         const newCenterY = clamp(pTile.y - (my - this.viewH * 0.5) / worldPx, 0.02, 0.98);
         const cLL = tileToLatLon(newCenterX, newCenterY, 0);
         this.centerLat = clamp(cLL.lat, -80.0, 80.0);
-        this.centerLon = clamp(cLL.lon, -179.5, 179.5);
+        this.centerLon = wrapLonDeg(cLL.lon);
         this._syncZoomDisplay();
         this.render();
       },
@@ -760,8 +903,11 @@ export class MissionPlannerUI {
     const worldPx = 256 * Math.pow(2, this.zoom);
     const c = latLonToTileFloat(this.centerLat, this.centerLon, 0);
     const p = latLonToTileFloat(lat, lon, 0);
+    let dx = p.x - c.x;
+    if (dx > 0.5) dx -= 1;
+    if (dx < -0.5) dx += 1;
     return {
-      x: this.viewW * 0.5 + (p.x - c.x) * worldPx,
+      x: this.viewW * 0.5 + dx * worldPx,
       y: this.viewH * 0.5 + (p.y - c.y) * worldPx,
     };
   }
@@ -769,9 +915,34 @@ export class MissionPlannerUI {
   _screenToLatLon(sx, sy) {
     const worldPx = 256 * Math.pow(2, this.zoom);
     const c = latLonToTileFloat(this.centerLat, this.centerLon, 0);
-    const tx = clamp(c.x + (sx - this.viewW * 0.5) / worldPx, 0.0001, 0.9999);
+    const tx = (((c.x + (sx - this.viewW * 0.5) / worldPx) % 1) + 1) % 1;
     const ty = clamp(c.y + (sy - this.viewH * 0.5) / worldPx, 0.005, 0.995);
     return tileToLatLon(tx, ty, 0);
+  }
+
+  _traceShortestRoute(ctx, pts, stepsPerSeg = 20) {
+    if (!pts || pts.length < 2) return;
+    const worldPx = 256 * Math.pow(2, this.zoom);
+    const wrapThreshold = worldPx * 0.45;
+    let prevSp = null;
+    ctx.beginPath();
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const dLon = shortestDeltaLonDeg(a.lon, b.lon);
+      for (let s = i === 0 ? 0 : 1; s <= stepsPerSeg; s++) {
+        const t = s / stepsPerSeg;
+        const lat = lerp(a.lat, b.lat, t);
+        const lon = wrapLonDeg(a.lon + dLon * t);
+        const sp = this._latLonToScreen(lat, lon);
+        if (!prevSp || Math.abs(sp.x - prevSp.x) > wrapThreshold) {
+          ctx.moveTo(sp.x, sp.y);
+        } else {
+          ctx.lineTo(sp.x, sp.y);
+        }
+        prevSp = sp;
+      }
+    }
   }
 
   _hitTestAirport(mx, my, radiusPx) {
@@ -831,27 +1002,31 @@ export class MissionPlannerUI {
         const [xs, ys] = entry.split('/');
         const tx = Number(xs);
         const ty = Number(ys);
-        const dx = w * 0.5 + (tx - c.x) * tilePx;
         const dy = h * 0.5 + (ty - c.y) * tilePx;
-        if (dx + tilePx < 0 || dx > w || dy + tilePx < 0 || dy > h) continue;
-        const img = this._getTileImage(drawZ, tx, ty, false);
-        if (img) ctx.drawImage(img, dx, dy, tilePx + 0.85, tilePx + 0.85);
+        if (dy + tilePx < 0 || dy > h) continue;
+        for (const shift of [-n, 0, n]) {
+          const dx = w * 0.5 + (tx + shift - c.x) * tilePx;
+          if (dx + tilePx < 0 || dx > w) continue;
+          const img = this._getTileImage(drawZ, tx, ty, false);
+          if (img) ctx.drawImage(img, dx, dy, tilePx + 0.85, tilePx + 0.85);
+        }
       }
       return;
     }
 
     const halfTilesX = Math.ceil(w / (2 * tilePx)) + 1;
     const halfTilesY = Math.ceil(h / (2 * tilePx)) + 1;
-    const minTx = Math.max(0, Math.floor(c.x) - halfTilesX);
-    const maxTx = Math.min(n - 1, Math.floor(c.x) + halfTilesX);
+    const minRawTx = Math.floor(c.x) - halfTilesX;
+    const maxRawTx = Math.floor(c.x) + halfTilesX;
     const minTy = Math.max(0, Math.floor(c.y) - halfTilesY);
     const maxTy = Math.min(n - 1, Math.floor(c.y) + halfTilesY);
 
-    for (let tx = minTx; tx <= maxTx; tx++) {
+    for (let rawTx = minRawTx; rawTx <= maxRawTx; rawTx++) {
+      const tx = ((rawTx % n) + n) % n;
       for (let ty = minTy; ty <= maxTy; ty++) {
         const img = this._getTileImage(drawZ, tx, ty, allowOnline);
         if (!img) continue;
-        const dx = w * 0.5 + (tx - c.x) * tilePx;
+        const dx = w * 0.5 + (rawTx - c.x) * tilePx;
         const dy = h * 0.5 + (ty - c.y) * tilePx;
         ctx.drawImage(img, dx, dy, tilePx + 0.85, tilePx + 0.85);
       }
@@ -882,9 +1057,201 @@ export class MissionPlannerUI {
           : '自由飞行：点击地图任意位置或机场自由布设路点，拖拽平移/滚轮缩放';
     }
 
+    this._updateFuelPlanUI();
     this._renderWaypointRowsOnly();
     this._scheduleProfileUpdate(false);
     this.callbacks.onMissionChange?.(this.getMissionSummaryText());
+  }
+
+  /** Validates range feasibility when fuel simulation is ON; pulses warning alert if blocked. */
+  checkAndGuardOverRange() {
+    this._updateFuelPlanUI();
+    if (this.hasMission() && this.fuelEnabled && this.lastFuelPlan?.needsRefuelStop) {
+      if (this.elFuelAlert) {
+        this.elFuelAlert.classList.remove('hidden', 'mf-alert-ok', 'pulse-warn');
+        this.elFuelAlert.classList.add('mf-alert-err');
+        void this.elFuelAlert.offsetWidth;
+        this.elFuelAlert.classList.add('pulse-warn');
+        this.elFuelAlert.textContent =
+          '航程超出本机最大安全航程，请点击「一键自动规划经停加油」或手动添加中途加油机场，或关闭燃油消耗开关';
+      }
+      return false;
+    }
+    return true;
+  }
+
+  _toggleOrAddRefuelAirport(ap, forceAdd = false) {
+    if (!ap || ap.icao === this.departureAirport?.icao) return;
+    const existingIdx = this.waypoints.findIndex((w) => w.icao === ap.icao);
+    if (existingIdx >= 0) {
+      if (forceAdd) {
+        this.waypoints[existingIdx].isRefuelStop = true;
+      } else {
+        this.waypoints[existingIdx].isRefuelStop = !this.waypoints[existingIdx].isRefuelStop;
+      }
+    } else {
+      this.waypoints.push({
+        id: `WPT_RF_${Date.now()}_${this._wptSeq}`,
+        name: `${ap.icao} ${ap.cnName}`,
+        shortName: ap.icao,
+        lat: ap.lat,
+        lon: ap.lon,
+        isAirport: true,
+        icao: ap.icao,
+        isRefuelStop: true,
+      });
+      this._wptSeq++;
+    }
+    this.hasPendingChanges = true;
+    this._syncUi();
+    this.render();
+  }
+
+  _applyRecommendedRefuelStops() {
+    if (!this.lastFuelPlan?.recommendedInsertions?.length) return;
+    // Insert from back to front so earlier indices stay valid
+    const insertions = [...this.lastFuelPlan.recommendedInsertions].sort(
+      (a, b) => b.insertBeforeWaypointIndex - a.insertBeforeWaypointIndex,
+    );
+    for (const ins of insertions) {
+      const stopWpts = ins.stops.map((ap) => {
+        const w = {
+          id: `WPT_RF_${Date.now()}_${this._wptSeq}`,
+          name: `${ap.icao} ${ap.cnName}`,
+          shortName: ap.icao,
+          lat: ap.lat,
+          lon: ap.lon,
+          isAirport: true,
+          icao: ap.icao,
+          isRefuelStop: true,
+        };
+        this._wptSeq++;
+        return w;
+      });
+      this.waypoints.splice(ins.insertBeforeWaypointIndex, 0, ...stopWpts);
+    }
+    this.autoFuelMode = true;
+    this.customTakeoffFuelKg = null;
+    this.hasPendingChanges = true;
+    this._syncUi();
+    this.render();
+  }
+
+  _updateFuelPlanUI() {
+    if (this.elFuelToggle) this.elFuelToggle.checked = this.fuelEnabled;
+    if (this.elFuelModeBadge) {
+      this.elFuelModeBadge.textContent = this.fuelEnabled ? '已开启' : '已关闭';
+      this.elFuelModeBadge.classList.toggle('is-off', !this.fuelEnabled);
+    }
+    this.elFuelOffNote?.classList.toggle('hidden', this.fuelEnabled);
+    this.elFuelBody?.classList.toggle('hidden', !this.fuelEnabled);
+
+    const spec = this.aircraftSpec;
+    if (!spec) {
+      this.lastFuelPlan = null;
+      return;
+    }
+
+    const fuelSpec = getFuelSpec(spec);
+    const destAirport =
+      this.mode === 'transfer'
+        ? this.airports.find((a) => a.icao === this.destIcao) || null
+        : null;
+
+    const fuelPlan = planMissionFuel(
+      spec,
+      {
+        departure: this.departureAirport,
+        waypoints: this.waypoints,
+        destination: destAirport,
+      },
+      this.airports,
+    );
+    this.lastFuelPlan = fuelPlan;
+
+    if (!this.fuelEnabled) return;
+
+    if (this.elFuelCapLine) {
+      const capW = formatFuelWeight(fuelSpec.capacityKg, fuelSpec.capacityKg);
+      const capV = formatFuelVolume(fuelSpec.capacityLiters, fuelSpec.capacityLiters);
+      this.elFuelCapLine.textContent = `油箱 ${capV} (${capW}) · 最大安全航程 ${Math.round(fuelPlan.maxSafeLegKm).toLocaleString()} km`;
+    }
+
+    const activeTakeoffKg =
+      this.autoFuelMode || this.customTakeoffFuelKg == null
+        ? fuelPlan.recommendedTakeoffFuelKg
+        : clamp(this.customTakeoffFuelKg, fuelSpec.capacityKg * 0.1, fuelSpec.capacityKg);
+    const takeoffPct = clamp(Math.round((activeTakeoffKg / fuelSpec.capacityKg) * 100), 10, 100);
+    const takeoffLiters = activeTakeoffKg / Math.max(0.1, fuelSpec.densityKgPerL);
+
+    if (this.elFuelSlider && document.activeElement !== this.elFuelSlider) {
+      this.elFuelSlider.value = String(takeoffPct);
+    }
+    if (this.elFuelTakeoffVal) {
+      this.elFuelTakeoffVal.textContent = `起飞油量 ${formatFuelWeight(activeTakeoffKg, fuelSpec.capacityKg)} (${takeoffPct}% · ${formatFuelVolume(takeoffLiters, fuelSpec.capacityLiters)})`;
+    }
+    if (this.elFuelAutoBtn) {
+      this.elFuelAutoBtn.classList.toggle('is-active', this.autoFuelMode);
+      this.elFuelAutoBtn.textContent = this.autoFuelMode ? '自动配油 ✓' : '恢复自动配油';
+    }
+
+    const firstSeg = fuelPlan.segments[0];
+    if (this.elFuelBreakdown) {
+      if (!firstSeg) {
+        this.elFuelBreakdown.textContent = `选择航线后将自动计算航程油耗、爬升滑行与 ${fuelSpec.reserveMinutes} 分钟备用油`;
+      } else {
+        const fw = (kg) => formatFuelWeight(kg, fuelSpec.capacityKg);
+        const segNote = fuelPlan.segments.length > 1 ? `第1段 ${firstSeg.fromLabel}→${firstSeg.toLabel}: ` : '';
+        this.elFuelBreakdown.textContent =
+          `${segNote}航程 ${fw(firstSeg.tripFuelKg)} + 爬滑 ${fw(firstSeg.climbExtraKg + firstSeg.taxiFuelKg)} + ${Math.round(fuelSpec.contingencyPct * 100)}%备份 ${fw(firstSeg.contingencyFuelKg)} + ${fuelSpec.reserveMinutes}分备用 ${fw(firstSeg.reserveFuelKg)}`;
+      }
+    }
+
+    // Feasibility / Multi-segment Alert Box
+    if (this.elFuelAlert && this.elAutoRefuelBtn) {
+      if (fuelPlan.segments.length === 0) {
+        this.elFuelAlert.classList.add('hidden');
+        this.elAutoRefuelBtn.classList.add('hidden');
+      } else if (fuelPlan.needsRefuelStop) {
+        const badSeg = fuelPlan.segments.find((s) => !s.feasible);
+        const recNames = fuelPlan.recommendedInsertions
+          .flatMap((ins) => ins.stops.map((ap) => `${ap.icao}(${ap.cnName.replace(/国际机场|机场/g, '')})`))
+          .join(' → ');
+        this.elFuelAlert.classList.remove('hidden', 'mf-alert-ok');
+        this.elFuelAlert.classList.add('mf-alert-err');
+        if (fuelPlan.autoFixPossible && recNames) {
+          this.elFuelAlert.textContent =
+            `⚠ ${badSeg.fromLabel}→${badSeg.toLabel} 航程 ${Math.round(badSeg.distKm).toLocaleString()} km 超出安全航程 ${Math.round(fuelPlan.maxSafeLegKm).toLocaleString()} km！建议经停加油：${recNames}`;
+          this.elAutoRefuelBtn.classList.remove('hidden');
+        } else {
+          this.elFuelAlert.textContent =
+            `⚠ ${badSeg.fromLabel}→${badSeg.toLabel} (${Math.round(badSeg.distKm).toLocaleString()} km) 超出本机航程，当前机场库内无可达中继机场。请更换更大航程机型或关闭燃油消耗开关`;
+          this.elAutoRefuelBtn.classList.add('hidden');
+        }
+      } else {
+        this.elFuelAlert.classList.remove('hidden', 'mf-alert-err', 'pulse-warn');
+        this.elFuelAlert.classList.add('mf-alert-ok');
+        this.elAutoRefuelBtn.classList.add('hidden');
+        if (fuelPlan.segments.length > 1) {
+          const chain = fuelPlan.segments
+            .map((s, idx) => {
+              const reqStr = formatFuelWeight(Math.min(fuelSpec.capacityKg, s.requiredFuelKg), fuelSpec.capacityKg);
+              const stopSuffix = idx < fuelPlan.segments.length - 1 ? ` → ${s.toLabel} 停稳自动加注下一段` : '';
+              return `第${idx + 1}段 ${Math.round(s.distKm).toLocaleString()}km(${reqStr})${stopSuffix}`;
+            })
+            .join(' · ');
+          this.elFuelAlert.textContent = `✓ 分段配油可行：${chain}`;
+        } else {
+          const s0 = fuelPlan.segments[0];
+          this.elFuelAlert.textContent =
+            `✓ 航程 ${Math.round(s0.distKm).toLocaleString()} km 直飞可达 · 建议起飞油量 ${formatFuelWeight(s0.requiredFuelKg, fuelSpec.capacityKg)}`;
+        }
+      }
+    }
+
+    if (this.elApplyBtn) {
+      this.elApplyBtn.classList.toggle('btn-apply-blocked', fuelPlan.needsRefuelStop);
+    }
   }
 
   _renderWaypointRowsOnly() {
@@ -931,20 +1298,34 @@ export class MissionPlannerUI {
         const pn = plannedNodes[idx + 1];
 
         const row = document.createElement('div');
-        row.className = 'wpt-row';
+        row.className = 'wpt-row' + (w.isRefuelStop ? ' wpt-refuel' : '');
+        const refuelBtnHtml = w.isAirport
+          ? `<button type="button" class="wpt-act-btn wpt-refuel-btn${w.isRefuelStop ? ' active' : ''}" data-wpt-refuel="1" title="切换是否为中途降落加油站">⛽</button>`
+          : '';
+        const refuelTagHtml = w.isRefuelStop
+          ? `<div class="wpt-refuel-tag">⛽ 经停加油站 · 降落停稳后自动加注下一段燃油</div>`
+          : '';
         row.innerHTML = `
-          <span class="wpt-badge badge-wpt">${idx + 1}</span>
+          <span class="wpt-badge ${w.isRefuelStop ? 'badge-refuel' : 'badge-wpt'}">${w.isRefuelStop ? '⛽' : idx + 1}</span>
           <div class="wpt-info">
             <div class="wpt-name">${w.name}</div>
             <div class="wpt-coords">${leg.distKm.toFixed(1)}km · ${String(Math.round(leg.bearingDeg)).padStart(3, '0')}° · ${formatLatLon(w.lat, w.lon, 2, ' ')}</div>
+            ${refuelTagHtml}
             ${formatPlanBadge(pn)}
           </div>
           <div class="wpt-actions">
+            ${refuelBtnHtml}
             <button type="button" class="wpt-act-btn" data-wpt-move="-1" title="上移">↑</button>
             <button type="button" class="wpt-act-btn" data-wpt-move="1" title="下移">↓</button>
             <button type="button" class="wpt-act-btn wpt-del" data-wpt-del="1" title="删除">×</button>
           </div>
         `;
+        row.querySelector('[data-wpt-refuel]')?.addEventListener('click', () => {
+          w.isRefuelStop = !w.isRefuelStop;
+          this.hasPendingChanges = true;
+          this._syncUi();
+          this.render();
+        });
         row.querySelector('[data-wpt-move="-1"]')?.addEventListener('click', () => {
           if (idx > 0) {
             [this.waypoints[idx - 1], this.waypoints[idx]] = [this.waypoints[idx], this.waypoints[idx - 1]];
@@ -1459,8 +1840,10 @@ export class MissionPlannerUI {
     const br = this._screenToLatLon(w, h);
     const latStart = Math.max(-80, Math.floor(br.lat / gridStep) * gridStep);
     const latEnd = Math.min(80, Math.ceil(tl.lat / gridStep) * gridStep);
-    const lonStart = Math.max(-180, Math.floor(tl.lon / gridStep) * gridStep);
-    const lonEnd = Math.min(180, Math.ceil(br.lon / gridStep) * gridStep);
+    const worldPxGrid = 256 * Math.pow(2, this.zoom);
+    const halfSpanDeg = (w / (2 * worldPxGrid)) * 360;
+    const lonStart = Math.floor((this.centerLon - halfSpanDeg) / gridStep) * gridStep;
+    const lonEnd = Math.ceil((this.centerLon + halfSpanDeg) / gridStep) * gridStep;
 
     ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
     ctx.lineWidth = 1;
@@ -1469,7 +1852,7 @@ export class MissionPlannerUI {
     ctx.textAlign = 'left';
     ctx.textBaseline = 'alphabetic';
     for (let lat = latStart; lat <= latEnd + 1e-6; lat += gridStep) {
-      const p1 = this._latLonToScreen(lat, lonStart);
+      const p1 = this._latLonToScreen(lat, this.centerLon);
       if (p1.y < -4 || p1.y > h + 4) continue;
       ctx.beginPath();
       ctx.moveTo(0, p1.y);
@@ -1479,16 +1862,17 @@ export class MissionPlannerUI {
       const latTag = Math.abs(lat) < 1e-6 ? '0°' : `${absLat}°${lat > 0 ? 'N' : 'S'}`;
       ctx.fillText(latTag, 6, p1.y - 3);
     }
-    for (let lon = lonStart; lon <= lonEnd + 1e-6; lon += gridStep) {
-      const p1 = this._latLonToScreen(latEnd, lon);
-      if (p1.x < -4 || p1.x > w + 4) continue;
+    for (let rawLon = lonStart; rawLon <= lonEnd + 1e-6; rawLon += gridStep) {
+      const px = w * 0.5 + ((rawLon - this.centerLon) / 360) * worldPxGrid;
+      if (px < -4 || px > w + 4) continue;
       ctx.beginPath();
-      ctx.moveTo(p1.x, 0);
-      ctx.lineTo(p1.x, h);
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, h);
       ctx.stroke();
-      const absLon = Math.abs(lon).toFixed(gridStep < 1 ? 1 : 0);
-      const lonTag = Math.abs(lon) < 1e-6 ? '0°' : `${absLon}°${lon > 0 ? 'E' : 'W'}`;
-      ctx.fillText(lonTag, p1.x + 3, h - 6);
+      const wl = wrapLonDeg(rawLon);
+      const absLon = Math.abs(wl).toFixed(gridStep < 1 ? 1 : 0);
+      const lonTag = Math.abs(wl) < 1e-6 ? '0°' : Math.abs(Math.abs(wl) - 180) < 1e-4 ? '180°' : `${absLon}°${wl > 0 ? 'E' : 'W'}`;
+      ctx.fillText(lonTag, px + 3, h - 6);
     }
 
     // 3. Draw Flight Plan Route Line (Departure -> Waypoints -> Destination)
@@ -1505,17 +1889,12 @@ export class MissionPlannerUI {
     }
 
     if (routePts.length >= 2) {
-      // Soft magenta glow underlay
+      // Soft magenta glow underlay (antimeridian-safe shortest east/west path)
       ctx.save();
       ctx.strokeStyle = 'rgba(232, 121, 249, 0.35)';
       ctx.lineWidth = 6;
       ctx.lineJoin = 'round';
-      ctx.beginPath();
-      routePts.forEach((p, idx) => {
-        const s = this._latLonToScreen(p.lat, p.lon);
-        if (idx === 0) ctx.moveTo(s.x, s.y);
-        else ctx.lineTo(s.x, s.y);
-      });
+      this._traceShortestRoute(ctx, routePts);
       ctx.stroke();
 
       // Crisp magenta flight plan line
@@ -1534,8 +1913,11 @@ export class MissionPlannerUI {
         const sa = this._latLonToScreen(a.lat, a.lon);
         const sb = this._latLonToScreen(b.lat, b.lon);
         if (Math.hypot(sb.x - sa.x, sb.y - sa.y) < 55) continue;
-        const midX = (sa.x + sb.x) * 0.5;
-        const midY = (sa.y + sb.y) * 0.5;
+        const midLat = (a.lat + b.lat) * 0.5;
+        const midLon = wrapLonDeg(a.lon + shortestDeltaLonDeg(a.lon, b.lon) * 0.5);
+        const sm = this._latLonToScreen(midLat, midLon);
+        const midX = sm.x;
+        const midY = sm.y;
         const leg = haversineKmAndBearing(a.lat, a.lon, b.lat, b.lon);
         const tag = `${leg.distKm.toFixed(0)}km · ${String(Math.round(leg.bearingDeg)).padStart(3, '0')}°`;
         const tw = ctx.measureText(tag).width + 10;
@@ -1608,28 +1990,59 @@ export class MissionPlannerUI {
       }
     }
 
-    // 5. Draw Custom Waypoints (Diamonds)
+    // 5. Draw Custom Waypoints (Diamonds) & Refueling Stops (Double Circle + Fuel Tag)
     this.waypoints.forEach((wp, idx) => {
       const s = this._latLonToScreen(wp.lat, wp.lon);
       ctx.save();
       ctx.translate(s.x, s.y);
-      ctx.fillStyle = '#e879f9';
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.moveTo(0, -6.5);
-      ctx.lineTo(6.5, 0);
-      ctx.lineTo(0, 6.5);
-      ctx.lineTo(-6.5, 0);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
+      if (wp.isRefuelStop) {
+        ctx.beginPath();
+        ctx.arc(0, 0, 10, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(245, 158, 11, 0.25)';
+        ctx.fill();
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
 
-      ctx.font = 'bold 10px Consolas, monospace';
-      ctx.fillStyle = '#fdf4ff';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(`${idx + 1}:${wp.shortName || wp.name}`, 9, 0);
+        ctx.beginPath();
+        ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = '#10b981';
+        ctx.fill();
+        ctx.strokeStyle = '#fef3c7';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+
+        const lbl = `⛽ ${wp.icao || wp.shortName || wp.name}`;
+        ctx.font = 'bold 10.5px Consolas, "PingFang SC", sans-serif';
+        const tw = ctx.measureText(lbl).width + 8;
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+        ctx.fillRect(11, -8.5, tw, 17);
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(11, -8.5, tw, 17);
+        ctx.fillStyle = '#fde68a';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(lbl, 15, 0);
+      } else {
+        ctx.fillStyle = '#e879f9';
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(0, -6.5);
+        ctx.lineTo(6.5, 0);
+        ctx.lineTo(0, 6.5);
+        ctx.lineTo(-6.5, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.font = 'bold 10px Consolas, monospace';
+        ctx.fillStyle = '#fdf4ff';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(`${idx + 1}:${wp.shortName || wp.name}`, 9, 0);
+      }
       ctx.restore();
     });
 

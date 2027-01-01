@@ -116,6 +116,7 @@ export class LandingGuidanceEngine {
     destRunwaysLocal = [],
     destAirport = null,
     destBaseElevM = null,
+    stopoverAirportsLocal = [],
     playerPos = null,
   }) {
     let airport = activeAirport;
@@ -123,8 +124,33 @@ export class LandingGuidanceEngine {
     let elevM = activeBaseElevM ?? 35;
     let idx = clamp(runwayIndex || 0, 0, Math.max(0, (rwyList?.length || 1) - 1));
 
+    // If active leg is an uncompleted intermediate refueling stop, steer guidance onto that stopover airport first
+    const activeLeg = flightPlanLocal?.legs?.[flightPlanLocal.activeLegIndex || 0];
+    let switchedToStopover = false;
+    if (activeLeg?.isRefuelStop && !activeLeg.refuelCompleted && stopoverAirportsLocal?.length > 0 && playerPos) {
+      const match = stopoverAirportsLocal.find(
+        (s) => s.icao === activeLeg.icao || s.airport?.icao === activeLeg.icao,
+      );
+      if (match?.runwaysLocal?.length > 0) {
+        const stopRwy = match.runwaysLocal[0];
+        const depRwy = activeRunwaysLocal?.[idx];
+        const distStop = Math.hypot(stopRwy.centerX - playerPos.x, stopRwy.centerZ - playerPos.z);
+        const distDep = depRwy
+          ? Math.hypot(depRwy.centerX - playerPos.x, depRwy.centerZ - playerPos.z)
+          : Infinity;
+        if (distStop < 65000 || distStop < distDep) {
+          airport = match.airport;
+          rwyList = match.runwaysLocal;
+          elevM = match.elevM ?? activeBaseElevM ?? 35;
+          idx = 0;
+          switchedToStopover = true;
+        }
+      }
+    }
+
     // If transfer mission is active and destination runway is built, switch automatically once closer to destination
     if (
+      !switchedToStopover &&
       flightPlanLocal?.mode === 'transfer' &&
       destAirport &&
       destRunwaysLocal &&
@@ -549,6 +575,7 @@ export class LandingGuidanceEngine {
     destRunwaysLocal,
     destAirport,
     destBaseElevM,
+    stopoverAirportsLocal = [],
   }) {
     const rwy = this.resolveTargetRunway({
       activeAirport,
@@ -559,6 +586,7 @@ export class LandingGuidanceEngine {
       destRunwaysLocal,
       destAirport,
       destBaseElevM,
+      stopoverAirportsLocal,
       playerPos: physics?.position,
     });
     if (!rwy || !physics || !spec) return null;

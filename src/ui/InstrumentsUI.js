@@ -1,4 +1,5 @@
 import { FLAP_DETENTS_DEG, computeISA } from '../aircraft/FlightPhysics.js';
+import { formatFuelWeight, formatEndurance } from '../aircraft/FuelSystem.js';
 import { computeTakeoffVSpeeds } from '../audio/CockpitVoice.js';
 import { DEG2RAD, M_TO_FT, MS_TO_KT, clamp, dirXZToHeading, normalizeHeadingDeg } from '../world/geo.js';
 import { formatDateTimeWithOffset, formatUtcOffsetLabel } from '../world/SolarTime.js';
@@ -101,6 +102,11 @@ export class InstrumentsUI {
     this.elNpcCount = document.getElementById('sys-npc-count');
     this.elStructVal = document.getElementById('sys-struct-val');
     this.elStructBar = document.getElementById('sys-struct-bar');
+    this.elFuelVal = document.getElementById('sys-fuel-val');
+    this.elFuelFlowLbl = document.getElementById('sys-fuel-flow-lbl');
+    this.elFuelDetail = document.getElementById('sys-fuel-detail');
+    this.elFuelBar = document.getElementById('sys-fuel-bar');
+    this.elFuelTanks = document.getElementById('sys-fuel-tanks');
 
     this.elCrashOverlay = document.getElementById('crash-overlay');
     this.elCrashCause = document.getElementById('crash-cause-text');
@@ -195,14 +201,17 @@ export class InstrumentsUI {
     this.elGearBtn = document.getElementById('btn-gear');
     this.elRevBtn = document.getElementById('btn-reverse');
     this.elCockpitLightBtn = document.getElementById('btn-cockpit-light');
+    this.elCtrlFuelStrip = document.getElementById('ctrl-fuel-strip');
+    this.elCtrlFuelBar = document.getElementById('ctrl-fuel-bar');
+    this.elCtrlFuelPct = document.getElementById('ctrl-fuel-pct');
+    this.elFuelDumpBtn = document.getElementById('btn-fuel-dump');
+    this.elCtrlDumpStatus = document.getElementById('ctrl-dump-status');
 
     // AP panel elements
     this.elApToggleBtn = document.getElementById('btn-ap-toggle');
     this.elApLed = document.getElementById('ap-yellow-led');
     this.elAthrToggleBtn = document.getElementById('btn-athr-toggle');
     this.elAthrLed = document.getElementById('athr-led');
-    this.elApNavBtn = document.getElementById('btn-ap-nav');
-    this.elApNavLed = document.getElementById('anav-led');
     this.elApFmaStatus = document.getElementById('ap-fma-status');
     this.elApHdgVal = document.getElementById('ap-hdg-val');
     this.elApAltVal = document.getElementById('ap-alt-val');
@@ -291,11 +300,11 @@ export class InstrumentsUI {
     this.elGearBtn?.addEventListener('click', () => this.callbacks.onToggleGear());
     this.elRevBtn?.addEventListener('click', () => this.callbacks.onToggleReverse());
     this.elCockpitLightBtn?.addEventListener('click', () => this.callbacks.onToggleCockpitLight?.());
+    this.elFuelDumpBtn?.addEventListener('click', () => this.callbacks.onToggleFuelDump?.());
 
     // AP Panel: Single toggle button (with top-left yellow LED) + Independent A/THR + Route LNAV/VNAV + IAS/MACH C/O
     this.elApToggleBtn?.addEventListener('click', () => this.callbacks.onToggleAp());
     this.elAthrToggleBtn?.addEventListener('click', () => this.callbacks.onToggleAutoThrottle?.());
-    this.elApNavBtn?.addEventListener('click', () => this.callbacks.onToggleApNav?.());
     this.elApSpdModeBtn?.addEventListener('click', () => this.callbacks.onToggleApSpeedMode?.());
 
     // AP Panel: HDG / ALT / SPD step buttons
@@ -503,6 +512,81 @@ export class InstrumentsUI {
 
     this.elNpcCount.textContent = `${npcs.length} 架在途/起降`;
 
+    // Fuel System telemetry readout (Top-Left Panel)
+    if (this.elFuelVal && this.elFuelBar) {
+      if (!physics.fuelEnabled) {
+        this.elFuelVal.textContent = '无限 (已关闭)';
+        this.elFuelVal.className = 'sys-val text-cyan';
+        if (this.elFuelFlowLbl) this.elFuelFlowLbl.textContent = '油耗 / 续航';
+        if (this.elFuelDetail) this.elFuelDetail.textContent = '不耗油 · 同原版飞行';
+        this.elFuelBar.style.width = '100%';
+        this.elFuelBar.className = 'sys-bar-fill bar-cyan';
+        if (this.elFuelTanks) this.elFuelTanks.classList.add('hidden');
+      } else {
+        const cap = Math.max(0.01, physics.fuelCapacityKg || 1);
+        const pct = clamp(Math.round((physics.fuelKg / cap) * 100), 0, 100);
+        const wStr = formatFuelWeight(physics.fuelKg, cap);
+        this.elFuelVal.textContent = `${pct}% · ${wStr}`;
+        this.elFuelVal.className =
+          'sys-val ' +
+          (physics.refueling?.active
+            ? 'text-ok'
+            : physics.fuelExhausted || physics.fuelCritical
+              ? 'text-danger'
+              : physics.fuelLow || physics.fuelDumpActive
+                ? 'text-warn'
+                : 'text-ok');
+
+        const ffStr = cap >= 100
+          ? `${Math.round(physics.fuelFlowKgPerHr).toLocaleString()} kg/h`
+          : `${physics.fuelFlowKgPerHr.toFixed(2)} kg/h`;
+        const endStr = formatEndurance(physics.fuelEnduranceSec);
+        const grossStr = cap >= 5000
+          ? `${(physics.grossMassKg / 1000).toFixed(1)}t`
+          : cap >= 50
+            ? `${Math.round(physics.grossMassKg)}kg`
+            : `${physics.grossMassKg.toFixed(1)}kg`;
+        const statusParts = [];
+        if (physics.refueling?.active) statusParts.push('自动加油中');
+        else if (physics.fuelDumpActive) statusParts.push('放油中');
+        if (physics.overweightForLanding) statusParts.push('超MLW');
+
+        if (this.elFuelFlowLbl) {
+          this.elFuelFlowLbl.textContent = physics.refueling?.active
+            ? '加油进度'
+            : physics.fuelDumpActive
+              ? '油耗 / 放油'
+              : '油耗 / 续航';
+        }
+        if (this.elFuelDetail) {
+          const extraTag = statusParts.length ? ` · ${statusParts.join('/')}` : '';
+          this.elFuelDetail.textContent = physics.refueling?.active
+            ? `目标 ${formatFuelWeight(physics.refueling.targetKg, cap)} · ${extraTag.slice(3)}`
+            : `${ffStr} · ${endStr} · 重${grossStr}${extraTag}`;
+        }
+
+        this.elFuelBar.style.width = `${pct}%`;
+        this.elFuelBar.className =
+          'sys-bar-fill ' +
+          (physics.fuelExhausted || physics.fuelCritical
+            ? 'bar-danger'
+            : physics.fuelLow || physics.fuelDumpActive
+              ? 'bar-warn'
+              : 'bar-ok');
+
+        if (this.elFuelTanks) {
+          const hasWings = (spec?.fuel?.tanks?.leftKg || 0) > 0 && (spec?.fuel?.tanks?.rightKg || 0) > 0;
+          if (hasWings) {
+            this.elFuelTanks.classList.remove('hidden');
+            const fw = (kg) => formatFuelWeight(kg, cap);
+            this.elFuelTanks.textContent = `左翼 ${fw(physics.fuelTanks.leftKg)} · 中央 ${fw(physics.fuelTanks.centerKg)} · 右翼 ${fw(physics.fuelTanks.rightKg)}`;
+          } else {
+            this.elFuelTanks.classList.add('hidden');
+          }
+        }
+      }
+    }
+
     // Structural integrity & damage status readout
     if (this.elStructVal && this.elStructBar) {
       const dmg = physics.damage;
@@ -532,6 +616,11 @@ export class InstrumentsUI {
     // Warnings & Emergency Banner
     const warns = [];
     if (physics.damage.crashed) warns.push('MAYDAY · 飞机已坠毁');
+    if (physics.fuelEnabled && physics.fuelExhausted) warns.push('燃油耗尽 FUEL EXHAUSTED');
+    else if (physics.fuelEnabled && physics.fuelCritical) warns.push('燃油告急 FUEL CRITICAL');
+    else if (physics.fuelEnabled && physics.fuelLow) warns.push('燃油偏低 LOW FUEL');
+    if (physics.fuelEnabled && physics.fuelDumpActive) warns.push('空中放油 FUEL JETTISON');
+    if (physics.fuelEnabled && physics.refueling?.active) warns.push(`自动加油中 REFUELING · ${physics.refueling.airportIcao}`);
     if (physics.damage.engineFireL || physics.damage.engineFireR) warns.push('发动机火警 ENG FIRE');
     if (physics.stall) warns.push('失速告警 STALL');
     if (physics.terrainWarning) warns.push('近地告警 PULL UP');
@@ -571,6 +660,47 @@ export class InstrumentsUI {
     this.elRevBtn.classList.toggle('is-active-amber', physics.reverseThrust);
     this.elCockpitLightBtn?.classList.toggle('is-active-amber', Boolean(cockpitLightOn));
 
+    // Control Panel Fuel Strip & Emergency Fuel Dump Switch
+    if (this.elCtrlFuelBar && this.elCtrlFuelPct) {
+      if (!physics.fuelEnabled) {
+        this.elCtrlFuelBar.style.width = '100%';
+        this.elCtrlFuelBar.className = 'ctrl-fuel-bar bar-cyan';
+        this.elCtrlFuelPct.textContent = '∞';
+        this.elCtrlFuelPct.className = 'ctrl-fuel-pct text-cyan';
+      } else {
+        const cap = Math.max(0.01, physics.fuelCapacityKg || 1);
+        const pct = clamp(Math.round((physics.fuelKg / cap) * 100), 0, 100);
+        this.elCtrlFuelBar.style.width = `${pct}%`;
+        this.elCtrlFuelBar.className =
+          'ctrl-fuel-bar ' +
+          (physics.fuelExhausted || physics.fuelCritical
+            ? 'bar-danger'
+            : physics.fuelLow || physics.fuelDumpActive
+              ? 'bar-warn'
+              : 'bar-ok');
+        this.elCtrlFuelPct.textContent = `${pct}% ${formatFuelWeight(physics.fuelKg, cap).replace(/\s+/g, '')}`;
+        this.elCtrlFuelPct.className =
+          'ctrl-fuel-pct ' +
+          (physics.fuelExhausted || physics.fuelCritical
+            ? 'text-danger'
+            : physics.fuelLow || physics.fuelDumpActive
+              ? 'text-warn'
+              : 'text-ok');
+      }
+    }
+    if (this.elFuelDumpBtn) {
+      const dumping = Boolean(physics.fuelEnabled && physics.fuelDumpActive);
+      this.elFuelDumpBtn.classList.toggle('is-active-amber', dumping);
+      this.elFuelDumpBtn.disabled = !physics.fuelEnabled;
+      if (this.elCtrlDumpStatus) {
+        this.elCtrlDumpStatus.textContent = !physics.fuelEnabled
+          ? '已禁用'
+          : dumping
+            ? '放油中'
+            : '关闭';
+      }
+    }
+
     // 3. AP Panel (Panel 4) — single AP button with top-left yellow LED + Independent A/THR + Route LNAV/VNAV
     this.elApToggleBtn.classList.toggle('ap-engaged', physics.ap.enabled);
     this.elApLed.classList.toggle('on', physics.ap.enabled);
@@ -582,12 +712,6 @@ export class InstrumentsUI {
     const navOn = Boolean(physics.ap.navManaged && hasPlan);
     const navEngaged = navOn && physics.ap.enabled;
     const navArmed = navOn && !physics.ap.enabled;
-    this.elApNavBtn?.classList.toggle('anav-engaged', navEngaged);
-    this.elApNavBtn?.classList.toggle('anav-armed', navArmed);
-    if (this.elApNavLed) {
-      this.elApNavLed.classList.toggle('on', navEngaged);
-      this.elApNavLed.classList.toggle('armed', navArmed);
-    }
     if (this.elApFmaStatus) {
       this.elApFmaStatus.classList.toggle('fma-nav-on', navEngaged);
       this.elApFmaStatus.classList.toggle('fma-nav-armed', navArmed);

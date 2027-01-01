@@ -1,5 +1,6 @@
 import { CONTINENT_ORDER, CHINA_STATE_ORDER } from '../world/airports.js';
 import { AIRLINE_PRESETS, getPresetAirlineById, isAirlinerWithLiveries } from '../aircraft/LiveryPainter.js';
+import { formatFuelWeight } from '../aircraft/FuelSystem.js';
 
 /**
  * Fullscreen ESC Game Options Menu:
@@ -503,10 +504,12 @@ export class MenuUI {
       });
     });
 
-    // Apply & Deploy Scenario/Airport/Aircraft button
-    document.getElementById('btn-menu-apply')?.addEventListener('click', () => {
-      this.callbacks.onApplyFlightSetup({ ...this.state });
-      this.close();
+    // Apply & Deploy Scenario/Airport/Aircraft button (keep menu open if callback returns false, e.g. over-range guard)
+    document.getElementById('btn-menu-apply')?.addEventListener('click', async () => {
+      const result = await this.callbacks.onApplyFlightSetup({ ...this.state });
+      if (result !== false) {
+        this.close();
+      }
     });
 
     // Resume button
@@ -1079,6 +1082,12 @@ export class MenuUI {
               : `${activePreset.airlineCn} · ${activePreset.airlineEn}`
             : s.livery || ''
           : '';
+        const fuelHtml = s.fuel
+          ? `
+            <div><span>油箱容积</span><b>${s.fuel.capacityLiters.toLocaleString()} L (${formatFuelWeight(s.fuel.capacityKg, s.fuel.capacityKg)})</b></div>
+            <div><span>最大航程</span><b>${s.fuel.maxRangeKm.toLocaleString()} km</b></div>
+          `
+          : '';
         card.innerHTML = `
           <div class="hc-top">
             <div>
@@ -1094,6 +1103,7 @@ export class MenuUI {
             <div><span>巡航速度</span><b>${cruiseKt} KT (${cruiseKmh} km/h)</b></div>
             <div><span>最大推力</span><b>${thrustKn > 0 ? thrustKn + ' kN' : s.physics.maxThrustN + ' N'}</b></div>
             <div><span>实用升限</span><b>${s.physics.serviceCeilingM.toLocaleString()} m</b></div>
+            ${fuelHtml}
           </div>
         `;
         card.addEventListener('click', () => selectAircraft(s.id));

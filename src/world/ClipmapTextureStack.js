@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { latLonToTile, tileBounds, clamp } from './geo.js';
+import { latLonToTile, tileBounds, tileXRangeWrapped, clamp } from './geo.js';
 
 /**
  * Fast IEEE 754 float32 -> float16 bit encoder (zero external dependencies, WebGPU rgba16float compliant).
@@ -539,8 +539,7 @@ export class ClipmapTextureStack {
       const maxTileCoord = (1 << z) - 1;
       const tNW = latLonToTile(nw.lat, nw.lon, z);
       const tSE = latLonToTile(se.lat, se.lon, z);
-      const x0 = clamp(Math.min(tNW.x, tSE.x), 0, maxTileCoord);
-      const x1 = clamp(Math.max(tNW.x, tSE.x), 0, maxTileCoord);
+      const xList = tileXRangeWrapped(nw.lon, se.lon, z);
       const y0 = clamp(Math.min(tNW.y, tSE.y), 0, maxTileCoord);
       const y1 = clamp(Math.max(tNW.y, tSE.y), 0, maxTileCoord);
 
@@ -565,18 +564,15 @@ export class ClipmapTextureStack {
               : 1e9;
 
       for (let ty = y0; ty <= y1; ty++) {
-        for (let tx = x0; tx <= x1; tx++) {
+        for (const tx of xList) {
           const isOffline = this.hasOfflineTile(z, tx, ty);
           if (!isOffline && !canStream) continue;
 
           // Distance-gate ultra-fine tiles (z=14/15 in Near, z=12 in Mid) so bandwidth & VRAM focus around the aircraft
           if (maxDistForZ < 1e8) {
             const b = tileBounds(tx, ty, z);
-            const bnw = this.projection.latLonToXZ(b.north, b.west);
-            const bse = this.projection.latLonToXZ(b.south, b.east);
-            const cx = (bnw.x + bse.x) * 0.5;
-            const cz = (bnw.z + bse.z) * 0.5;
-            if (Math.hypot(cx - refX, cz - refZ) > maxDistForZ) continue;
+            const tb = this.projection.tileBoundsToXZ(b);
+            if (Math.hypot(tb.cx - refX, tb.cz - refZ) > maxDistForZ) continue;
           }
 
           requests.push({ z, x: tx, y: ty, key: `${z}/${tx}/${ty}`, isOffline });
@@ -659,11 +655,8 @@ export class ClipmapTextureStack {
       if (now < failUntil) continue;
 
       const b = tileBounds(req.x, req.y, req.z);
-      const nw = this.projection.latLonToXZ(b.north, b.west);
-      const se = this.projection.latLonToXZ(b.south, b.east);
-      const cx = (nw.x + se.x) * 0.5;
-      const cz = (nw.z + se.z) * 0.5;
-      const dist = Math.hypot(cx - playerX, cz - playerZ);
+      const tb = this.projection.tileBoundsToXZ(b);
+      const dist = Math.hypot(tb.cx - playerX, tb.cz - playerZ);
 
       // Coarse base tiles (z <= 10) load FIRST so the entire 380 km world has real DEM + Sat immediately,
       // followed by z=11..14, and finally ultra-sharp z=15 closest to the aircraft!
@@ -897,12 +890,11 @@ export class ClipmapTextureStack {
     // Closed/detached ImageBitmaps report width === 0 per spec; guard cleanly against stale references
     if (!satImg || !elev || satImg.width === 0 || satImg.height === 0) return;
 
-    const nw = this.projection.latLonToXZ(bounds.north, bounds.west);
-    const se = this.projection.latLonToXZ(bounds.south, bounds.east);
-    const tileMinX = Math.min(nw.x, se.x);
-    const tileMaxX = Math.max(nw.x, se.x);
-    const tileMinZ = Math.min(nw.z, se.z); // North
-    const tileMaxZ = Math.max(nw.z, se.z); // South
+    const tb = this.projection.tileBoundsToXZ(bounds);
+    const tileMinX = tb.minX;
+    const tileMaxX = tb.maxX;
+    const tileMinZ = tb.minZ; // North
+    const tileMaxZ = tb.maxZ; // South
     const tileW = tileMaxX - tileMinX;
     const tileD = tileMaxZ - tileMinZ;
     if (tileW <= 1 || tileD <= 1) return;
@@ -938,12 +930,11 @@ export class ClipmapTextureStack {
         if (otherZ <= z) continue;
         const other = this.tileDataCache.get(otherKey);
         if (!other || !other.satImg || other.satImg.width === 0 || other.satImg.height === 0) continue;
-        const onw = this.projection.latLonToXZ(other.bounds.north, other.bounds.west);
-        const ose = this.projection.latLonToXZ(other.bounds.south, other.bounds.east);
-        const oMinX = Math.min(onw.x, ose.x);
-        const oMaxX = Math.max(onw.x, ose.x);
-        const oMinZ = Math.min(onw.z, ose.z);
-        const oMaxZ = Math.max(onw.z, ose.z);
+        const otb = this.projection.tileBoundsToXZ(other.bounds);
+        const oMinX = otb.minX;
+        const oMaxX = otb.maxX;
+        const oMinZ = otb.minZ;
+        const oMaxZ = otb.maxZ;
         if (oMaxX <= tileMinX || oMinX >= tileMaxX || oMaxZ <= tileMinZ || oMinZ >= tileMaxZ) continue;
         overlappingFiner.push({ other, otherZ, oMinX, oMaxX, oMinZ, oMaxZ });
       }
@@ -1145,11 +1136,8 @@ export class ClipmapTextureStack {
     const collectCityLeaves = (z, x, y) => {
       if (!this.hasOfflineTile(z, x, y)) return;
       const b = tileBounds(x, y, z);
-      const nw = this.projection.latLonToXZ(b.north, b.west);
-      const se = this.projection.latLonToXZ(b.south, b.east);
-      const cx = (nw.x + se.x) * 0.5;
-      const cz = (nw.z + se.z) * 0.5;
-      const dist = Math.hypot(cx - playerX, cz - playerZ);
+      const tb = this.projection.tileBoundsToXZ(b);
+      const dist = Math.hypot(tb.cx - playerX, tb.cz - playerZ);
 
       const splitDist = z === 10 ? 28000 : z === 11 ? 16000 : z === 12 ? 9500 : z === 13 ? 4800 : 0;
       if (splitDist > 0 && dist < splitDist && z < 14) {
@@ -1208,12 +1196,11 @@ export class ClipmapTextureStack {
     if (!satImg || !elev) return;
     this._emittedCityTiles.add(key);
 
-    const nw = this.projection.latLonToXZ(bounds.north, bounds.west);
-    const se = this.projection.latLonToXZ(bounds.south, bounds.east);
-    const minX = Math.min(nw.x, se.x);
-    const maxX = Math.max(nw.x, se.x);
-    const minZ = Math.min(nw.z, se.z);
-    const maxZ = Math.max(nw.z, se.z);
+    const tb = this.projection.tileBoundsToXZ(bounds);
+    const minX = tb.minX;
+    const maxX = tb.maxX;
+    const minZ = tb.minZ;
+    const maxZ = tb.maxZ;
 
     const seg = 32;
     const stride = seg + 1;

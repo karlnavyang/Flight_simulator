@@ -139,11 +139,11 @@ kbd {
    ============================================================ */
 #telemetry-panel {
   position: fixed;
-  top: 12px;
-  left: 12px;
-  width: 326px;
+  top: 8px;
+  left: 10px;
+  width: 318px;
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 7px 10px;
   z-index: 20;
   transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s ease;
 }
@@ -184,7 +184,7 @@ body.instruments-hidden #center-hud-canvas {
   justify-content: space-between;
   align-items: flex-start;
   gap: 8px;
-  margin-bottom: 6px;
+  margin-bottom: 4px;
 }
 .tel-titles {
   min-width: 0;
@@ -235,8 +235,8 @@ body.instruments-hidden #center-hud-canvas {
   align-items: center;
   gap: 6px;
   font-size: 10px;
-  padding-bottom: 7px;
-  margin-bottom: 7px;
+  padding-bottom: 4px;
+  margin-bottom: 4px;
   border-bottom: 1px solid rgba(148, 163, 184, 0.15);
 }
 .scenario-chip {
@@ -256,8 +256,8 @@ body.instruments-hidden #center-hud-canvas {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 5px 7px;
-  margin-bottom: 7px;
+  padding: 3px 6px;
+  margin-bottom: 5px;
   border-radius: 6px;
   background: rgba(10, 19, 36, 0.72);
   border: 1px solid rgba(56, 189, 248, 0.22);
@@ -357,8 +357,8 @@ body.instruments-hidden #center-hud-canvas {
 .tel-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 6px;
-  margin-bottom: 8px;
+  gap: 4px;
+  margin-bottom: 5px;
 }
 .tel-cell {
   background: rgba(15, 23, 42, 0.58);
@@ -404,9 +404,12 @@ body.instruments-hidden #center-hud-canvas {
 }
 .tel-sub {
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 9px;
   color: var(--text-dim);
   margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .mt-4 {
   margin-top: 4px;
@@ -415,8 +418,8 @@ body.instruments-hidden #center-hud-canvas {
 .sys-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 11px;
+  gap: 2.5px;
+  font-size: 10.5px;
 }
 .sys-row {
   display: flex;
@@ -594,15 +597,15 @@ body.instruments-hidden #center-hud-canvas {
 #instrument-deck {
   position: fixed;
   left: 50%;
-  bottom: 10px;
+  bottom: 8px;
   transform: translateX(-50%);
   z-index: 20;
   display: flex;
   align-items: stretch;
-  gap: 8px;
-  padding: 8px 10px;
+  gap: 6px;
+  padding: 6px 8px;
   border-radius: 12px;
-  max-width: calc(100vw - 20px);
+  max-width: calc(100vw - 16px);
   overflow-x: auto;
   transition: opacity 0.18s ease, transform 0.18s ease, visibility 0.18s ease;
 }
@@ -741,11 +744,11 @@ body.instruments-hidden #center-hud-canvas {
 
 /* Panel 3: Control Panel */
 .mod-controls {
-  width: 286px;
+  width: 270px;
 }
 .controls-body {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   flex: 1;
 }
 
@@ -823,7 +826,7 @@ body.instruments-hidden #center-hud-canvas {
   background: rgba(15, 23, 42, 0.85);
   border: 1px solid rgba(148, 163, 184, 0.22);
   border-radius: 6px;
-  padding: 4px 6px;
+  padding: 2px 5px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -872,8 +875,8 @@ body.instruments-hidden #center-hud-canvas {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  padding: 5px 6px;
+  gap: 2px;
+  padding: 3px 5px;
   border-radius: 6px;
   border: 1px solid rgba(148, 163, 184, 0.24);
   background: rgba(15, 23, 42, 0.85);
@@ -944,20 +947,21 @@ body.instruments-hidden #center-hud-canvas {
 
 /* Panel 4: AP Panel (Single Button w/ Top-Left Yellow LED + HDG / ALT / SPD) */
 .mod-ap {
-  width: 364px;
+  width: auto;
+  min-width: 386px;
 }
 .ap-body {
   display: flex;
-  gap: 8px;
+  gap: 6px;
   flex: 1;
   align-items: stretch;
 }
 
 .ap-left-col {
-  width: 72px;
+  width: 70px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   flex-shrink: 0;
 }
 
@@ -980,11 +984,10 @@ body.instruments-hidden #center-hud-canvas {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
 }
 
-.athr-btn,
-.anav-btn {
+.athr-btn {
   position: relative;
   width: 100%;
-  height: 27px;
+  height: 32px;
   border-radius: 6px;
   border: 1px solid rgba(148, 163, 184, 0.32);
   background: rgba(15, 23, 42, 0.88);
@@ -1009,23 +1012,7 @@ body.instruments-hidden #center-hud-canvas {
   color: #dcfce7;
   box-shadow: 0 0 10px rgba(74, 222, 128, 0.25);
 }
-.anav-btn:hover {
-  border-color: rgba(232, 121, 249, 0.72);
-  color: #f8fafc;
-}
-.anav-btn.anav-engaged {
-  border-color: #e879f9;
-  background: rgba(112, 26, 117, 0.55);
-  color: #fae8ff;
-  box-shadow: 0 0 10px rgba(232, 121, 249, 0.3);
-}
-.anav-btn.anav-armed {
-  border-color: rgba(56, 189, 248, 0.65);
-  background: rgba(12, 74, 110, 0.45);
-  color: #bae6fd;
-}
-.athr-led,
-.anav-led {
+.athr-led {
   position: absolute;
   top: 50%;
   left: 5px;
@@ -1039,16 +1026,7 @@ body.instruments-hidden #center-hud-canvas {
   background: #4ade80;
   box-shadow: 0 0 7px #4ade80;
 }
-.anav-led.on {
-  background: #e879f9;
-  box-shadow: 0 0 8px #e879f9;
-}
-.anav-led.armed {
-  background: #38bdf8;
-  box-shadow: 0 0 7px #38bdf8;
-}
-.athr-main,
-.anav-main {
+.athr-main {
   font-family: var(--font-mono);
   font-size: 10px;
   letter-spacing: 0.2px;
@@ -1058,7 +1036,7 @@ body.instruments-hidden #center-hud-canvas {
   gap: 8px;
 }
 #ap-fma-status {
-  max-width: 210px;
+  max-width: 248px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1118,6 +1096,7 @@ body.instruments-hidden #center-hud-canvas {
 
 .ap-setters {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -1127,17 +1106,17 @@ body.instruments-hidden #center-hud-canvas {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 5px;
+  gap: 4px;
   background: rgba(8, 14, 24, 0.75);
   border: 1px solid rgba(148, 163, 184, 0.16);
   border-radius: 6px;
-  padding: 5px 6px;
+  padding: 4px 6px;
 }
 .ap-lbl {
   font-size: 10.5px;
   font-weight: 700;
   color: #cbd5e1;
-  width: 28px;
+  width: 26px;
   flex-shrink: 0;
 }
 .ap-mode-btn {
@@ -1194,7 +1173,7 @@ body.instruments-hidden #center-hud-canvas {
   color: #94a3b8;
 }
 .ap-num-wide {
-  min-width: 64px;
+  min-width: 68px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1206,7 +1185,7 @@ body.instruments-hidden #center-hud-canvas {
 }
 .ap-step,
 .ap-sync {
-  padding: 2px 5px;
+  padding: 2px 4px;
   border-radius: 4px;
   border: 1px solid rgba(148, 163, 184, 0.28);
   background: rgba(30, 41, 59, 0.9);
@@ -1230,7 +1209,7 @@ body.instruments-hidden #center-hud-canvas {
 
 /* Panel 5: Stabilizer Control */
 .mod-stab {
-  width: 148px;
+  width: 136px;
 }
 .stab-body {
   display: flex;
@@ -4434,4 +4413,303 @@ body.instruments-hidden #center-hud-canvas {
 .mn-leg-badge.is-passed {
   background: rgba(34, 197, 94, 0.24);
   color: #86efac;
+}
+.mn-leg-badge.is-refuel {
+  background: rgba(245, 158, 11, 0.32);
+  color: #fde68a;
+}
+
+/* ============================================================
+   AIRCRAFT FUEL SYSTEM STYLES
+   ============================================================ */
+.sys-fuel-tanks {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: #94a3b8;
+  text-align: center;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+.sys-fuel-tanks.hidden {
+  display: none;
+}
+
+@media (max-height: 780px) {
+  #telemetry-panel {
+    top: 6px;
+    padding: 5px 9px;
+  }
+  #telemetry-panel .tel-header,
+  #telemetry-panel .tel-sub-row {
+    margin-bottom: 3px;
+    padding-bottom: 3px;
+  }
+  #telemetry-panel .tel-time-bar {
+    padding: 2px 6px;
+    margin-bottom: 3px;
+  }
+  #telemetry-panel .tel-grid {
+    gap: 3px;
+    margin-bottom: 3px;
+  }
+  #telemetry-panel .tel-cell {
+    padding: 3px 6px;
+  }
+  #telemetry-panel .tel-val-lg {
+    font-size: 16px;
+  }
+  #telemetry-panel .sys-list {
+    gap: 1.5px;
+  }
+  #telemetry-panel .sys-row-split {
+    padding-top: 2px;
+    margin-top: 1px;
+  }
+}
+
+/* Bottom Deck Control Panel Fuel Card & Dump Button (compact 4-row fit on 1280x720 & 1440x900) */
+.mod-controls .ctrl-btn-grid {
+  gap: 3px;
+}
+.mod-controls .ctrl-name {
+  font-size: 10.5px;
+}
+.ctrl-fuel-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  padding: 3px 5px;
+  border-radius: 6px;
+  background: rgba(8, 14, 24, 0.82);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+}
+.ctrl-fuel-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 3px;
+  line-height: 1.1;
+}
+.ctrl-fuel-lbl {
+  font-size: 9.5px;
+  color: #cbd5e1;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.ctrl-fuel-track {
+  width: 100%;
+  height: 5px;
+  background: rgba(30, 41, 59, 0.9);
+  border-radius: 99px;
+  overflow: hidden;
+}
+.ctrl-fuel-bar {
+  height: 100%;
+  border-radius: 99px;
+  transition: width 0.12s linear;
+}
+.ctrl-fuel-pct {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ctrl-fuel-dump-btn {
+  padding: 3px 4px !important;
+  gap: 2px !important;
+}
+.ctrl-fuel-dump-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.ctrl-dump-status {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: #94a3b8;
+}
+.ctrl-fuel-dump-btn.is-active-amber .ctrl-dump-status {
+  color: #fde047;
+  font-weight: 700;
+}
+
+/* Mission Planner Fuel Card */
+.mission-fuel-card {
+  background: rgba(10, 20, 36, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 8px;
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.mf-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.mf-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #e2e8f0;
+  cursor: pointer;
+}
+.mf-toggle-label input[type="checkbox"] {
+  accent-color: #38bdf8;
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+}
+.mf-mode-badge {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: rgba(20, 83, 45, 0.55);
+  border: 1px solid rgba(74, 222, 128, 0.55);
+  color: #86efac;
+}
+.mf-mode-badge.is-off {
+  background: rgba(51, 65, 85, 0.65);
+  border-color: rgba(148, 163, 184, 0.4);
+  color: #cbd5e1;
+}
+.mf-off-note {
+  font-size: 10.5px;
+  color: #94a3b8;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.68);
+}
+.mf-off-note.hidden,
+.mf-body.hidden,
+.mf-alert.hidden,
+.mf-auto-refuel-btn.hidden {
+  display: none;
+}
+.mf-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mf-cap-line {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: #7dd3fc;
+}
+.mf-slider-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.mf-takeoff-val {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.mf-auto-btn.is-active {
+  border-color: rgba(74, 222, 128, 0.6);
+  color: #86efac;
+  background: rgba(20, 83, 45, 0.42);
+}
+.mf-slider {
+  width: 100%;
+  height: 5px;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+.mf-breakdown {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: #94a3b8;
+  line-height: 1.3;
+}
+.mf-alert {
+  font-size: 10px;
+  line-height: 1.35;
+  padding: 4px 7px;
+  border-radius: 5px;
+}
+.mf-alert.mf-alert-ok {
+  background: rgba(20, 83, 45, 0.42);
+  border: 1px solid rgba(74, 222, 128, 0.45);
+  color: #bbf7d0;
+}
+.mf-alert.mf-alert-err {
+  background: rgba(127, 29, 29, 0.56);
+  border: 1px solid rgba(251, 113, 133, 0.68);
+  color: #fecdd3;
+}
+@keyframes mfPulseWarn {
+  0% { box-shadow: 0 0 0 rgba(248, 113, 113, 0); }
+  50% { box-shadow: 0 0 14px rgba(248, 113, 113, 0.72); }
+  100% { box-shadow: 0 0 0 rgba(248, 113, 113, 0); }
+}
+.mf-alert.pulse-warn {
+  animation: mfPulseWarn 0.75s ease 2;
+}
+.mf-refuel-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mf-auto-refuel-btn {
+  width: 100%;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(251, 191, 36, 0.75);
+  background: linear-gradient(90deg, rgba(161, 98, 7, 0.65), rgba(14, 116, 144, 0.55));
+  color: #fef9c3;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: filter 0.14s;
+}
+.mf-auto-refuel-btn:hover {
+  filter: brightness(1.15);
+}
+.mf-manual-add {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+}
+.xs-select {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  font-size: 10.5px;
+}
+.wpt-row.wpt-refuel {
+  border-color: rgba(251, 191, 36, 0.55);
+  background: rgba(120, 53, 15, 0.25);
+}
+.wpt-badge.badge-refuel {
+  background: rgba(245, 158, 11, 0.28);
+  color: #fde68a;
+  border: 1px solid rgba(251, 191, 36, 0.55);
+}
+.wpt-refuel-tag {
+  font-size: 9.5px;
+  color: #fde68a;
+  margin-top: 1px;
+}
+.wpt-refuel-btn.active {
+  background: rgba(245, 158, 11, 0.35);
+  border-color: #fbbf24;
+  color: #fef3c7;
+}
+.btn-apply-blocked {
+  opacity: 0.72;
+  border: 1px solid rgba(251, 113, 133, 0.75) !important;
 }

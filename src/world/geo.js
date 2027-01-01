@@ -16,6 +16,31 @@ export const M_TO_FT = 3.28084;
 export const MS_TO_KT = 1.943844;
 export const KT_TO_MS = 0.514444;
 
+export function wrapLonDeg(lon) {
+  return ((((lon + 180) % 360) + 360) % 360) - 180;
+}
+
+export function shortestDeltaLonDeg(fromLon, toLon) {
+  let d = ((((toLon - fromLon) % 360) + 540) % 360) - 180;
+  if (d <= -180) d += 360;
+  return d;
+}
+
+export function tileXRangeWrapped(westLon, eastLon, z) {
+  const n = 1 << z;
+  const maxCoord = n - 1;
+  const tW = clamp(latLonToTile(0, wrapLonDeg(westLon), z).x, 0, maxCoord);
+  const tE = clamp(latLonToTile(0, wrapLonDeg(eastLon), z).x, 0, maxCoord);
+  const out = [];
+  if (tW <= tE) {
+    for (let tx = tW; tx <= tE; tx++) out.push(tx);
+  } else {
+    for (let tx = tW; tx <= maxCoord; tx++) out.push(tx);
+    for (let tx = 0; tx <= tE; tx++) out.push(tx);
+  }
+  return out;
+}
+
 export class LocalProjection {
   constructor(originLat = 40.077349, originLon = 116.596702) {
     this.setOrigin(originLat, originLon);
@@ -29,26 +54,47 @@ export class LocalProjection {
     this.metersPerDegLon = 111412.84 * this.cosLat;
   }
 
-  /** Convert (lat, lon) to Three.js world (x, z) in meters. */
+  /** Convert (lat, lon) to Three.js world (x, z) in meters (antimeridian-safe shortest east/west delta). */
   latLonToXZ(lat, lon) {
-    const x = (lon - this.originLon) * this.metersPerDegLon;
+    const dLon = shortestDeltaLonDeg(this.originLon, lon);
+    const x = dLon * this.metersPerDegLon;
     const z = -(lat - this.originLat) * this.metersPerDegLat;
     return { x, z };
   }
 
   /** Convert Three.js world (x, z) in meters back to (lat, lon). */
   xzToLatLon(x, z) {
-    const lon = this.originLon + x / this.metersPerDegLon;
-    const lat = this.originLat - z / this.metersPerDegLat;
+    const lon = wrapLonDeg(this.originLon + x / this.metersPerDegLon);
+    const lat = clamp(this.originLat - z / this.metersPerDegLat, -85.0511, 85.0511);
     return { lat, lon };
+  }
+
+  /** Convert Web Mercator tile bounds to local XZ bounds safely across the ±180° antimeridian. */
+  tileBoundsToXZ(bounds) {
+    const midLon = (bounds.west + bounds.east) * 0.5;
+    const halfSpanLon = (bounds.east - bounds.west) * 0.5;
+    const cx = shortestDeltaLonDeg(this.originLon, midLon) * this.metersPerDegLon;
+    const halfW = halfSpanLon * this.metersPerDegLon;
+    const zNorth = -(bounds.north - this.originLat) * this.metersPerDegLat;
+    const zSouth = -(bounds.south - this.originLat) * this.metersPerDegLat;
+    return {
+      minX: cx - halfW,
+      maxX: cx + halfW,
+      minZ: Math.min(zNorth, zSouth),
+      maxZ: Math.max(zNorth, zSouth),
+      cx,
+      cz: (zNorth + zSouth) * 0.5,
+    };
   }
 }
 
 /** Web Mercator fractional tile coordinates for a given lat/lon/zoom. */
 export function latLonToTileFloat(lat, lon, z) {
   const n = Math.pow(2, z);
-  const latRad = lat * DEG2RAD;
-  const x = ((lon + 180) / 360) * n;
+  const clampedLat = clamp(lat, -85.0511, 85.0511);
+  const wrappedLon = wrapLonDeg(lon);
+  const latRad = clampedLat * DEG2RAD;
+  const x = ((wrappedLon + 180) / 360) * n;
   const y = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
   return { x, y };
 }

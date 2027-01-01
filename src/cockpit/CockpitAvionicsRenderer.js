@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { M_TO_FT, MS_TO_KT, clamp, normalizeHeadingDeg } from '../world/geo.js';
+import { formatFuelWeight } from '../aircraft/FuelSystem.js';
 
 /**
  * Real-time Canvas2D -> THREE.CanvasTexture avionics generator for 3D WebGPU cockpits.
@@ -477,10 +478,17 @@ export class CockpitAvionicsRenderer {
       ['FLAP', `${Math.round(p.flapAngleDeg || 0)}°`, p.flapAngleDeg > 0 ? '#2cf272' : '#b0c2d8'],
       ['SPDB', p.speedbrake ? 'EXT' : 'RET', p.speedbrake ? '#ffaa22' : '#7b8fa6'],
       ['REV',  p.reverseThrust ? 'ON' : 'OFF', p.reverseThrust ? '#ffaa22' : '#7b8fa6'],
+      [
+        'FUEL',
+        p.fuelEnabled
+          ? `${Math.round(clamp((p.fuelKg / Math.max(0.01, p.fuelCapacityKg || 1)) * 100, 0, 100))}%`
+          : 'INF',
+        !p.fuelEnabled ? '#38e8ff' : (p.fuelExhausted || p.fuelCritical ? '#ff2e24' : p.fuelLow || p.fuelDumpActive ? '#ffaa22' : '#2cf272'),
+      ],
     ];
-    ctx.font = 'bold 14px monospace';
+    ctx.font = 'bold 13px monospace';
     for (let i = 0; i < rows.length; i++) {
-      const ry = y0 + h * (0.46 + i * 0.062);
+      const ry = y0 + h * (0.45 + i * 0.056);
       ctx.textAlign = 'left';
       ctx.fillStyle = '#5ec4e8';
       ctx.fillText(rows[i][0], x0 + 14, ry);
@@ -687,15 +695,19 @@ export class CockpitAvionicsRenderer {
     ctx.fillText('EGT', x0 + w * 0.5, y0 + h * 0.46);
 
     // Systems & live Crew Alerting messages
+    const fuelCap = Math.max(0.01, p.fuelCapacityKg || 1);
+    const fobStr = p.fuelEnabled ? formatFuelWeight(p.fuelKg, fuelCap) : 'INF';
+    const ffStr = p.fuelEnabled ? `${Math.round(p.fuelFlowKgPerHr || 0)}kg/h` : '--';
     const rows = [
       ['GEAR', p.gearDown ? 'DOWN' : 'UP', p.gearDown ? '#2cf272' : '#d5e4f5'],
       ['FLAPS', `${Math.round(p.flapAngleDeg || 0)}°`, p.flapAngleDeg > 0 ? '#2cf272' : '#d5e4f5'],
-      ['SPDBRK', p.speedbrake ? 'EXTENDED' : 'RETRACT', p.speedbrake ? '#ffaa22' : '#8da2bc'],
+      ['FOB', fobStr, !p.fuelEnabled ? '#38e8ff' : (p.fuelExhausted || p.fuelCritical ? '#ff2e24' : p.fuelLow ? '#ffaa22' : '#2cf272')],
+      ['FF', ffStr, p.fuelDumpActive ? '#ffaa22' : '#d5e4f5'],
       ['BRAKES', p.brakes ? 'SET' : 'REL', p.brakes ? '#ffaa22' : '#8da2bc'],
     ];
-    ctx.font = 'bold 14px monospace';
+    ctx.font = 'bold 13px monospace';
     for (let i = 0; i < rows.length; i++) {
-      const ry = y0 + h * (0.64 + i * 0.06);
+      const ry = y0 + h * (0.60 + i * 0.052);
       ctx.textAlign = 'left';
       ctx.fillStyle = '#38e8ff';
       ctx.fillText(rows[i][0], x0 + 18, ry);
@@ -709,6 +721,9 @@ export class CockpitAvionicsRenderer {
     if (p.stall) alerts.push(['> STALL WARNING', '#ff2e24']);
     if (p.overspeed) alerts.push(['> OVERSPEED', '#ff2e24']);
     if (p.terrainWarning) alerts.push(['> TERRAIN PULL UP', '#ff2e24']);
+    if (p.fuelEnabled && p.fuelExhausted) alerts.push(['> FUEL EXHAUSTED', '#ff2e24']);
+    else if (p.fuelEnabled && p.fuelLow) alerts.push(['> LOW FUEL', '#ffaa22']);
+    if (p.fuelEnabled && p.fuelDumpActive) alerts.push(['> FUEL JETTISON', '#ffaa22']);
     if (eng1Fail) alerts.push(['> ENG 1 FAIL', '#ffaa22']);
     for (let i = 0; i < Math.min(2, alerts.length); i++) {
       ctx.fillStyle = alerts[i][1];

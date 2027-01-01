@@ -164,13 +164,15 @@ function createCloudColorNode(noiseTex, u) {
       // Uses WGSL-safe ascending smoothstep edges: 1.0 - smoothstep(0.42, 1.0, h) === smoothstep(1.0, 0.42, h)
       const heightProfile = smoothstep(0.0, 0.16, h).mul(float(1.0).sub(smoothstep(0.42, 1.0, h)));
 
-      const uvMacro = p.xz.mul(0.000018).add(u.uWindOffset.mul(0.000018));
+      const uvMacro = p.xz.mul(0.000018).add(u.uOriginUvMacro).add(u.uWindOffset.mul(0.000018));
       const uvMid = p.xz
         .mul(0.000062)
+        .add(u.uOriginUvMid)
         .add(u.uWindOffset.mul(0.000032))
         .add(vec2(h.mul(0.14), h.mul(-0.09)));
       const uvDet = p.xz
         .mul(0.000185)
+        .add(u.uOriginUvDet)
         .sub(u.uWindOffset.mul(0.00005))
         .add(vec2(h.mul(-0.22), h.mul(0.18)));
 
@@ -213,8 +215,8 @@ function createCloudColorNode(noiseTex, u) {
       const tCir = cirrusAlt.sub(ro.y).div(rd.y).toVar();
       If(tCir.greaterThan(0.0).and(tCir.lessThan(170000.0)), () => {
         const cp = ro.add(rd.mul(tCir));
-        const cuv1 = cp.xz.mul(0.000011).add(u.uWindOffset.mul(0.000012));
-        const cuv2 = cp.xz.mul(0.000027).add(u.uWindOffset.mul(0.00002));
+        const cuv1 = cp.xz.mul(0.000011).add(u.uOriginUvCir1).add(u.uWindOffset.mul(0.000012));
+        const cuv2 = cp.xz.mul(0.000027).add(u.uOriginUvCir2).add(u.uWindOffset.mul(0.00002));
         const c1 = texture(noiseTex, cuv1).level(0).a;
         const c2 = texture(noiseTex, cuv2).level(0).g;
         const cMask = smoothstep(0.56, 0.88, c1.mul(0.68).add(c2.mul(0.32)));
@@ -364,6 +366,11 @@ export class VolumetricClouds {
       uAmbientBot: uniform(new THREE.Color(0x6c7c93)),
       uFogColor: uniform(new THREE.Color(0xbfd9f2)),
       uWindOffset: uniform(new THREE.Vector2(0, 0)),
+      uOriginUvMacro: uniform(new THREE.Vector2(0, 0)),
+      uOriginUvMid: uniform(new THREE.Vector2(0, 0)),
+      uOriginUvDet: uniform(new THREE.Vector2(0, 0)),
+      uOriginUvCir1: uniform(new THREE.Vector2(0, 0)),
+      uOriginUvCir2: uniform(new THREE.Vector2(0, 0)),
       uTime: uniform(0),
       uCloudBottom: uniform(1650),
       uCloudTop: uniform(3250),
@@ -417,6 +424,19 @@ export class VolumetricClouds {
   setEnabled(enabled) {
     this.enabled = Boolean(enabled);
     this.group.visible = this.enabled;
+  }
+
+  /**
+   * Compensates render-time floating-origin shifts in CPU float64 modulo UV space
+   * so volumetric clouds and ground cloud shadows remain 100% continuous with zero pop.
+   */
+  setOriginOffset(ox = 0, oz = 0) {
+    const mod1 = (v) => ((v % 1) + 1) % 1;
+    this.uniforms.uOriginUvMacro.value.set(mod1(ox * 0.000018), mod1(oz * 0.000018));
+    this.uniforms.uOriginUvMid.value.set(mod1(ox * 0.000062), mod1(oz * 0.000062));
+    this.uniforms.uOriginUvDet.value.set(mod1(ox * 0.000185), mod1(oz * 0.000185));
+    this.uniforms.uOriginUvCir1.value.set(mod1(ox * 0.000011), mod1(oz * 0.000011));
+    this.uniforms.uOriginUvCir2.value.set(mod1(ox * 0.000027), mod1(oz * 0.000027));
   }
 
   setSteps(steps) {

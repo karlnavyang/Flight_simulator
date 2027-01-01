@@ -798,14 +798,11 @@ export class AirportBuilder {
     }
   }
 
-  /** Builds 3D paved runways & edge lights for the Transfer destination airport. */
-  async buildDestinationAirport(destAirport, destRunwaysLocal, destElevM) {
-    await this.loadBaseTextures();
-    this.clearDestination();
-    if (!destAirport || !destRunwaysLocal?.length) return;
-
-    const rwyY = destElevM + 0.45;
-    for (const rwy of destRunwaysLocal) {
+  /** Internal helper to add 3D paved runways & high-visibility edge lights for transfer/refuel airports. */
+  _addTransferAirportRunways(airport, runwaysLocal, elevM, isRefuelStop = false) {
+    if (!airport || !runwaysLocal?.length) return;
+    const rwyY = elevM + 0.45;
+    for (const rwy of runwaysLocal) {
       const rwyCanvas = createRunwayCanvasTexture({
         leIdent: rwy.leIdent,
         heIdent: rwy.heIdent,
@@ -834,18 +831,18 @@ export class AirportBuilder {
       mesh.receiveShadow = true;
       this.destGroup.add(mesh);
 
-      // High-visibility threshold & edge markers so destination runway stands out from miles away
+      // High-visibility threshold & edge markers (cyan/amber for refuel stops, emerald/amber for destination)
       const lightGroup = new THREE.Group();
       lightGroup.position.set(rwy.centerX, rwyY + 0.5, rwy.centerZ);
       lightGroup.rotation.y = -rwy.headingDeg * DEG2RAD;
       const halfL = rwy.lengthM / 2;
       const halfW = rwy.widthM / 2 + 2.5;
-      const bulbGeo = new THREE.SphereGeometry(1.1, 6, 6);
-      const greenMat = new THREE.MeshBasicMaterial({ color: 0x4ade80 });
-      const amberMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+      const bulbGeo = new THREE.SphereGeometry(isRefuelStop ? 1.25 : 1.1, 6, 6);
+      const threshMat = new THREE.MeshBasicMaterial({ color: isRefuelStop ? 0x38bdf8 : 0x4ade80 });
+      const edgeMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
       const count = 8;
-      const gInst = new THREE.InstancedMesh(bulbGeo, greenMat, count);
-      const aInst = new THREE.InstancedMesh(bulbGeo, amberMat, 16);
+      const gInst = new THREE.InstancedMesh(bulbGeo, threshMat, count);
+      const aInst = new THREE.InstancedMesh(bulbGeo, edgeMat, 16);
       const dummy = new THREE.Object3D();
       for (let i = 0; i < count; i++) {
         const x = -halfW + (i / (count - 1)) * (halfW * 2);
@@ -864,6 +861,28 @@ export class AirportBuilder {
       }
       lightGroup.add(gInst, aInst);
       this.destGroup.add(lightGroup);
+    }
+  }
+
+  /** Builds 3D paved runways & edge lights for the Transfer destination airport. */
+  async buildDestinationAirport(destAirport, destRunwaysLocal, destElevM) {
+    await this.loadBaseTextures();
+    this.clearDestination();
+    this._addTransferAirportRunways(destAirport, destRunwaysLocal, destElevM, false);
+  }
+
+  /** Builds 3D paved runways & lights for all intermediate refueling stops and final destination. */
+  async buildTransferAirports(entries = []) {
+    await this.loadBaseTextures();
+    this.clearDestination();
+    for (const entry of entries) {
+      if (!entry?.airport || !entry?.runwaysLocal?.length) continue;
+      this._addTransferAirportRunways(
+        entry.airport,
+        entry.runwaysLocal,
+        entry.elevM,
+        Boolean(entry.isRefuelStop),
+      );
     }
   }
 

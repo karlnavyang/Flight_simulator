@@ -108,6 +108,8 @@ export class CockpitVoice {
     this._prevSpeedbrake = false;
     this._prevStall = false;
     this._prevOverspeed = false;
+    this._prevFuelLow = false;
+    this._prevFuelExhausted = false;
     this._prevDeadEngines = 0;
     this._prevEngineFire = false;
     this._prevAglFt = null;
@@ -160,6 +162,8 @@ export class CockpitVoice {
       this._prevGearDown = Boolean(physics.gearDown);
       this._prevReverseThrust = Boolean(physics.reverseThrust);
       this._prevSpeedbrake = Boolean(physics.speedbrake);
+      this._prevFuelLow = Boolean(physics.fuelEnabled && physics.fuelLow);
+      this._prevFuelExhausted = Boolean(physics.fuelEnabled && physics.fuelExhausted);
       this._prevAglFt = (physics.aglM || 0) * M_TO_FT;
       // Already airborne scenario: mark takeoff callouts as already completed
       if (!physics.onGround) {
@@ -838,6 +842,17 @@ export class CockpitVoice {
       this.say(physics.gearDown ? 'Gear down' : 'Gear up', { priority: 1, rate: 1.08 });
     }
 
+    // Fuel system edge-triggered alerts (respects fuelEnabled)
+    if (physics.fuelEnabled) {
+      if (!this._prevFuelExhausted && physics.fuelExhausted) {
+        this.playMasterWarning();
+        this.say('Fuel exhausted, engine flameout', { priority: 1, rate: 1.05 });
+      } else if (!this._prevFuelLow && physics.fuelLow && !physics.fuelExhausted) {
+        this.playSingleChime(880);
+        this.say('Low fuel', { priority: 1, rate: 1.08 });
+      }
+    }
+
     // -----------------------------------------------------------------
     // 5. Radio Altimeter Descent Callouts (2500 .. 10 ft + Retard)
     // -----------------------------------------------------------------
@@ -873,6 +888,8 @@ export class CockpitVoice {
     this._prevSpeedbrake = Boolean(physics.speedbrake);
     this._prevStall = Boolean(physics.stall);
     this._prevOverspeed = Boolean(physics.overspeed);
+    this._prevFuelLow = Boolean(physics.fuelEnabled && physics.fuelLow);
+    this._prevFuelExhausted = Boolean(physics.fuelEnabled && physics.fuelExhausted);
     this._prevDeadEngines =
       (physics.emergency?.engine1Failed || physics.damage?.engineFireL ? 1 : 0) +
       (physics.damage?.engineFireR ? 1 : 0);

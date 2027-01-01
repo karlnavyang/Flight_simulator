@@ -58,6 +58,12 @@ export class FlightHUD {
       aircraftName = 'B787',
       targetAirport = null,
       landingGuidance = null,
+      fuelEnabled = true,
+      fuelKg = 0,
+      fuelCapacityKg = 1,
+      fuelDumpActive = false,
+      fuelLow = false,
+      fuelExhausted = false,
     } = state;
 
     const cx = w / 2;
@@ -91,8 +97,22 @@ export class FlightHUD {
       brakes,
       autopilot,
       targetAirport,
+      fuelEnabled,
+      fuelKg,
+      fuelCapacityKg,
+      fuelDumpActive,
     });
-    this._drawWarnings(ctx, cx, cy, { stall, overspeed, overspeedReason, overspeedLimitKt, terrainWarning });
+    this._drawWarnings(ctx, cx, cy, {
+      stall,
+      overspeed,
+      overspeedReason,
+      overspeedLimitKt,
+      terrainWarning,
+      fuelEnabled,
+      fuelLow,
+      fuelExhausted,
+      fuelDumpActive,
+    });
 
     ctx.restore();
   }
@@ -490,22 +510,25 @@ export class FlightHUD {
     ctx.fillText(`V/S ${vsFpm >= 0 ? '+' : ''}${Math.round(vsFpm)} fpm`, x + 4, cy + h / 2 + 30);
   }
 
-  _drawStatusStrip(ctx, w, h, { aircraftName, throttle, gearDown, flaps, brakes, autopilot, targetAirport }) {
+  _drawStatusStrip(ctx, w, h, { aircraftName, throttle, gearDown, flaps, brakes, autopilot, targetAirport, fuelEnabled, fuelKg, fuelCapacityKg, fuelDumpActive }) {
     const y = h - 36;
     ctx.fillStyle = this.config.backing;
-    ctx.fillRect(16, y - 16, 460, 32);
+    ctx.fillRect(16, y - 16, 560, 32);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.font = `13px ${this.config.fontFamily}`;
     ctx.fillStyle = this.config.primary;
     const thrPct = Math.round(throttle * 100);
+    const fuelPct = fuelCapacityKg > 0 ? Math.max(0, Math.min(100, Math.round((fuelKg / fuelCapacityKg) * 100))) : 0;
     const items = [
       `ACFT:${aircraftName}`,
       `THR:${thrPct}%`,
+      `FUEL:${fuelEnabled ? `${fuelPct}%` : 'INF'}`,
       `GEAR:${gearDown ? 'DN' : 'UP'}`,
       `FLAPS:${Math.round(flaps * 100)}%`,
       brakes ? 'BRK' : '',
       autopilot ? 'AP' : '',
+      fuelEnabled && fuelDumpActive ? 'DUMP' : '',
     ].filter(Boolean);
     ctx.fillText(items.join('  |  '), 26, y);
 
@@ -520,10 +543,13 @@ export class FlightHUD {
     }
   }
 
-  _drawWarnings(ctx, cx, cy, { stall, overspeed, overspeedReason, overspeedLimitKt, terrainWarning }) {
+  _drawWarnings(ctx, cx, cy, { stall, overspeed, overspeedReason, overspeedLimitKt, terrainWarning, fuelEnabled, fuelLow, fuelExhausted, fuelDumpActive }) {
     const msgs = [];
     if (stall) msgs.push({ text: 'STALL', color: this.config.danger });
     if (terrainWarning) msgs.push({ text: 'TERRAIN — PULL UP', color: this.config.danger });
+    if (fuelEnabled && fuelExhausted) msgs.push({ text: 'FUEL EXHAUSTED', color: this.config.danger });
+    else if (fuelEnabled && fuelLow) msgs.push({ text: 'LOW FUEL', color: this.config.warning });
+    if (fuelEnabled && fuelDumpActive) msgs.push({ text: 'FUEL JETTISON', color: this.config.warning });
     if (overspeed) {
       const limStr = overspeedLimitKt ? ` ${overspeedLimitKt} KT` : '';
       const label =
