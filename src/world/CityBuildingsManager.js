@@ -110,6 +110,20 @@ const URBAN_ZONES = [
   { lat: 34.0575, lon: -118.4145, radiusKm: 2.6, maxH: 175, density: 1.28, glass: 0.74 }, // Century City / Westwood
   { lat: 34.0155, lon: -118.4910, radiusKm: 2.8, maxH: 78, density: 1.05, glass: 0.48 },  // Santa Monica / Marina del Rey
   { lat: 33.9460, lon: -118.3740, radiusKm: 2.4, maxH: 68, density: 1.05, glass: 0.52 },  // El Segundo / Century Blvd Corridor
+  // Osaka Bay & Rinku Town Skyline (visible across Sky Gate Bridge R from RJBB Kansai!)
+  { lat: 34.4110, lon: 135.2990, radiusKm: 2.2, maxH: 155, density: 1.15, glass: 0.72 }, // Rinku Town / Gate Tower (bridge landfall!)
+  { lat: 34.5730, lon: 135.4830, radiusKm: 4.5, maxH: 120, density: 1.10, glass: 0.48 }, // Sakai Waterfront
+  { lat: 34.6463, lon: 135.5133, radiusKm: 4.2, maxH: 260, density: 1.45, glass: 0.78 }, // Osaka Tennoji / Abeno Harukas / Namba
+  { lat: 34.7024, lon: 135.4959, radiusKm: 4.2, maxH: 245, density: 1.48, glass: 0.80 }, // Osaka Umeda / Kita CBD
+  // Shenzhen Pearl River Estuary Skyline (visible on ZGSZ Bao'an departure & approach!)
+  { lat: 22.5555, lon: 113.8840, radiusKm: 3.6, maxH: 195, density: 1.35, glass: 0.72 }, // Bao'an Center / Qianhai Bay (just south of ZGSZ!)
+  { lat: 22.5220, lon: 113.9380, radiusKm: 4.2, maxH: 295, density: 1.48, glass: 0.82 }, // Nanshan Houhai / Shenzhen Bay HQ
+  { lat: 22.5431, lon: 114.0579, radiusKm: 4.6, maxH: 360, density: 1.55, glass: 0.86 }, // Futian CBD (Ping An Finance Centre)
+  // Paris Metropolitan & La Défense Skyline (visible on LFPG CDG 26L/26R/27L/27R westbound departures!)
+  { lat: 48.8918, lon: 2.2380, radiusKm: 2.6, maxH: 235, density: 1.45, glass: 0.82 },  // La Défense Skyscraper Business District
+  { lat: 48.8566, lon: 2.3522, radiusKm: 6.8, maxH: 48, density: 1.25, glass: 0.24 },   // Historic Haussmannian Paris Core
+  { lat: 48.8422, lon: 2.3219, radiusKm: 1.8, maxH: 185, density: 1.20, glass: 0.65 },  // Tour Montparnasse / Front de Seine
+  { lat: 48.9720, lon: 2.5180, radiusKm: 2.8, maxH: 52, density: 0.95, glass: 0.42 },   // Paris Nord 2 / Villepinte (just SW of CDG)
 ];
 
 // Historic Inner Beijing height-limit zone (Forbidden City & Old Hutong Core)

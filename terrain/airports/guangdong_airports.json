@@ -1,0 +1,73 @@
+[
+  {
+    "id": "27198",
+    "ident": "ZGSZ",
+    "icao": "ZGSZ",
+    "iata": "SZX",
+    "type": "large_airport",
+    "scheduled_service": true,
+    "name": "Shenzhen Bao'an International Airport",
+    "lat": 22.627780,
+    "lon": 113.810850,
+    "elevation_ft": 13,
+    "iso_country": "CN",
+    "iso_region": "CN-44",
+    "municipality": "Shenzhen",
+    "runways": [
+      {
+        "id": "329873",
+        "length_ft": 12467,
+        "width_ft": 197,
+        "surface": "CON",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "16L",
+        "le_lat": 22.654461,
+        "le_lon": 113.784851,
+        "le_elev_ft": 13,
+        "le_heading_deg": 153.1,
+        "he_ident": "34R",
+        "he_lat": 22.623880,
+        "he_lon": 113.801620,
+        "he_elev_ft": 13,
+        "he_heading_deg": 333.1
+      },
+      {
+        "id": "235199",
+        "length_ft": 11155,
+        "width_ft": 148,
+        "surface": "CON",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "15",
+        "le_lat": 22.653000,
+        "le_lon": 113.803001,
+        "le_elev_ft": 13,
+        "le_heading_deg": 153.1,
+        "he_ident": "33",
+        "he_lat": 22.625601,
+        "he_lon": 113.818001,
+        "he_elev_ft": 13,
+        "he_heading_deg": 333.1
+      },
+      {
+        "id": "602535",
+        "length_ft": 11811,
+        "width_ft": 148,
+        "surface": "CON",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "16R",
+        "le_lat": 22.659056,
+        "le_lon": 113.776337,
+        "le_elev_ft": 13,
+        "le_heading_deg": 153.1,
+        "he_ident": "34L",
+        "he_lat": 22.630083,
+        "he_lon": 113.792221,
+        "he_elev_ft": 13,
+        "he_heading_deg": 333.1
+      }
+    ]
+  }
+]

@@ -6,6 +6,7 @@ const PROVINCE_BY_REGION = {
   'CN-13': '河北',
   'CN-14': '山西',
   'CN-37': '山东',
+  'CN-44': '广东',
   'CN-51': '四川',
   'CN-53': '云南',
   'CN-54': '西藏',
@@ -17,10 +18,12 @@ const PROVINCE_BY_REGION = {
   'AE-DU': '迪拜',
   'HK-NT': '香港',
   'JP-13': '东京',
+  'JP-27': '大阪',
   'SG-02': '新加坡',
   'MV-MLE': '马累',
   'MV-01': '阿杜环礁',
   'US-CA': '加利福尼亚州',
+  'FR-IDF': '巴黎',
 };
 
 /** Canonical display order for continents as the global airport database grows. */
@@ -44,10 +47,11 @@ const COUNTRY_SEARCH_ALIASES = {
   尼泊尔: 'nepal np himalaya everest 喜马拉雅 珠峰 珠穆朗玛峰',
   法属波利尼西亚: 'french polynesia pf tahiti bora bora moorea 大溪地 塔希提 波拉波拉 茉莉雅 南太平洋',
   阿联酋: 'uae united arab emirates dubai dxb omdb 中东 迪拜 阿拉伯联合酋长国 阿联酋航空',
-  日本: 'japan jp tokyo haneda hnd rjtt 东京 羽田 日本航空 全日空 jal ana',
+  日本: 'japan jp tokyo haneda hnd rjtt osaka kansai kix rjbb 东京 羽田 大阪 关西 关空 日本航空 全日空 jal ana',
   新加坡: 'singapore sg changi sin wsss jewel 新加坡 樟宜 星耀樟宜 新加坡航空 新航 sia',
   马尔代夫: 'maldives mv male velana mle vrmm gan vrmg addu atoll 马尔代夫 马累 维拉纳 甘岛 环礁 水飞 印度洋 度假 海岛',
   美国: 'usa us united states california san francisco los angeles sfo ksfo lax klax 美国 加州 加利福尼亚 旧金山 洛杉矶 美联航 达美 美航 ual dal aal',
+  法国: 'france fr paris roissy cdg lfpg air france 法国 巴黎 戴高乐 鲁瓦西 法航 欧洲',
 };
 
 const CONTINENT_SEARCH_ALIASES = {
@@ -75,10 +79,13 @@ const STATE_SEARCH_ALIASES = {
   迪拜: 'dubai dxb omdb emirates burj khalifa 迪拜国际机场 阿联酋 哈利法塔',
   香港: 'hong kong hk hkg vhhh chek lap kok 赤鱲角 香港国际机场 国泰 cathay 维多利亚港',
   东京: 'tokyo tokyo bay haneda hnd rjtt 东京湾 羽田机场 东京羽田国际机场 东京国际机场 jal ana',
+  大阪: 'osaka kansai bay kix rjbb 大阪 关西 关西国际机场 关空 人工岛 联络桥',
+  广东: 'guangdong gd shenzhen baoan szx zgsz 广东 深圳 宝安 深圳宝安国际机场 大飞鱼 珠江口 深航',
   新加坡: 'singapore changi sin wsss jewel 新加坡樟宜国际机场 樟宜机场 星耀樟宜 新航 sia',
   马累: 'male hulhule velana mle vrmm maldives 马累 维拉纳国际机场 瑚湖尔岛 中马友谊大桥 水上飞机',
   阿杜环礁: 'addu atoll gan vrmg maldives equator 阿杜环礁 甘岛 甘岛国际机场 赤道',
   加利福尼亚州: 'california ca san francisco bay area los angeles sfo ksfo lax klax 加州 加利福尼亚 旧金山 湾区 洛杉矶 太平洋西海岸',
+  巴黎: 'paris roissy charles de gaulle cdg lfpg air france 巴黎 戴高乐机场 夏尔戴高乐国际机场 章鱼航站楼 法航 埃菲尔铁塔',
 };
 
 function buildAirportSearchText(ap) {
@@ -284,7 +291,7 @@ const AIRPORT_CN_META = {
   ZUGZ: { cnName: '甘孜格萨尔机场', province: '四川', city: '甘孜', priority: 45, featured: true, typeOverride: 'medium_airport', archStyle: 'regional_modern', terminalSide: 1 },
   ZUHY: { cnName: '阿坝红原机场', province: '四川', city: '阿坝', priority: 46, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
   // === 云南 (CN-53, 15 座商业航班机场) ===
-  ZPPP: { cnName: '昆明长水国际机场', province: '云南', city: '昆明', priority: 47, featured: true, archStyle: 'zbaa_hub', terminalSide: -1 },
+  ZPPP: { cnName: '昆明长水国际机场', province: '云南', city: '昆明', priority: 47, featured: true, archStyle: 'zppp_hub', terminalSide: -1 },
   ZPLJ: { cnName: '丽江三义国际机场', province: '云南', city: '丽江', priority: 48, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
   ZPJH: { cnName: '西双版纳嘎洒国际机场', province: '云南', city: '西双版纳', priority: 49, featured: true, archStyle: 'regional_coastal', terminalSide: 1 },
   ZPDL: { cnName: '大理凤仪机场', province: '云南', city: '大理', priority: 50, featured: true, archStyle: 'regional_coastal', terminalSide: 1 },
@@ -378,6 +385,38 @@ const AIRPORT_CN_META = {
     terminalSide: 1,
     onlineScenic: true,
   },
+  // === 日本 / 大阪 (JP-27, 大阪湾双人工岛枢纽 RJBB / KIX 伦佐·皮亚诺 1.7km 银翼航站楼) ===
+  RJBB: {
+    cnName: '大阪关西国际机场',
+    continent: '亚洲',
+    country: '日本',
+    state: '大阪',
+    province: '大阪',
+    city: '大阪',
+    priority: 92,
+    featured: true,
+    isWorldWonder: true,
+    wonderTag: '大阪湾 · 双人工岛银翼',
+    archStyle: 'rjbb_hub',
+    terminalSide: -1,
+    onlineScenic: true,
+  },
+  // === 中国广东 / 深圳 (CN-44, 珠江口三跑道超级枢纽 ZGSZ / SZX 蜂巢大飞鱼 T3 + X形卫星厅) ===
+  ZGSZ: {
+    cnName: '深圳宝安国际机场',
+    continent: '亚洲',
+    country: '中国',
+    state: '广东',
+    province: '广东',
+    city: '深圳',
+    priority: 4,
+    featured: true,
+    isWorldWonder: true,
+    wonderTag: '大飞鱼 · 珠江口三跑道枢纽',
+    archStyle: 'zgsz_hub',
+    terminalSide: -1,
+    onlineScenic: true,
+  },
   // === 新加坡 (SG-02, 亚洲超级门户枢纽 WSSS / SIN 星耀樟宜三跑道机场) ===
   WSSS: {
     cnName: '新加坡樟宜国际机场',
@@ -456,6 +495,22 @@ const AIRPORT_CN_META = {
     terminalSide: 1,
     onlineScenic: true,
   },
+  // === 法国 / 巴黎 (FR-IDF, 欧洲超级门户枢纽 LFPG / CDG 戴高乐国际机场 T1章鱼+T2A-2G+四跑道) ===
+  LFPG: {
+    cnName: '巴黎戴高乐国际机场',
+    continent: '欧洲',
+    country: '法国',
+    state: '巴黎',
+    province: '巴黎',
+    city: '巴黎',
+    priority: 89,
+    featured: true,
+    isWorldWonder: true,
+    wonderTag: '巴黎 · 章鱼T1与四跑道枢纽',
+    archStyle: 'lfpg_hub',
+    terminalSide: -1,
+    onlineScenic: true,
+  },
 };
 
 function normalizeSurface(surfStr, fallback = 'CON') {
@@ -501,7 +556,7 @@ export function isCommercialAirlineAirport(a) {
  * guaranteeing every selectable airport has clean normalized runway geometry.
  */
 export async function loadBeijingHebeiAirports() {
-  const [resNorth, resSw, resPf, resUae, resHk, resJp, resSg, resMv, resUs] = await Promise.all([
+  const [resNorth, resSw, resPf, resUae, resHk, resJp, resSg, resMv, resUs, resGd, resFr] = await Promise.all([
     fetch('./terrain/airports/north_china_shandong_airports.json'),
     fetch('./terrain/airports/southwest_china_airports.json'),
     fetch('./terrain/airports/french_polynesia_airports.json'),
@@ -511,6 +566,8 @@ export async function loadBeijingHebeiAirports() {
     fetch('./terrain/airports/singapore_airports.json'),
     fetch('./terrain/airports/maldives_airports.json'),
     fetch('./terrain/airports/usa_airports.json'),
+    fetch('./terrain/airports/guangdong_airports.json'),
+    fetch('./terrain/airports/france_airports.json'),
   ]);
   if (!resNorth.ok) throw new Error(`Failed to load north airport database: ${resNorth.status}`);
   const rawNorth = await resNorth.json();
@@ -522,7 +579,9 @@ export async function loadBeijingHebeiAirports() {
   const rawSg = resSg.ok ? await resSg.json() : [];
   const rawMv = resMv.ok ? await resMv.json() : [];
   const rawUs = resUs.ok ? await resUs.json() : [];
-  const raw = [...rawNorth, ...rawSw, ...rawPf, ...rawUae, ...rawHk, ...rawJp, ...rawSg, ...rawMv, ...rawUs];
+  const rawGd = resGd.ok ? await resGd.json() : [];
+  const rawFr = resFr.ok ? await resFr.json() : [];
+  const raw = [...rawNorth, ...rawSw, ...rawPf, ...rawUae, ...rawHk, ...rawJp, ...rawSg, ...rawMv, ...rawUs, ...rawGd, ...rawFr];
 
   const seenIcao = new Set();
   const filtered = raw.filter((a) => {

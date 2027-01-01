@@ -87,5 +87,58 @@
         "he_heading_deg": 225.2
       }
     ]
+  },
+  {
+    "id": "5536",
+    "ident": "RJBB",
+    "icao": "RJBB",
+    "iata": "KIX",
+    "type": "large_airport",
+    "scheduled_service": true,
+    "name": "Kansai International Airport",
+    "lat": 34.434700,
+    "lon": 135.244200,
+    "elevation_ft": 26,
+    "iso_country": "JP",
+    "iso_region": "JP-27",
+    "municipality": "Osaka",
+    "runways": [
+      {
+        "id": "237239",
+        "length_ft": 11483,
+        "width_ft": 197,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "06R",
+        "le_lat": 34.417378,
+        "le_lon": 135.229278,
+        "le_elev_ft": 6,
+        "le_heading_deg": 51.1,
+        "he_ident": "24L",
+        "he_lat": 34.437199,
+        "he_lon": 135.259003,
+        "he_elev_ft": 15,
+        "he_heading_deg": 231.1
+      },
+      {
+        "id": "308417",
+        "length_ft": 13123,
+        "width_ft": 197,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "06L",
+        "le_lat": 34.428501,
+        "le_lon": 135.206161,
+        "le_elev_ft": 24,
+        "le_heading_deg": 51.1,
+        "he_ident": "24R",
+        "he_lat": 34.451332,
+        "he_lon": 135.240005,
+        "he_elev_ft": 32,
+        "he_heading_deg": 231.1
+      }
+    ]
   }
 ]

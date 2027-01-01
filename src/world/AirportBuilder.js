@@ -282,6 +282,104 @@ export function getAirportFacilityZones(airport, runwaysLocal, projection) {
     return zones;
   }
 
+  if (airport.icao === 'RJBB' && projection) {
+    // Full RJBB Kansai International Airport Two Osaka Bay Artificial Islands (06R/24L Island 1 + 06L/24R Island 2)
+    const hNe = 51.094 * DEG2RAD;
+    const dNe = {
+      dirX: Math.sin(hNe),
+      dirZ: -Math.cos(hNe),
+      rightX: Math.cos(hNe),
+      rightZ: Math.sin(hNe),
+    };
+    const anc = projection.latLonToXZ(34.4347, 135.2442);
+    // Island 1 (T1 1.7km Aerofoil Wing + Runway 06R/24L + Aeroplaza + ATC + South Cargo)
+    zones.push({
+      cx: anc.x + dNe.dirX * (-520) + dNe.rightX * 260,
+      cz: anc.z + dNe.dirZ * (-520) + dNe.rightZ * 260,
+      halfL: 2040,
+      halfW: 660,
+      ...dNe,
+    });
+    // Island 2 (Runway 06L/24R + T2 LCC + Solar Farm)
+    zones.push({
+      cx: anc.x + dNe.dirX * (-1140) + dNe.rightX * (-1220),
+      cz: anc.z + dNe.dirZ * (-1140) + dNe.rightZ * (-1220),
+      halfL: 2300,
+      halfW: 760,
+      ...dNe,
+    });
+    return zones;
+  }
+
+  if (airport.icao === 'ZGSZ' && projection) {
+    // Full ZGSZ Shenzhen Bao'an International Airport 3-Runway Coastal Hub (15/33, 16L/34R, 16R/34L + T3 Manta + X-Satellite)
+    const hNnw = 333.117 * DEG2RAD;
+    const dNnw = {
+      dirX: Math.sin(hNnw),
+      dirZ: -Math.cos(hNnw),
+      rightX: Math.cos(hNnw),
+      rightZ: Math.sin(hNnw),
+    };
+    const anc = projection.latLonToXZ(22.62778, 113.81085);
+    zones.push({
+      cx: anc.x + dNnw.dirX * 2080 + dNnw.rightX * (-460),
+      cz: anc.z + dNnw.dirZ * 2080 + dNnw.rightZ * (-460),
+      halfL: 2950,
+      halfW: 1380,
+      ...dNnw,
+    });
+    return zones;
+  }
+
+  if (airport.icao === 'LFPG' && projection) {
+    // Full LFPG Paris Charles de Gaulle 4-Runway Staggered Hub (09L/27R, 09R/27L, 08L/26R, 08R/26L + T1 Octopus + T3 + T2A-2G)
+    const hNnw = 355.3 * DEG2RAD;
+    const dNnw = {
+      dirX: Math.sin(hNnw),
+      dirZ: -Math.cos(hNnw),
+      rightX: Math.cos(hNnw),
+      rightZ: Math.sin(hNnw),
+    };
+    const anc = projection.latLonToXZ(49.0046, 2.5712);
+    // North Complex (09L/27R, 09R/27L, T1 Octopus, T3, North Cargo)
+    zones.push({
+      cx: anc.x + dNnw.dirX * 1680 + dNnw.rightX * (-1920),
+      cz: anc.z + dNnw.dirZ * 1680 + dNnw.rightZ * (-1920),
+      halfL: 1120,
+      halfW: 2420,
+      ...dNnw,
+    });
+    // South & Central T2 Complex (08L/26R, 08R/26L, T2A-2G, Hall L/M, Air France Hangars)
+    zones.push({
+      cx: anc.x + dNnw.dirX * (-220) + dNnw.rightX * 480,
+      cz: anc.z + dNnw.dirZ * (-220) + dNnw.rightZ * 480,
+      halfL: 1340,
+      halfW: 2620,
+      ...dNnw,
+    });
+    return zones;
+  }
+
+  if (airport.icao === 'ZPPP' && projection) {
+    // Full ZPPP Kunming Changshui International Airport 2-Runway Plateau Hub (03/21, 04/22 + T1 "七彩云南" + S1 Satellite + 99.5m ATC)
+    const hNe = 38.232 * DEG2RAD;
+    const dNe = {
+      dirX: Math.sin(hNe),
+      dirZ: -Math.cos(hNe),
+      rightX: Math.cos(hNe),
+      rightZ: Math.sin(hNe),
+    };
+    const anc = projection.latLonToXZ(25.099294, 102.926850);
+    zones.push({
+      cx: anc.x + dNe.dirX * 1620 + dNe.rightX * (-6),
+      cz: anc.z + dNe.dirZ * 1620 + dNe.rightZ * (-6),
+      halfL: 2600,
+      halfW: 1280,
+      ...dNe,
+    });
+    return zones;
+  }
+
   // Large / Regional / VIP / GA airports: exclude real terminalSide & full airfield perimeter
   const r = runwaysLocal[0];
   const side = airport.terminalSide ?? 1;
@@ -297,7 +395,11 @@ export function getAirportFacilityZones(airport, runwaysLocal, projection) {
     airport.archStyle === 'wsss_hub' ||
     airport.archStyle === 'vrmm_hub' ||
     airport.archStyle === 'ksfo_hub' ||
-    airport.archStyle === 'klax_hub';
+    airport.archStyle === 'klax_hub' ||
+    airport.archStyle === 'rjbb_hub' ||
+    airport.archStyle === 'zgsz_hub' ||
+    airport.archStyle === 'lfpg_hub' ||
+    airport.archStyle === 'zppp_hub';
   const hRad = r.headingDeg * DEG2RAD;
   const dirX = Math.sin(hRad);
   const dirZ = -Math.cos(hRad);
@@ -990,7 +1092,8 @@ export class AirportBuilder {
       airport.archStyle === 'vhhh_hub' ||
       airport.archStyle === 'zutf_hub' ||
       airport.archStyle === 'rjtt_hub' ||
-      airport.archStyle === 'wsss_hub';
+      airport.archStyle === 'wsss_hub' ||
+      airport.archStyle === 'zppp_hub';
 
     // 1. Build every runway with accurate concrete/asphalt surface, upright ICAO markings & near-runway 3D props
     for (let i = 0; i < runwaysLocal.length; i++) {
@@ -1032,6 +1135,14 @@ export class AirportBuilder {
       this._buildKsfoComplex(airport, runwaysLocal, elevM, projection);
     } else if (airport.icao === 'KLAX' && projection) {
       this._buildKlaxComplex(airport, runwaysLocal, elevM, projection);
+    } else if (airport.icao === 'RJBB' && projection) {
+      await this._buildRjbbComplex(airport, runwaysLocal, elevM, projection);
+    } else if (airport.icao === 'ZGSZ' && projection) {
+      await this._buildZgszComplex(airport, runwaysLocal, elevM, projection);
+    } else if (airport.icao === 'LFPG' && projection) {
+      await this._buildLfpgComplex(airport, runwaysLocal, elevM, projection);
+    } else if (airport.icao === 'ZPPP' && projection) {
+      await this._buildZpppComplex(airport, runwaysLocal, elevM, projection);
     } else if (isLargeAirport) {
       await this._buildLargeAirportComplex(airport, runwaysLocal, elevM, terminalSide);
     } else if (airport.archStyle === 'ga_airfield') {
@@ -3573,7 +3684,495 @@ export class AirportBuilder {
   }
 
   // =========================================================================
-  // 2.5 All Other Large Airports (ZUTF, ZUUU, ZPPP, ZWWW, ZBTJ, ZBSJ, ZBYN, ZSJN, ZSQD, ZSYT, ZULS, etc.)
+  // 2.10 RJBB — 大阪关西国际机场 (Kansai International Airport / KIX)
+  //      - Calibrated 1:1 to Z=14/Z=16 Esri satellite imagery (34.4347°N, 135.2442°E, true heading 51.094°)
+  //      - TWO separate seawall-accurate Osaka Bay Artificial Island turf polygons (keeps 200m sea channel open!)
+  //      - Complete poured cement concrete aprons, parallel taxiways, 30° RETs & over-water inter-island bridges
+  //      - Exclusive Blender GLB: ./model/RJBB_KIX_hq.glb (Renzo Piano 1.7km Aerofoil T1 + Sky Gate Bridge R + Island 2)
+  // =========================================================================
+  _buildRjbbConcreteAirfield(kixGroup) {
+    // 1. Island 1 Seawall-Accurate Turf Polygon (y = +0.11m, keeps Osaka Bay & inter-island channel 100% open!)
+    const island1Perim = [
+      [-325, -1420],
+      [870, -1420],
+      [870, 2460],
+      [-325, 2460],
+    ];
+    this._addAirfieldTurfPolygon(kixGroup, island1Perim, 'RJBB_Island1Turf');
+
+    // 2. Island 2 Seawall-Accurate Turf Polygon (Runway 06L/24R + Terminal 2 LCC + Solar Farm)
+    const island2Perim = [
+      [-1940, -1080],
+      [-510, -1080],
+      [-510, 1460],
+      [-1180, 1460],
+      [-1180, 3340],
+      [-1940, 3340],
+    ];
+    this._addAirfieldTurfPolygon(kixGroup, island2Perim, 'RJBB_Island2Turf');
+
+    // 3. Complete Dual-Island Poured Cement Concrete Aprons, Parallel Taxiways & Inter-Island Bridges (y = +0.19m)
+    const net = this._createConcreteNetworkBuilder();
+
+    // Island 1: 1.7 km Terminal 1 Airside Contact Apron + South Cargo & Hangar Aprons
+    net.addRectSlab(165, 0, 240, 1840);       // T1 Main Hall, North & South Wing Widebody Apron
+    net.addRectSlab(145, 1340, 310, 820);     // South International Cargo & JAL/ANA Hangar Apron
+    net.addRectSlab(-140, 0, 240, 960);       // Aeroplaza, Station & Landside Plaza Concrete Base
+
+    // Island 1 Runway A (06R/24L at X = +638, Three.js Z = -1232..+2275) Dual Parallel Concrete Taxiways
+    net.addSegment(415, -1232, 415, 2275, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(325, -1232, 325, 2275, 34, { centerLine: true, edgeLines: true, extend: 18 });
+    for (const zc of [-1230, -760, -180, 420, 1020, 1620, 2270]) {
+      net.addSegment(325, zc, 638, zc, 32, { centerLine: true, extend: 16 });
+    }
+    for (const [zR, zT] of [[-460, -180], [180, 460], [820, 1100], [1480, 1760], [120, -160], [740, 460], [1380, 1100]]) {
+      net.addSegment(638, zR, 415, zT, 30, { centerLine: true, extend: 16 });
+    }
+
+    // Island 2: Terminal 2 (LCC) Contact Apron (X = -1140..-740, Z = +120..+680)
+    net.addRectSlab(-960, 380, 380, 720);
+
+    // Island 2 Runway B (06L/24R at X = -1668, Three.js Z = -861..+3150) Dual Parallel Concrete Taxiways
+    net.addSegment(-1435, -861, -1435, 3150, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(-1345, -861, -1345, 3150, 34, { centerLine: true, edgeLines: true, extend: 18 });
+    for (const zc of [-860, -240, 380, 1020, 1680, 2380, 3145]) {
+      net.addSegment(-1668, zc, -1345, zc, 32, { centerLine: true, extend: 16 });
+    }
+    for (const [zR, zT] of [[-120, 160], [580, 860], [1280, 1560], [1980, 2260], [420, 140], [1120, 840], [1820, 1540]]) {
+      net.addSegment(-1668, zR, -1435, zT, 30, { centerLine: true, extend: 16 });
+    }
+
+    // Iconic Dual Over-Water Inter-Island Taxiway Connecting Bridges (spanning Osaka Bay channel X = -510..-325!)
+    net.addSegment(-1345, 1140, 325, 1140, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(-1345, 1260, 325, 1260, 36, { centerLine: true, edgeLines: true, extend: 18 });
+
+    net.commit(kixGroup, 'RJBB');
+  }
+
+  async _buildRjbbComplex(airport, runwaysLocal, elevM, projection) {
+    // True 06R->24L heading = 51.094° -> local -Z (= Blender +Y) points 51.094° NE along both runways!
+    const hRad = 51.094 * DEG2RAD;
+    const hubXZ = projection.latLonToXZ(34.4347, 135.2442);
+    const hubGroup = new THREE.Group();
+    hubGroup.name = 'RJBB_KIX_Complex';
+    hubGroup.position.set(hubXZ.x, elevM, hubXZ.z);
+    hubGroup.rotation.y = -hRad;
+
+    this._buildRjbbConcreteAirfield(hubGroup);
+
+    // Load handcrafted Blender RJBB Kansai 1.7km Aerofoil T1 + Sky Gate Bridge R Draco GLB (strictly exclusive to RJBB!)
+    let loadedHqKix = false;
+    try {
+      const gltf = await this.gltfLoader.loadAsync('./model/RJBB_KIX_hq.glb');
+      const kixRoot = gltf.scene;
+      kixRoot.name = 'RJBB_KIX_HQ_Model';
+      kixRoot.position.y = 0.24;
+      this._hookGlbTerminalMaterials(
+        kixRoot,
+        {
+          KIX_CurtainGlass: { day: 0.12, night: 1.15, env: 1.15 },
+          KIX_SkylightGlass: { day: 0.18, night: 1.05, env: 1.12 },
+          KIX_WarmLight: { day: 0.65, night: 3.10, env: 0.20 },
+          KIX_RedBeacon: { day: 2.20, night: 4.50, env: 0.10 },
+        },
+        new Set(['KIX_AerofoilRoof', 'KIX_WhiteCladding', 'KIX_SteelTruss', 'KIX_HangarRoof']),
+      );
+      hubGroup.add(kixRoot);
+      loadedHqKix = true;
+    } catch (err) {
+      console.warn('[AirportBuilder] Failed to load RJBB_KIX_hq.glb, falling back to procedural terminal:', err);
+    }
+
+    if (!loadedHqKix) {
+      const mat = new THREE.MeshStandardMaterial({ color: 0xd8e0e8, roughness: 0.35, metalness: 0.55 });
+      const hall = new THREE.Mesh(new THREE.BoxGeometry(140, 28, 1700), mat);
+      hall.position.set(15, 14, 0);
+      hubGroup.add(hall);
+    }
+
+    this.group.add(hubGroup);
+    hubGroup.updateMatrixWorld(true);
+
+    // Place Tower View Camera directly inside the panoramic 86m Kansai ATC Control Tower cab!
+    const towerWorld = new THREE.Vector3(-255, 77.0, 490);
+    hubGroup.localToWorld(towerWorld);
+    this.towerViewPos.copy(towerWorld);
+  }
+
+  // =========================================================================
+  // 2.11 ZGSZ — 深圳宝安国际机场 (Shenzhen Bao'an International Airport / SZX)
+  //      - Calibrated 1:1 to Z=14/Z=16 Esri satellite imagery (22.62778°N, 113.81085°E, true heading 333.117°)
+  //      - Shoreline-accurate Pearl River Estuary coastal airfield turf (keeps estuary water 100% open!)
+  //      - Complete 3-runway poured cement concrete aprons, parallel taxiways & 30° RETs (15/33, 16L/34R, 16R/34L)
+  //      - Exclusive Blender GLB: ./model/ZGSZ_SZX_hq.glb (Fuksas Honeycomb "大飞鱼" T3 + X-Satellite + 85m ATC)
+  // =========================================================================
+  _buildZgszConcreteAirfield(szxGroup) {
+    // 1. Shoreline-Accurate Pearl River Estuary Coastal Airfield Turf Polygon (y = +0.11m, strictly inside seawall!)
+    const szxPerim = [
+      [880, 620],
+      [880, -3240],
+      [-580, -4180],
+      [-1220, -4980],
+      [-1760, -4980],
+      [-1760, -1040],
+      [-1180, -1040],
+      [-1180, 360],
+      [-320, 620],
+    ];
+    this._addAirfieldTurfPolygon(szxGroup, szxPerim, 'ZGSZ_CoastalAirfieldTurf');
+
+    // 2. Complete 3-Runway Poured Cement Concrete Aprons & Braided Taxiway Network (y = +0.19m)
+    const net = this._createConcreteNetworkBuilder();
+
+    // T3 "大飞鱼" Massive Central Widebody Contact Apron (Three.js Z = -1120..+180)
+    net.addRectSlab(-15, -470, 820, 1280);
+    // Iconic X-Shaped Satellite Concourse Full 360° Apron (Three.js Z = -2460..-1580)
+    net.addRectSlab(-15, -2028, 920, 860);
+    // Mid-Field Remote Widebody & Maintenance Apron between T3 & X-Satellite
+    net.addRectSlab(-15, -1340, 780, 480);
+    // South-East Hangars & GTC Plaza Concrete Base
+    net.addRectSlab(80, 360, 760, 420);
+
+    // --- East Runway 15/33 (X = +611, Three.js Z = -2979..+434) Parallel Concrete Taxiways ---
+    net.addSegment(425, -2980, 425, 440, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(335, -2980, 335, 440, 34, { centerLine: true, edgeLines: true, extend: 18 });
+    for (const zc of [-2975, -2260, -1540, -820, -120, 430]) {
+      net.addSegment(335, zc, 611, zc, 32, { centerLine: true, extend: 16 });
+    }
+    for (const [zR, zT] of [[-2440, -2140], [-1720, -1420], [-1000, -700], [-300, 0], [-1920, -2220], [-1200, -1500], [-480, -780]]) {
+      net.addSegment(611, zR, 425, zT, 30, { centerLine: true, extend: 16 });
+    }
+
+    // --- Center-West Runway 16L/34R (X = -978, Three.js Z = -3967..+157) Dual Parallel Taxiways ---
+    net.addSegment(-755, -3965, -755, 160, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(-665, -3965, -665, 160, 34, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(-1185, -3965, -1185, -1180, 34, { centerLine: true, edgeLines: true, extend: 18 });
+    for (const zc of [-3965, -3220, -2480, -1740, -1000, -260, 155]) {
+      net.addSegment(-978, zc, -665, zc, 32, { centerLine: true, extend: 16 });
+    }
+    for (const [zR, zT] of [[-3380, -3080], [-2640, -2340], [-1900, -1600], [-1160, -860], [-420, -120], [-2860, -3160], [-2120, -2420], [-1380, -1680]]) {
+      net.addSegment(-978, zR, -755, zT, 30, { centerLine: true, extend: 16 });
+    }
+
+    // --- West Coastal 3rd Runway 16R/34L (X = -1528, Three.js Z = -4818..-1208) Parallel Taxiway ---
+    net.addSegment(-1310, -4815, -1310, -1210, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    for (const zc of [-4815, -4080, -3340, -2600, -1860, -1210]) {
+      net.addSegment(-1528, zc, -1310, zc, 32, { centerLine: true, extend: 16 });
+    }
+    for (const zc of [-3965, -2980, -2028, -1210]) {
+      net.addSegment(-1310, zc, -1185, zc, 32, { centerLine: true, extend: 16 });
+    }
+
+    // --- Dual East-West Cross-Field Taxiways linking 16R/34L <-> 16L/34R <-> Satellite/T3 <-> 15/33 ---
+    for (const zcf of [-2880, -2620, -1480, -1360, 140]) {
+      net.addSegment(-755, zcf, 425, zcf, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    }
+
+    net.commit(szxGroup, 'ZGSZ');
+  }
+
+  async _buildZgszComplex(airport, runwaysLocal, elevM, projection) {
+    // True 34R->16L heading = 333.117° -> local -Z (= Blender +Y) points 333.117° NNW along T3 Manta -> X-Satellite!
+    const hRad = 333.117 * DEG2RAD;
+    const hubXZ = projection.latLonToXZ(22.62778, 113.81085);
+    const hubGroup = new THREE.Group();
+    hubGroup.name = 'ZGSZ_SZX_Complex';
+    hubGroup.position.set(hubXZ.x, elevM, hubXZ.z);
+    hubGroup.rotation.y = -hRad;
+
+    this._buildZgszConcreteAirfield(hubGroup);
+
+    // Load handcrafted Blender ZGSZ Shenzhen Fuksas Honeycomb "大飞鱼" T3 + X-Satellite Draco GLB (strictly exclusive to ZGSZ!)
+    let loadedHqSzx = false;
+    try {
+      const gltf = await this.gltfLoader.loadAsync('./model/ZGSZ_SZX_hq.glb');
+      const szxRoot = gltf.scene;
+      szxRoot.name = 'ZGSZ_SZX_HQ_Model';
+      szxRoot.position.y = 0.24;
+      this._hookGlbTerminalMaterials(
+        szxRoot,
+        {
+          SZX_HoneycombRoof: { day: 0.08, night: 0.62, env: 1.05 },
+          SZX_CurtainGlass: { day: 0.14, night: 1.18, env: 1.18 },
+          SZX_SkylightGlass: { day: 0.22, night: 1.12, env: 1.15 },
+          SZX_WarmLight: { day: 0.68, night: 3.20, env: 0.20 },
+          SZX_RedBeacon: { day: 2.20, night: 4.50, env: 0.10 },
+        },
+        new Set(['SZX_SatelliteRoof', 'SZX_WhiteCladding', 'SZX_HangarRoof']),
+      );
+      hubGroup.add(szxRoot);
+      loadedHqSzx = true;
+    } catch (err) {
+      console.warn('[AirportBuilder] Failed to load ZGSZ_SZX_hq.glb, falling back to procedural terminal:', err);
+    }
+
+    if (!loadedHqSzx) {
+      const mat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.35, metalness: 0.4 });
+      const body = new THREE.Mesh(new THREE.BoxGeometry(120, 26, 1060), mat);
+      body.position.set(0, 13, -410);
+      hubGroup.add(body);
+    }
+
+    this.group.add(hubGroup);
+    hubGroup.updateMatrixWorld(true);
+
+    // Place Tower View Camera directly inside the panoramic 85m Shenzhen ATC Control Tower cab!
+    const towerWorld = new THREE.Vector3(-185, 76.0, -1065);
+    hubGroup.localToWorld(towerWorld);
+    this.towerViewPos.copy(towerWorld);
+  }
+
+  // =========================================================================
+  // 2.12 LFPG — 巴黎戴高乐国际机场 (Paris Charles de Gaulle International Airport / CDG)
+  //      - Calibrated 1:1 to Z=14/Z=15/Z=16 Esri satellite imagery (Anchor TGV/T2 49.0046°N, 2.5712°E, rot -355.3°)
+  //      - Full 4-runway staggered parallelogram airfield turf (NO raw satellite imagery inside CDG!)
+  //      - Complete poured cement concrete aprons for T1 Octopus ring, T3, T2A-2G, Hall L/M, SW Hangars,
+  //        plus 4-runway parallel taxiways, dual N-S crossfield bridges & 30° RETs
+  //      - Exclusive Blender GLB: ./model/LFPG_CDG_hq.glb (Paul Andreu T1 Octopus + T3 + T2A-2G + TGV/Sheraton + Hall L/M + 4 ATC Towers)
+  // =========================================================================
+  _buildLfpgConcreteAirfield(cdgGroup) {
+    // 1. Full CDG 4-Runway Staggered Airfield Grass Turf Polygon (y = +0.11m, zero satellite mosaic inside CDG!)
+    const cdgPerim = [
+      [-4280, -2340],
+      [-3360, -2720],
+      [-280, -2720],
+      [340, -2280],
+      [580, -1240],
+      [2520, -960],
+      [2980, 620],
+      [2980, 1140],
+      [2420, 1480],
+      [-740, 1480],
+      [-1640, 1100],
+      [-2320, 680],
+      [-2720, -720],
+      [-4280, -1840],
+    ];
+    this._addAirfieldTurfPolygon(cdgGroup, cdgPerim, 'LFPG_AirfieldTurf');
+
+    // 2. Complete 4-Runway Poured Cement Concrete Aprons & Braided Taxiway Network (y = +0.19m)
+    const net = this._createConcreteNetworkBuilder();
+
+    // T1 Circular Octopus Apron Ring (18-gon slab, R=395m centered at Three.js (-2046, -1228)!)
+    const t1Pts = [];
+    for (let i = 0; i < 18; i++) {
+      const a = (i / 18) * Math.PI * 2;
+      t1Pts.push([-2046 + Math.cos(a) * 395, -1228 + Math.sin(a) * 395]);
+    }
+    net.addPolygonSlab(t1Pts);
+
+    // T3 & Roissypôle North Apron
+    net.addRectSlab(-780, -840, 560, 460);
+    // Colossal Terminal 2 Mega-Complex Contact Apron (T2A, T2B, T2C, T2D, TGV, T2E Hall K, T2F, Hall L, Hall M!)
+    net.addRectSlab(380, 0, 2760, 920);
+    // Terminal 2G East Regional Apron
+    net.addRectSlab(2240, 40, 480, 440);
+    // Air France Industries SW Maintenance Hangars & Cargo Mega-Apron
+    net.addRectSlab(-1680, 320, 780, 560);
+
+    // --- South Runway Pair: 08L/26R (Z = +876, X = -1425..+2784) & 08R/26L (Z = +1262, X = -510..+2185) ---
+    net.addSegment(-1580, 645, 2785, 645, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(-1580, 555, 2785, 555, 34, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(-510, 1068, 2185, 1068, 34, { centerLine: true, edgeLines: true, extend: 18 });
+    for (const xc of [-1420, -960, -505, 60, 640, 1220, 1800, 2180, 2780]) {
+      const zBot = xc >= -510 && xc <= 2185 ? 1262 : 876;
+      net.addSegment(xc, 555, xc, zBot, 32, { centerLine: true, extend: 16 });
+    }
+    for (const [xR, xT] of [[-780, -480], [-180, 120], [420, 720], [1020, 1320], [1620, 1920], [220, -80], [820, 520], [1420, 1120]]) {
+      net.addSegment(xR, 876, xT, 645, 30, { centerLine: true, extend: 16 });
+    }
+
+    // --- North Runway Pair: 09R/27L (Z = -2120, X = -4086..+108) & 09L/27R (Z = -2504, X = -3187..-491) ---
+    net.addSegment(-4086, -1870, 260, -1870, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(-3900, -1780, 260, -1780, 34, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(-3187, -2312, -491, -2312, 34, { centerLine: true, edgeLines: true, extend: 18 });
+    for (const xc of [-4080, -3580, -3185, -2520, -1840, -1180, -495, 105]) {
+      const zTop = xc >= -3187 && xc <= -491 ? -2504 : -2120;
+      net.addSegment(xc, zTop, xc, -1780, 32, { centerLine: true, extend: 16 });
+    }
+    for (const [xR, xT] of [[-3340, -3040], [-2680, -2380], [-2020, -1720], [-1360, -1060], [-700, -400]]) {
+      net.addSegment(xR, -2120, xT, -1870, 30, { centerLine: true, extend: 16 });
+    }
+
+    // --- Iconic CDG North-South Dual Cross-Field Taxiway Corridors (linking North 09/27 <-> T1/T2 <-> South 08/26!) ---
+    // West Crossfield Dual Bridges (between T1 Octopus & T2A/2B, X = -1480 & -1380)
+    net.addSegment(-1480, -1870, -1480, 645, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(-1380, -1870, -1380, 645, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    // Central-East Crossfield Dual Bridges (east of T3 & north of T2F, X = +180 & +260)
+    net.addSegment(180, -1870, 180, -460, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(260, -1870, 260, -460, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    // East Crossfield Loop around Hall M & T2G (X = +1840 & +1940)
+    net.addSegment(1840, -560, 1840, 645, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(1940, -560, 1940, 645, 34, { centerLine: true, edgeLines: true, extend: 18 });
+    // North T2 Spine Perimeter Taxiway (Z = -560, linking West Crossfield -> T2B/2D/2F -> Hall L/M -> T2G)
+    net.addSegment(-1480, -560, 2460, -560, 36, { centerLine: true, edgeLines: true, extend: 18 });
+
+    net.commit(cdgGroup, 'LFPG');
+  }
+
+  async _buildLfpgComplex(airport, runwaysLocal, elevM, projection) {
+    // True runway heading = 85.3° -> rot -355.3° so local +X = 85.3° ENE along all 4 runways, -Z (= Blender +Y) = 355.3° NNW!
+    const hRad = 355.3 * DEG2RAD;
+    const hubXZ = projection.latLonToXZ(49.0046, 2.5712);
+    const hubGroup = new THREE.Group();
+    hubGroup.name = 'LFPG_CDG_Complex';
+    hubGroup.position.set(hubXZ.x, elevM, hubXZ.z);
+    hubGroup.rotation.y = -hRad;
+
+    this._buildLfpgConcreteAirfield(hubGroup);
+
+    // Load handcrafted Blender LFPG Paris CDG Draco GLB (strictly exclusive to LFPG!)
+    let loadedHqCdg = false;
+    try {
+      const gltf = await this.gltfLoader.loadAsync('./model/LFPG_CDG_hq.glb');
+      const cdgRoot = gltf.scene;
+      cdgRoot.name = 'LFPG_CDG_HQ_Model';
+      cdgRoot.position.y = 0.24;
+      this._hookGlbTerminalMaterials(
+        cdgRoot,
+        {
+          CDG_CurtainGlass: { day: 0.14, night: 1.18, env: 1.15 },
+          CDG_AcrylicTube: { day: 0.35, night: 1.65, env: 1.05 },
+          CDG_WarmLight: { day: 0.68, night: 3.20, env: 0.20 },
+          CDG_RedBeacon: { day: 2.20, night: 4.50, env: 0.10 },
+        },
+        new Set(['CDG_T2CurvedRoof', 'CDG_WhiteCladding', 'CDG_SteelFrame', 'CDG_HangarRoof']),
+      );
+      hubGroup.add(cdgRoot);
+      loadedHqCdg = true;
+    } catch (err) {
+      console.warn('[AirportBuilder] Failed to load LFPG_CDG_hq.glb, falling back to procedural terminal:', err);
+    }
+
+    if (!loadedHqCdg) {
+      const mat = new THREE.MeshStandardMaterial({ color: 0xc8c4bc, roughness: 0.65 });
+      const cyl = new THREE.Mesh(new THREE.CylinderGeometry(96, 96, 36, 24), mat);
+      cyl.position.set(-2046, 18, -1228);
+      hubGroup.add(cyl);
+    }
+
+    this.group.add(hubGroup);
+    hubGroup.updateMatrixWorld(true);
+
+    // Place Tower View Camera directly inside the panoramic 78m Central T2 Control Tower (Tour Centrale)!
+    const towerWorld = new THREE.Vector3(78, 70.0, 15);
+    hubGroup.localToWorld(towerWorld);
+    this.towerViewPos.copy(towerWorld);
+  }
+
+  // =========================================================================
+  // 2.13 ZPPP — 昆明长水国际机场 (Kunming Changshui International Airport / KMG)
+  //      - Full manicured Yunnan plateau airfield grass turf base (NO satellite imagery inside fence!)
+  //      - Full 2-runway (03/21 West 4,000m, 04/22 East 4,500m) poured-concrete aprons, dual parallel taxiways,
+  //        high-speed RETs, midfield crossfield corridors & S1 Satellite remote aprons
+  //      - Exclusive Blender GLB: ./model/ZPPP_KMG_hq.glb ("七彩云南" T1 + 7 Arch Ribbons + 4 Piers + 1,030m S1 + 99.5m ATC Tower)
+  // =========================================================================
+  _buildZpppConcreteAirfield(kmgGroup) {
+    // Anchor: (25.099294°N, 102.926850°E) on exact T1/ATC/S1 symmetry axis, rot -38.232° -> local -Z (= Blender +Y) = 038.232° NE
+    // West Runway 03/21: X = -982, Z = +355..-3647; East Runway 04/22: X = +970, Z = +597..-3909
+    const airfieldPerim = [
+      [-1165, 520],
+      [-555, 520],
+      [-555, 880],
+      [505, 880],
+      [585, 770],
+      [1160, 770],
+      [1160, -4100],
+      [-1165, -3840],
+    ];
+    this._addAirfieldTurfPolygon(kmgGroup, airfieldPerim, 'ZPPP_AirfieldTurfBase');
+
+    const net = this._createTaxiwayNetwork();
+
+    // --- Massive Poured Concrete Apron Slabs (Symmetric T1 4-Pier Apron, S1 North/South Aprons, North Cargo, Landside Plaza) ---
+    net.addApronRect(-705, -1010, 680, 115, { stands: 18, standFacing: 'N' });
+    net.addApronRect(-705, -2220, 680, -1540, { stands: 18, standFacing: 'S' });
+    net.addApronRect(-695, -2860, 665, -2220, { stands: 14, standFacing: 'N' });
+    net.addApronRect(-705, -1540, -135, -1010, { stands: 8, standFacing: 'E' });
+    net.addApronRect(145, -1540, 680, -1010, { stands: 8, standFacing: 'W' });
+    net.addApronRect(-580, 85, 450, 760);
+
+    // --- West Dual Parallel Taxiways (serving West Runway 03/21 at X = -982, Z = +355..-3647) ---
+    net.addSegment(-788, 355, -788, -3645, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(-694, 355, -694, -3645, 34, { centerLine: true, edgeLines: true, extend: 18 });
+    for (const zc of [345, -45, -620, -1245, -1980, -2820, -3560, -3640]) {
+      net.addSegment(-982, zc, -694, zc, 32, { centerLine: true, extend: 16 });
+    }
+    for (const [zR, zT] of [[-960, -1190], [-1520, -1750], [-2380, -2150], [-3060, -2830]]) {
+      net.addSegment(-982, zR, -788, zT, 30, { centerLine: true, extend: 16 });
+    }
+
+    // --- East Dual Parallel Taxiways (serving East Runway 04/22 at X = +970, Z = +597..-3909) ---
+    net.addSegment(772, 595, 772, -3905, 38, { centerLine: true, edgeLines: true, extend: 18 });
+    net.addSegment(672, 595, 672, -3905, 36, { centerLine: true, edgeLines: true, extend: 18 });
+    for (const zc of [585, 160, -420, -1035, -1680, -2380, -3140, -3820, -3900]) {
+      net.addSegment(672, zc, 970, zc, 34, { centerLine: true, extend: 16 });
+    }
+    for (const [zR, zT] of [[-780, -1010], [-1360, -1590], [-2650, -2420], [-3440, -3210]]) {
+      net.addSegment(970, zR, 772, zT, 32, { centerLine: true, extend: 16 });
+    }
+
+    // --- Dual East-West Midfield Crossfield Taxiways (between T1, ATC Tower, S1 Satellite & North End!) ---
+    for (const zcf of [-1035, -1245, -1345, -1520, -2205, -2820, -3560]) {
+      net.addSegment(-788, zcf, 772, zcf, 34, { centerLine: true, edgeLines: true, extend: 18 });
+    }
+
+    net.commit(kmgGroup, 'ZPPP');
+  }
+
+  async _buildZpppComplex(airport, runwaysLocal, elevM, projection) {
+    // True runway heading = 38.232° NE -> rot -38.232° so local -Z (= Blender +Y) = 38.232° NE along Runways 03/21 & 04/22!
+    const hRad = 38.232 * DEG2RAD;
+    const hubXZ = projection.latLonToXZ(25.099294, 102.926850);
+    const hubGroup = new THREE.Group();
+    hubGroup.name = 'ZPPP_KMG_Complex';
+    hubGroup.position.set(hubXZ.x, elevM, hubXZ.z);
+    hubGroup.rotation.y = -hRad;
+
+    this._buildZpppConcreteAirfield(hubGroup);
+
+    // Load handcrafted Blender ZPPP Kunming Changshui Draco GLB (strictly exclusive to ZPPP!)
+    let loadedHqKmg = false;
+    try {
+      const gltf = await this.gltfLoader.loadAsync('./model/ZPPP_KMG_hq.glb');
+      const kmgRoot = gltf.scene;
+      kmgRoot.name = 'ZPPP_KMG_HQ_Model';
+      kmgRoot.position.y = 0.24;
+      this._hookGlbTerminalMaterials(
+        kmgRoot,
+        {
+          ZPPP_CurtainGlass: { day: 0.14, night: 1.18, env: 1.15 },
+          ZPPP_SkylightGlass: { day: 0.22, night: 1.45, env: 1.10 },
+          ZPPP_RibbonGold: { day: 0.08, night: 0.42, env: 1.25 },
+          ZPPP_WarmLight: { day: 0.72, night: 3.40, env: 0.20 },
+          ZPPP_RedBeacon: { day: 2.20, night: 4.50, env: 0.10 },
+        },
+        new Set(['ZPPP_GoldenRoof', 'ZPPP_RibbonGold', 'ZPPP_WhiteCladding', 'ZPPP_DarkBronze']),
+      );
+      hubGroup.add(kmgRoot);
+      loadedHqKmg = true;
+    } catch (err) {
+      console.warn('[AirportBuilder] Failed to load ZPPP_KMG_hq.glb, falling back to procedural terminal:', err);
+    }
+
+    if (!loadedHqKmg) {
+      const mat = new THREE.MeshStandardMaterial({ color: 0xd6b476, roughness: 0.45, metalness: 0.4 });
+      const hall = new THREE.Mesh(new THREE.BoxGeometry(380, 34, 240), mat);
+      hall.position.set(0, 17, 0);
+      hubGroup.add(hall);
+    }
+
+    this.group.add(hubGroup);
+    hubGroup.updateMatrixWorld(true);
+
+    // Place Tower View Camera directly inside the panoramic 99.5m Kunming Changshui Main ATC Tower cab!
+    const towerWorld = new THREE.Vector3(12, 89.5, -1125);
+    hubGroup.localToWorld(towerWorld);
+    this.towerViewPos.copy(towerWorld);
+  }
+
+  // =========================================================================
+  // 2.5 All Other Large Airports (ZUUU, ZWWW, ZBTJ, ZBSJ, ZBYN, ZSJN, ZSQD, ZSYT, ZULS, etc.)
   //     - Full manicured airfield grass turf base (NO satellite imagery inside airport perimeter!)
   //     - Full poured concrete parallel taxiways, 30° RETs, connectors & wide contact aprons
   //     - Modern arched glass terminal, annex concourse, boarding jet bridges, hangars & ATC tower
