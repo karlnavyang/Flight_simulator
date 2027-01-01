@@ -2794,6 +2794,27 @@ body.instruments-hidden #center-hud-canvas {
   align-items: stretch;
   gap: 4px;
 }
+.m-rwy-picker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.m-rwy-picker-row .menu-select {
+  flex: 1;
+  min-width: 0;
+}
+.m-rwy-dir-toggle {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.m-rwy-dir-toggle .choice-btn.xs {
+  padding: 5px 7px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
 .m-lbl {
   font-size: 11px;
   color: var(--text-dim);

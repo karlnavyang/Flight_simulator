@@ -952,9 +952,13 @@
               </div>
 
               <div class="menu-section ap-runway-bar">
-                <label class="sec-label" for="menu-runway-select">起降跑道选择</label>
+                <label class="sec-label" for="menu-runway-select">起降跑道与方向选择</label>
                 <div class="ap-runway-row">
                   <select id="menu-runway-select" class="menu-select"></select>
+                  <div class="m-rwy-dir-toggle">
+                    <button type="button" class="choice-btn xs active" id="menu-runway-end-le" data-menu-rwy-end="le">01 · 000°</button>
+                    <button type="button" class="choice-btn xs" id="menu-runway-end-he" data-menu-rwy-end="he">19 · 180°</button>
+                  </div>
                   <span id="ap-selected-meta" class="ap-runway-meta">海拔 35m · 40.08°N, 116.60°E</span>
                 </div>
               </div>
@@ -1057,9 +1061,29 @@
                   <span class="m-lbl">起飞机场</span>
                   <span id="mission-dep-label" class="m-val-ok">ZBAA 北京首都国际机场</span>
                 </div>
+                <div id="mission-dep-rwy-row" class="m-field m-field-col">
+                  <label class="m-lbl" for="mission-dep-rwy-select">起飞跑道与方向</label>
+                  <div class="m-rwy-picker-row">
+                    <select id="mission-dep-rwy-select" class="menu-select sm-select"></select>
+                    <div class="m-rwy-dir-toggle">
+                      <button type="button" class="choice-btn xs active" id="mission-dep-end-le" data-dep-end="le">01 · 000°</button>
+                      <button type="button" class="choice-btn xs" id="mission-dep-end-he" data-dep-end="he">19 · 180°</button>
+                    </div>
+                  </div>
+                </div>
                 <div id="mission-dest-row" class="m-field m-field-col">
                   <label class="m-lbl" for="mission-dest-select">目标机场（转场目的地）</label>
                   <select id="mission-dest-select" class="menu-select sm-select"></select>
+                </div>
+                <div id="mission-dest-rwy-row" class="m-field m-field-col" style="display: none;">
+                  <label class="m-lbl" for="mission-dest-rwy-select">降落跑道与方向</label>
+                  <div class="m-rwy-picker-row">
+                    <select id="mission-dest-rwy-select" class="menu-select sm-select"></select>
+                    <div class="m-rwy-dir-toggle">
+                      <button type="button" class="choice-btn xs active" id="mission-dest-end-le" data-dest-end="le">01 · 000°</button>
+                      <button type="button" class="choice-btn xs" id="mission-dest-end-he" data-dest-end="he">19 · 180°</button>
+                    </div>
+                  </div>
                 </div>
                 <div class="m-field m-field-col mission-approach-sec">
                   <span class="m-lbl">专业进近着陆场景 <small class="m-lbl-accent">（5 选 1）</small></span>

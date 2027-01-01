@@ -71,16 +71,18 @@ export class LandingGuidanceEngine {
     return this.runwayEnd;
   }
 
-  resetForScenario(scenario, approachType = 'final_ils') {
+  resetForScenario(scenario, approachType = 'final_ils', preferredEnd = 'le') {
+    const baseEnd = preferredEnd === 'he' ? 'he' : 'le';
     this.manualEndOverride = false;
     this.manualSideOverride = false;
-    this.runwayEnd = 'le';
+    this.runwayEnd = baseEnd;
     this.patternSide = 1; // Right Pattern by default
     this.approachType = approachType || 'final_ils';
+    this._lastRunwayKey = '';
 
-    // Circling to opposite runway end (强侧风/盘旋换端进近): lock guidance onto opposite HE end + Left Pattern!
+    // Circling to opposite runway end (强侧风/盘旋换端进近): lock guidance onto opposite end + Left Pattern!
     if ((scenario === 'approach' || scenario === 'mission') && this.approachType === 'crosswind_circling') {
-      this.runwayEnd = 'he';
+      this.runwayEnd = baseEnd === 'he' ? 'le' : 'he';
       this.manualEndOverride = true;
       this.patternSide = -1;
       this.manualSideOverride = true;
@@ -88,17 +90,19 @@ export class LandingGuidanceEngine {
   }
 
   /** Applies the 5-mode professional approach selection from a Flight Mission Plan. */
-  applyMissionApproachType(approachType = 'final_ils') {
+  applyMissionApproachType(approachType = 'final_ils', preferredEnd = 'le') {
+    const baseEnd = preferredEnd === 'he' ? 'he' : 'le';
     this.approachType = approachType || 'final_ils';
+    this._lastRunwayKey = '';
     if (this.approachType === 'crosswind_circling') {
-      this.runwayEnd = 'he';
+      this.runwayEnd = baseEnd === 'he' ? 'le' : 'he';
       this.manualEndOverride = true;
       this.patternSide = -1;
       this.manualSideOverride = true;
     } else {
       this.manualEndOverride = false;
       this.manualSideOverride = false;
-      this.runwayEnd = 'le';
+      this.runwayEnd = baseEnd;
       this.patternSide = 1;
     }
   }
@@ -112,10 +116,13 @@ export class LandingGuidanceEngine {
     activeRunwaysLocal,
     activeBaseElevM,
     runwayIndex = 0,
+    runwayEnd = 'le',
     flightPlanLocal = null,
     destRunwaysLocal = [],
     destAirport = null,
     destBaseElevM = null,
+    destRunwayIndex = 0,
+    destRunwayEnd = 'le',
     stopoverAirportsLocal = [],
     playerPos = null,
   }) {
@@ -123,6 +130,7 @@ export class LandingGuidanceEngine {
     let rwyList = activeRunwaysLocal;
     let elevM = activeBaseElevM ?? 35;
     let idx = clamp(runwayIndex || 0, 0, Math.max(0, (rwyList?.length || 1) - 1));
+    let defaultEnd = runwayEnd === 'he' ? 'he' : 'le';
 
     // If active leg is an uncompleted intermediate refueling stop, steer guidance onto that stopover airport first
     const activeLeg = flightPlanLocal?.legs?.[flightPlanLocal.activeLegIndex || 0];
@@ -143,6 +151,7 @@ export class LandingGuidanceEngine {
           rwyList = match.runwaysLocal;
           elevM = match.elevM ?? activeBaseElevM ?? 35;
           idx = 0;
+          defaultEnd = 'le';
           switchedToStopover = true;
         }
       }
@@ -157,7 +166,12 @@ export class LandingGuidanceEngine {
       destRunwaysLocal.length > 0 &&
       playerPos
     ) {
-      const destRwy = destRunwaysLocal[0];
+      const plannedDestIdx = clamp(
+        flightPlanLocal.destRunwayIndex ?? destRunwayIndex ?? 0,
+        0,
+        destRunwaysLocal.length - 1,
+      );
+      const destRwy = destRunwaysLocal[plannedDestIdx] || destRunwaysLocal[0];
       const depRwy = activeRunwaysLocal?.[idx];
       const distDest = Math.hypot(destRwy.centerX - playerPos.x, destRwy.centerZ - playerPos.z);
       const distDep = depRwy
@@ -167,16 +181,21 @@ export class LandingGuidanceEngine {
         airport = destAirport;
         rwyList = destRunwaysLocal;
         elevM = destBaseElevM ?? activeBaseElevM ?? 35;
-        idx = 0;
+        idx = plannedDestIdx;
+        defaultEnd = (flightPlanLocal.destRunwayEnd ?? destRunwayEnd) === 'he' ? 'he' : 'le';
       }
     }
 
     if (!rwyList || rwyList.length === 0) return null;
     const raw = rwyList[idx] || rwyList[0];
-    const rwyKey = `${airport?.icao || 'APT'}_${raw.id}_${idx}`;
+    const effectiveDefaultEnd =
+      this.approachType === 'crosswind_circling'
+        ? (defaultEnd === 'he' ? 'le' : 'he')
+        : defaultEnd;
+    const rwyKey = `${airport?.icao || 'APT'}_${raw.id}_${idx}_${effectiveDefaultEnd}`;
     if (rwyKey !== this._lastRunwayKey) {
       this._lastRunwayKey = rwyKey;
-      if (!this.manualEndOverride) this.runwayEnd = 'le';
+      if (!this.manualEndOverride) this.runwayEnd = effectiveDefaultEnd;
     }
 
     const useHe = this.runwayEnd === 'he';
@@ -571,10 +590,13 @@ export class LandingGuidanceEngine {
     activeRunwaysLocal,
     activeBaseElevM,
     runwayIndex,
+    runwayEnd = 'le',
     flightPlanLocal,
     destRunwaysLocal,
     destAirport,
     destBaseElevM,
+    destRunwayIndex = 0,
+    destRunwayEnd = 'le',
     stopoverAirportsLocal = [],
   }) {
     const rwy = this.resolveTargetRunway({
@@ -582,10 +604,13 @@ export class LandingGuidanceEngine {
       activeRunwaysLocal,
       activeBaseElevM,
       runwayIndex,
+      runwayEnd,
       flightPlanLocal,
       destRunwaysLocal,
       destAirport,
       destBaseElevM,
+      destRunwayIndex,
+      destRunwayEnd,
       stopoverAirportsLocal,
       playerPos: physics?.position,
     });

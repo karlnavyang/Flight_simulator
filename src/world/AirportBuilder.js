@@ -24,6 +24,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { createRunwayCanvasTexture, createRunwayPbrCanvases } from '../../environment/runwayTextureGenerator.js';
 import { DEG2RAD } from './geo.js';
 import { buildNearRunwayProps, updateNearRunwayProps } from './AirportPropsBuilder.js';
+import { buildParkedAircraftAtGates, getFlagshipHubGates } from './ParkedAircraftBuilder.js';
 
 /**
  * Returns local-XZ rectangular exclusion / terrain-flattening zones for the active
@@ -1046,14 +1047,14 @@ export class AirportBuilder {
       this.group.remove(child);
       child.traverse((obj) => {
         if (obj.isInstancedMesh) obj.dispose();
-        if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+        if (obj.geometry && !obj.geometry.userData?.sharedCached && !disposedGeos.has(obj.geometry)) {
           disposedGeos.add(obj.geometry);
           obj.geometry.dispose();
         }
         if (obj.material) {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
           mats.forEach((m) => {
-            if (disposedMats.has(m)) return;
+            if (m.userData?.sharedCached || disposedMats.has(m)) return;
             disposedMats.add(m);
             if (m.map && !sharedTexSet.has(m.map)) m.map.dispose();
             if (m.normalMap && !sharedTexSet.has(m.normalMap)) m.normalMap.dispose();
@@ -1607,10 +1608,11 @@ export class AirportBuilder {
     return { cabY: heightM + cabH * 0.6 + 1.5, cabR: cabRTop };
   }
 
-  /** Helper: builds rows of 3D boarding jet bridges along a concourse wall. */
+  /** Helper: builds rows of 3D boarding jet bridges along a concourse wall and returns gate descriptors. */
   _addJetBridges(parent, count, xEdge, zStart, zEnd, dirXSign = 1, mat) {
     const bridgeGeo = new THREE.BoxGeometry(24, 4.2, 4.4);
     const headGeo = new THREE.BoxGeometry(6, 4.6, 6.2);
+    const gates = [];
     for (let i = 0; i < count; i++) {
       const t = count === 1 ? 0.5 : i / (count - 1);
       const z = zStart + (zEnd - zStart) * t;
@@ -1620,7 +1622,21 @@ export class AirportBuilder {
       const h = new THREE.Mesh(headGeo, mat);
       h.position.set(xEdge + dirXSign * 24, 5.2, z);
       parent.add(h);
+      gates.push({ x: xEdge, z, dx: dirXSign, dz: 0, jbLen: 27, wideOk: false });
     }
+    return gates;
+  }
+
+  /** Helper: populates lightweight GPU-instanced low-poly parked airline aircraft at terminal jet bridges. */
+  _populateParkedAircraft(parentGroup, gates, icao, opts = {}) {
+    if (!gates || gates.length === 0) return 0;
+    return buildParkedAircraftAtGates(parentGroup, gates, {
+      icao,
+      apronY: 0.22,
+      nightWindowMats: this.nightWindowMats,
+      reflectiveMats: this.reflectiveMats,
+      ...opts,
+    });
   }
 
   /** Helper: builds a world-space dual-scale poured cement concrete material (zero tiling/mosaic from air!). */
@@ -2126,6 +2142,7 @@ export class AirportBuilder {
       addDragonHall(0, -900, 120, 560, 26);
     }
 
+    this._populateParkedAircraft(t3Group, getFlagshipHubGates('ZBAA'), 'ZBAA', { wideRatio: 0.42, maxAircraft: 52 });
     this.group.add(t3Group);
 
     // --- B. Terminal 1 & Terminal 2 Complex (between 18R/36L and 18L/36R, sits on ZBAA concrete apron) ---
@@ -2148,8 +2165,11 @@ export class AirportBuilder {
     addT2Block(40, 0, 52, 520, 22);
     addT2Block(-90, 0, 52, 460, 22);
     addT2Block(-25, 0, 140, 110, 24);
-    this._addJetBridges(t12Group, 6, 66, -220, 220, 1, bridgeMat);
-    this._addJetBridges(t12Group, 5, -116, -190, 190, -1, bridgeMat);
+    const t12Gates = [
+      ...this._addJetBridges(t12Group, 6, 66, -220, 220, 1, bridgeMat),
+      ...this._addJetBridges(t12Group, 5, -116, -190, 190, -1, bridgeMat),
+    ];
+    this._populateParkedAircraft(t12Group, t12Gates, 'ZBAA', { occupancy: 0.65, wideRatio: 0.25, maxAircraft: 10 });
     addT2Block(-420, 20, 130, 190, 18);
     addT2Block(-420, -110, 240, 48, 16);
 
@@ -2415,6 +2435,7 @@ export class AirportBuilder {
       hubGroup.add(coreDome);
     }
 
+    this._populateParkedAircraft(hubGroup, getFlagshipHubGates('ZBAD'), 'ZBAD', { wideRatio: 0.40, maxAircraft: 52 });
     this.group.add(hubGroup);
 
     // ZBAD 70.3m Sculpted West ATC Tower
@@ -2577,6 +2598,7 @@ export class AirportBuilder {
       hubGroup.add(fallbackRoof);
     }
 
+    this._populateParkedAircraft(hubGroup, getFlagshipHubGates('OMDB'), 'OMDB', { wideRatio: 0.72, maxAircraft: 56 });
     this.group.add(hubGroup);
     hubGroup.updateMatrixWorld(true);
 
@@ -2757,6 +2779,7 @@ export class AirportBuilder {
       hubGroup.add(fallbackRoof);
     }
 
+    this._populateParkedAircraft(hubGroup, getFlagshipHubGates('VHHH'), 'VHHH', { wideRatio: 0.48, maxAircraft: 56 });
     this.group.add(hubGroup);
     hubGroup.updateMatrixWorld(true);
 
@@ -2910,6 +2933,7 @@ export class AirportBuilder {
       }
     }
 
+    this._populateParkedAircraft(hubGroup, getFlagshipHubGates('ZUTF'), 'ZUTF', { wideRatio: 0.36, maxAircraft: 54 });
     this.group.add(hubGroup);
     hubGroup.updateMatrixWorld(true);
 
@@ -3032,7 +3056,8 @@ export class AirportBuilder {
       hubGroup.add(roof);
     };
 
-    const addGateRow = (xEdge, zStart, zEnd, count, dirX) => {
+    const rjttGates = [];
+    const addGateRow = (xEdge, zStart, zEnd, count, dirX, wideOk = false) => {
       for (let i = 0; i < count; i++) {
         const z = zStart + ((i + 0.5) / count) * (zEnd - zStart);
         const bridge = new THREE.Mesh(new THREE.BoxGeometry(32, 3.2, 3.6), jbMat);
@@ -3041,6 +3066,7 @@ export class AirportBuilder {
         const cab = new THREE.Mesh(new THREE.BoxGeometry(5.0, 3.8, 4.4), darkRoofMat);
         cab.position.set(xEdge + dirX * 32, 5.4, z);
         hubGroup.add(cab);
+        rjttGates.push({ x: xEdge, z, dx: dirX, dz: 0, jbLen: 34, wideOk });
       }
     };
 
@@ -3083,6 +3109,7 @@ export class AirportBuilder {
     radome.position.set(tx, 112.5, tz);
     hubGroup.add(radome);
 
+    this._populateParkedAircraft(hubGroup, rjttGates, 'RJTT', { occupancy: 0.68, wideRatio: 0.45, maxAircraft: 34 });
     this.group.add(hubGroup);
     hubGroup.updateMatrixWorld(true);
 
@@ -3226,6 +3253,7 @@ export class AirportBuilder {
       hubGroup.add(dome);
     }
 
+    this._populateParkedAircraft(hubGroup, getFlagshipHubGates('WSSS'), 'WSSS', { wideRatio: 0.52, maxAircraft: 56 });
     this.group.add(hubGroup);
     hubGroup.updateMatrixWorld(true);
 
@@ -3352,7 +3380,11 @@ export class AirportBuilder {
     hubGroup.add(newFascia);
 
     // 6 Boarding Aerobridges extending east (+X) from New Terminal onto Main West Apron
-    this._addJetBridges(hubGroup, 6, -234, 520, 950, +1, jbMat);
+    const vrmmGates = this._addJetBridges(hubGroup, 6, -234, 520, 950, +1, jbMat);
+    vrmmGates.forEach((g) => {
+      g.wideOk = true;
+    });
+    this._populateParkedAircraft(hubGroup, vrmmGates, 'VRMM', { occupancy: 0.72, wideRatio: 0.65, maxAircraft: 6 });
 
     // 2. Existing International & Domestic Terminals + Lagoon Ferry Arrival Pier (X = -258, Z = +110..+410)
     const oldTerm = new THREE.Mesh(new THREE.BoxGeometry(66, 15, 295), glassMat);
@@ -3790,6 +3822,7 @@ export class AirportBuilder {
       hubGroup.add(hall);
     }
 
+    this._populateParkedAircraft(hubGroup, getFlagshipHubGates('RJBB'), 'RJBB', { wideRatio: 0.42, maxAircraft: 36 });
     this.group.add(hubGroup);
     hubGroup.updateMatrixWorld(true);
 
@@ -3913,6 +3946,7 @@ export class AirportBuilder {
       hubGroup.add(body);
     }
 
+    this._populateParkedAircraft(hubGroup, getFlagshipHubGates('ZGSZ'), 'ZGSZ', { wideRatio: 0.34, maxAircraft: 56 });
     this.group.add(hubGroup);
     hubGroup.updateMatrixWorld(true);
 
@@ -4051,6 +4085,7 @@ export class AirportBuilder {
       hubGroup.add(cyl);
     }
 
+    this._populateParkedAircraft(hubGroup, getFlagshipHubGates('LFPG'), 'LFPG', { wideRatio: 0.46, maxAircraft: 58 });
     this.group.add(hubGroup);
     hubGroup.updateMatrixWorld(true);
 
@@ -4162,6 +4197,7 @@ export class AirportBuilder {
       hubGroup.add(hall);
     }
 
+    this._populateParkedAircraft(hubGroup, getFlagshipHubGates('ZPPP'), 'ZPPP', { wideRatio: 0.32, maxAircraft: 56 });
     this.group.add(hubGroup);
     hubGroup.updateMatrixWorld(true);
 
@@ -4360,7 +4396,7 @@ export class AirportBuilder {
     airGroup.add(fascia);
 
     // Boarding jet bridges facing the primary runway (-sgn side of terminal)
-    this._addJetBridges(airGroup, 10, termX - sgn * (termWid * 0.5), -termLen * 0.43, termLen * 0.43, -sgn, bridgeMat);
+    const largeGates = this._addJetBridges(airGroup, 10, termX - sgn * (termWid * 0.5), -termLen * 0.43, termLen * 0.43, -sgn, bridgeMat);
 
     // Secondary T1 annex concourse + jet bridges
     const annexZ = 395;
@@ -4371,7 +4407,8 @@ export class AirportBuilder {
     const annexRoof = new THREE.Mesh(new THREE.BoxGeometry(76, 2.8, 224), roofMat);
     annexRoof.position.set(termX + sgn * 2, 20.4, annexZ);
     airGroup.add(annexRoof);
-    this._addJetBridges(airGroup, 4, termX + sgn * 4 - sgn * 31, annexZ - 82, annexZ + 82, -sgn, bridgeMat);
+    largeGates.push(...this._addJetBridges(airGroup, 4, termX + sgn * 4 - sgn * 31, annexZ - 82, annexZ + 82, -sgn, bridgeMat));
+    this._populateParkedAircraft(airGroup, largeGates, airport.icao, { occupancy: 0.65, wideRatio: 0.28, maxAircraft: 12 });
 
     // Maintenance hangar flanking north end of apron
     const hangarMat = new THREE.MeshStandardMaterial({
@@ -4478,7 +4515,7 @@ export class AirportBuilder {
 
     // Boarding jet bridges facing runway (-X side of terminal)
     const gateCount = isLarge ? 9 : isVip ? 2 : 5;
-    this._addJetBridges(facGroup, gateCount, 62 - termWid * 0.5, -termLen * 0.42, termLen * 0.42, -1, bridgeMat);
+    const regGates = this._addJetBridges(facGroup, gateCount, 62 - termWid * 0.5, -termLen * 0.42, termLen * 0.42, -1, bridgeMat);
 
     // Secondary T1 annex for large regional hubs (like Shijiazhuang Zhengding T1 + T2)
     if (isLarge) {
@@ -4489,8 +4526,13 @@ export class AirportBuilder {
       const annexRoof = new THREE.Mesh(new THREE.BoxGeometry(72, 2.8, 206), roofMat);
       annexRoof.position.set(62, 19.4, 365);
       facGroup.add(annexRoof);
-      this._addJetBridges(facGroup, 3, 35, 290, 440, -1, bridgeMat);
+      regGates.push(...this._addJetBridges(facGroup, 3, 35, 290, 440, -1, bridgeMat));
     }
+    this._populateParkedAircraft(facGroup, regGates, airport.icao, {
+      occupancy: 0.62,
+      wideRatio: isLarge ? 0.18 : 0.0,
+      maxAircraft: isLarge ? 10 : 4,
+    });
 
     // Corrugated steel hangars flanking the apron
     const hangarMat = new THREE.MeshStandardMaterial({

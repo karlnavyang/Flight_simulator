@@ -128,6 +128,7 @@ export class MenuUI {
       emergencyType: 'engine_failure',
       airportIcao: 'ZBAA',
       runwayIndex: 0,
+      runwayEnd: 'le',
       aircraftId: 'B787',
       liveryId: 'american',
       useNoLogo: false,
@@ -152,6 +153,8 @@ export class MenuUI {
     this.elOverlay = document.getElementById('esc-menu-overlay');
     this.elAirportList = document.getElementById('menu-airport-list');
     this.elRunwaySelect = document.getElementById('menu-runway-select');
+    this.elRunwayEndLe = document.getElementById('menu-runway-end-le');
+    this.elRunwayEndHe = document.getElementById('menu-runway-end-he');
     this.elHangarGrid = document.getElementById('menu-hangar-grid');
     this.elLiverySection = document.getElementById('menu-livery-section');
     this.elLiveryGrid = document.getElementById('menu-livery-grid');
@@ -282,7 +285,10 @@ export class MenuUI {
     const ap = this._getSelectedAirport();
     if (this.elDispAirport && ap) {
       const rwy = ap.runways?.[this.state.runwayIndex] || ap.runways?.[0];
-      const rwyTxt = rwy ? ` · 跑道 ${rwy.leIdent}/${rwy.heIdent}` : '';
+      const useHe = this.state.runwayEnd === 'he';
+      const activeIdent = rwy ? (useHe ? rwy.heIdent : rwy.leIdent) : '';
+      const activeHdg = rwy ? Math.round(useHe ? rwy.reverseHeadingDeg : rwy.headingDeg) : 0;
+      const rwyTxt = rwy ? ` · 跑道 ${activeIdent} (${String(activeHdg).padStart(3, '0')}°)` : '';
       this.elDispAirport.textContent = `${ap.icao} ${ap.cnName}${rwyTxt}`;
     }
 
@@ -448,10 +454,23 @@ export class MenuUI {
       });
     });
 
-    // Runway select
+    // Runway select & direction buttons
     this.elRunwaySelect?.addEventListener('change', (e) => {
       this.state.runwayIndex = Number(e.target.value) || 0;
+      this.state.runwayEnd = 'le';
+      this._renderRunwayDirectionButtons();
       this.updateDispatchSummary();
+      this.callbacks.onRunwayChange?.(this.state.runwayIndex, this.state.runwayEnd);
+    });
+    [this.elRunwayEndLe, this.elRunwayEndHe].forEach((btn) => {
+      btn?.addEventListener('click', () => {
+        const end = btn.dataset.menuRwyEnd === 'he' ? 'he' : 'le';
+        if (this.state.runwayEnd === end) return;
+        this.state.runwayEnd = end;
+        this._renderRunwayDirectionButtons();
+        this.updateDispatchSummary();
+        this.callbacks.onRunwayChange?.(this.state.runwayIndex, this.state.runwayEnd);
+      });
     });
 
     // Livery toggle (Standard vs No-Logo) synced across Page 1 & Page 2
@@ -572,11 +591,25 @@ export class MenuUI {
   _selectAirport(ap) {
     this.state.airportIcao = ap.icao;
     this.state.runwayIndex = 0;
+    this.state.runwayEnd = 'le';
     this._renderSelectedSummary();
     this._renderRunwayOptions();
     this._renderAirportBrowser();
     this.updateDispatchSummary();
     this.callbacks.onAirportPreview?.(ap);
+  }
+
+  /** Syncs departure runway & direction when changed inside the Flight Mission Planner tab. */
+  syncDepartureRunway(runwayIndex = 0, runwayEnd = 'le') {
+    const ap = this._getSelectedAirport();
+    const maxIdx = Math.max(0, (ap?.runways?.length || 1) - 1);
+    this.state.runwayIndex = Math.max(0, Math.min(maxIdx, Number(runwayIndex) || 0));
+    this.state.runwayEnd = runwayEnd === 'he' ? 'he' : 'le';
+    if (this.elRunwaySelect) {
+      this.elRunwaySelect.value = String(this.state.runwayIndex);
+    }
+    this._renderRunwayDirectionButtons();
+    this.updateDispatchSummary();
   }
 
   _renderSelectedSummary() {
@@ -1129,10 +1162,29 @@ export class MenuUI {
     ap.runways.forEach((r, idx) => {
       const opt = document.createElement('option');
       opt.value = String(idx);
-      opt.textContent = `跑道 ${r.leIdent} / ${r.heIdent} (航向 ${String(Math.round(r.headingDeg)).padStart(3, '0')}° · 长 ${Math.round(r.lengthM)}m)`;
+      opt.textContent = `跑道 ${r.leIdent}/${r.heIdent} (长 ${Math.round(r.lengthM)}m)`;
       this.elRunwaySelect.appendChild(opt);
     });
+    const maxIdx = Math.max(0, ap.runways.length - 1);
+    this.state.runwayIndex = Math.max(0, Math.min(maxIdx, this.state.runwayIndex || 0));
     this.elRunwaySelect.value = String(this.state.runwayIndex);
+    this._renderRunwayDirectionButtons();
+  }
+
+  _renderRunwayDirectionButtons() {
+    const ap = this._getSelectedAirport();
+    const r = ap?.runways?.[this.state.runwayIndex] || ap?.runways?.[0];
+    if (!r) return;
+    const leHdg = String(Math.round(r.headingDeg)).padStart(3, '0');
+    const heHdg = String(Math.round(r.reverseHeadingDeg)).padStart(3, '0');
+    if (this.elRunwayEndLe) {
+      this.elRunwayEndLe.textContent = `${r.leIdent} · ${leHdg}°`;
+      this.elRunwayEndLe.classList.toggle('active', this.state.runwayEnd !== 'he');
+    }
+    if (this.elRunwayEndHe) {
+      this.elRunwayEndHe.textContent = `${r.heIdent} · ${heHdg}°`;
+      this.elRunwayEndHe.classList.toggle('active', this.state.runwayEnd === 'he');
+    }
   }
 
   _syncButtonSelections() {

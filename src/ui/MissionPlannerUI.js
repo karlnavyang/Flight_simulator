@@ -107,6 +107,10 @@ export class MissionPlannerUI {
     // Flight plan state (empty by default on initial load)
     this.mode = 'transfer'; // 'transfer' | 'free'
     this.destIcao = '';
+    this.depRunwayIndex = 0;
+    this.depRunwayEnd = 'le'; // 'le' | 'he'
+    this.destRunwayIndex = 0;
+    this.destRunwayEnd = 'le'; // 'le' | 'he'
     this.approachType = 'final_ils'; // One of the 5 professional approach modes
     this.waypoints = []; // [{ id, name, lat, lon, isAirport?, icao? }]
     this._wptSeq = 1;
@@ -153,6 +157,14 @@ export class MissionPlannerUI {
     this.elDestRow = document.getElementById('mission-dest-row');
     this.elDestSelect = document.getElementById('mission-dest-select');
     this.elDepLabel = document.getElementById('mission-dep-label');
+    this.elDepRwyRow = document.getElementById('mission-dep-rwy-row');
+    this.elDepRwySelect = document.getElementById('mission-dep-rwy-select');
+    this.elDepEndLe = document.getElementById('mission-dep-end-le');
+    this.elDepEndHe = document.getElementById('mission-dep-end-he');
+    this.elDestRwyRow = document.getElementById('mission-dest-rwy-row');
+    this.elDestRwySelect = document.getElementById('mission-dest-rwy-select');
+    this.elDestEndLe = document.getElementById('mission-dest-end-le');
+    this.elDestEndHe = document.getElementById('mission-dest-end-he');
     this.elWaypointList = document.getElementById('mission-wpt-list');
     this.elSummaryDist = document.getElementById('mission-total-dist');
     this.elSummaryEte = document.getElementById('mission-total-ete');
@@ -221,7 +233,9 @@ export class MissionPlannerUI {
         : '';
     if (this.mode === 'transfer' && plan.destination) {
       const depCode = this.departureAirport?.icao || '---';
-      return `转场 ${depCode}→${plan.destination.icao}${wptTxt}${refuelTxt} · ${appShort}`;
+      const depRwyTag = plan.depRunwayIdent ? `(${plan.depRunwayIdent})` : '';
+      const destRwyTag = plan.destRunwayIdent ? `(${plan.destRunwayIdent})` : '';
+      return `转场 ${depCode}${depRwyTag}→${plan.destination.icao}${destRwyTag}${wptTxt}${refuelTxt} · ${appShort}`;
     }
     return `自由航线${wptTxt}${refuelTxt} · ${appShort}`;
   }
@@ -321,6 +335,8 @@ export class MissionPlannerUI {
       if (this.elDestSelect) this.elDestSelect.value = '';
     }
     if (airportChanged) {
+      this.depRunwayIndex = 0;
+      this.depRunwayEnd = 'le';
       this.centerLat = airport.lat;
       this.centerLon = airport.lon;
       if (this.zoom < 7.0 || this.zoom > 11.0) {
@@ -330,6 +346,15 @@ export class MissionPlannerUI {
     }
     this._syncUi();
     this.render();
+  }
+
+  /** Two-way sync of departure runway & direction from the Airport selection tab. */
+  setDepartureRunway(runwayIndex = 0, runwayEnd = 'le') {
+    const maxIdx = Math.max(0, (this.departureAirport?.runways?.length || 1) - 1);
+    this.depRunwayIndex = clamp(Number(runwayIndex) || 0, 0, maxIdx);
+    this.depRunwayEnd = runwayEnd === 'he' ? 'he' : 'le';
+    this._syncRunwayControls();
+    this.callbacks.onMissionChange?.(this.getMissionSummaryText());
   }
 
   updatePlayerPosition(lat, lon, headingDeg) {
@@ -352,6 +377,14 @@ export class MissionPlannerUI {
     this.mode = plan.mode === 'free' ? 'free' : 'transfer';
     this.destIcao = plan.destination?.icao || '';
     if (this.elDestSelect) this.elDestSelect.value = this.destIcao;
+    if (plan.depRunwayIndex != null) {
+      this.depRunwayIndex = Number(plan.depRunwayIndex) || 0;
+    }
+    if (plan.depRunwayEnd === 'le' || plan.depRunwayEnd === 'he') {
+      this.depRunwayEnd = plan.depRunwayEnd;
+    }
+    this.destRunwayIndex = Number(plan.destRunwayIndex) || 0;
+    this.destRunwayEnd = plan.destRunwayEnd === 'he' ? 'he' : 'le';
     if (plan.approachType && MISSION_APPROACH_MODES[plan.approachType]) {
       this.approachType = plan.approachType;
     }
@@ -445,17 +478,32 @@ export class MissionPlannerUI {
         phase: pn?.phase || null,
       });
     });
+    const depRwys = this.departureAirport?.runways || [];
+    const safeDepIdx = clamp(this.depRunwayIndex || 0, 0, Math.max(0, depRwys.length - 1));
+    const depRwy = depRwys[safeDepIdx] || null;
+    const depEnd = this.depRunwayEnd === 'he' ? 'he' : 'le';
+    const depRunwayIdent = depRwy ? (depEnd === 'he' ? depRwy.heIdent : depRwy.leIdent) : null;
+
+    const destRwys = destAirport?.runways || [];
+    const safeDestIdx = clamp(this.destRunwayIndex || 0, 0, Math.max(0, destRwys.length - 1));
+    const destRwy = destRwys[safeDestIdx] || null;
+    const destEnd = this.destRunwayEnd === 'he' ? 'he' : 'le';
+    const destRunwayIdent = destRwy ? (destEnd === 'he' ? destRwy.heIdent : destRwy.leIdent) : null;
+
     if (destAirport) {
       const pnDest = plannedNodes[legs.length + 1];
       legs.push({
         id: `DEST_${destAirport.icao}`,
-        name: `${destAirport.icao} ${destAirport.cnName}`,
+        name: `${destAirport.icao} ${destAirport.cnName}${destRunwayIdent ? ` (RWY ${destRunwayIdent})` : ''}`,
         shortName: destAirport.icao,
         lat: destAirport.lat,
         lon: destAirport.lon,
         isAirport: true,
         isDestination: true,
         icao: destAirport.icao,
+        runwayIndex: safeDestIdx,
+        runwayEnd: destEnd,
+        runwayIdent: destRunwayIdent,
         targetAltFt: pnDest?.plannedAltFt ?? null,
         plannedSpeedKt: pnDest?.plannedSpeedKt ?? null,
         plannedMach: pnDest?.plannedMach ?? null,
@@ -478,6 +526,12 @@ export class MissionPlannerUI {
       approachMeta,
       departure: this.departureAirport,
       destination: destAirport,
+      depRunwayIndex: safeDepIdx,
+      depRunwayEnd: depEnd,
+      depRunwayIdent,
+      destRunwayIndex: safeDestIdx,
+      destRunwayEnd: destEnd,
+      destRunwayIdent,
       waypoints: this.waypoints.map((w) => ({ ...w, isRefuelStop: Boolean(w.isRefuelStop) })),
       legs,
       autoProfile: this.autoProfile || null,
@@ -579,10 +633,61 @@ export class MissionPlannerUI {
 
     // Destination airport dropdown
     this.elDestSelect?.addEventListener('change', (e) => {
-      this.destIcao = e.target.value;
+      const nextDest = e.target.value;
+      if (nextDest !== this.destIcao) {
+        this.destIcao = nextDest;
+        this.destRunwayIndex = 0;
+        this.destRunwayEnd = 'le';
+      }
       this.hasPendingChanges = true;
       this._syncUi();
       this.render();
+    });
+
+    // Departure runway & direction controls (two-way synced with main Airport tab)
+    this.elDepRwySelect?.addEventListener('change', (e) => {
+      this.depRunwayIndex = Number(e.target.value) || 0;
+      this.depRunwayEnd = 'le';
+      this.hasPendingChanges = true;
+      this._syncRunwayControls();
+      this.callbacks.onDepRunwayChange?.(this.depRunwayIndex, this.depRunwayEnd);
+      this.callbacks.onMissionChange?.(this.getMissionSummaryText());
+      this.render();
+    });
+    [this.elDepEndLe, this.elDepEndHe].forEach((btn) => {
+      btn?.addEventListener('click', () => {
+        const end = btn.dataset.depEnd === 'he' ? 'he' : 'le';
+        if (this.depRunwayEnd === end) return;
+        this.depRunwayEnd = end;
+        this.hasPendingChanges = true;
+        this._syncRunwayControls();
+        this.callbacks.onDepRunwayChange?.(this.depRunwayIndex, this.depRunwayEnd);
+        this.callbacks.onMissionChange?.(this.getMissionSummaryText());
+        this.render();
+      });
+    });
+
+    // Destination runway & direction controls
+    this.elDestRwySelect?.addEventListener('change', (e) => {
+      this.destRunwayIndex = Number(e.target.value) || 0;
+      this.destRunwayEnd = 'le';
+      this.hasPendingChanges = true;
+      this._syncRunwayControls();
+      this._renderWaypointRowsOnly();
+      this.callbacks.onMissionChange?.(this.getMissionSummaryText());
+      this.render();
+    });
+    [this.elDestEndLe, this.elDestEndHe].forEach((btn) => {
+      btn?.addEventListener('click', () => {
+        const end = btn.dataset.destEnd === 'he' ? 'he' : 'le';
+        if (this.destRunwayEnd === end) return;
+        this.destRunwayEnd = end;
+        this.hasPendingChanges = true;
+        this._syncRunwayControls();
+        this._renderWaypointRowsOnly();
+        this.callbacks.onMissionChange?.(this.getMissionSummaryText());
+        this.render();
+      });
     });
 
     // 5 Professional Approach & Landing Mode selector
@@ -771,6 +876,10 @@ export class MissionPlannerUI {
         }
         if (this.mode === 'transfer') {
           if (hitAp.icao !== this.departureAirport?.icao) {
+            if (hitAp.icao !== this.destIcao) {
+              this.destRunwayIndex = 0;
+              this.destRunwayEnd = 'le';
+            }
             this.destIcao = hitAp.icao;
             this.hasPendingChanges = true;
             if (this.elDestSelect) this.elDestSelect.value = this.destIcao;
@@ -1060,6 +1169,7 @@ export class MissionPlannerUI {
     if (this.elDepLabel && this.departureAirport) {
       this.elDepLabel.textContent = `${this.departureAirport.icao} ${this.departureAirport.cnName}`;
     }
+    this._syncRunwayControls();
     if (this.elHintBar) {
       this.elHintBar.textContent =
         this.mode === 'transfer'
@@ -1071,6 +1181,77 @@ export class MissionPlannerUI {
     this._renderWaypointRowsOnly();
     this._scheduleProfileUpdate(false);
     this.callbacks.onMissionChange?.(this.getMissionSummaryText());
+  }
+
+  _populateSingleRunwayControl(airport, rwyIdx, rwyEnd, elRow, elSelect, elBtnLe, elBtnHe) {
+    const rwys = airport?.runways || [];
+    if (elRow) {
+      elRow.style.display = rwys.length > 0 ? 'flex' : 'none';
+    }
+    if (rwys.length === 0) return { idx: 0, end: 'le' };
+
+    const safeIdx = clamp(Number(rwyIdx) || 0, 0, rwys.length - 1);
+    const safeEnd = rwyEnd === 'he' ? 'he' : 'le';
+
+    if (elSelect) {
+      const sig = `${airport.icao}:${rwys.map((r) => `${r.leIdent}/${r.heIdent}`).join(',')}`;
+      if (elSelect.dataset.sig !== sig) {
+        elSelect.innerHTML = '';
+        rwys.forEach((r, idx) => {
+          const opt = document.createElement('option');
+          opt.value = String(idx);
+          opt.textContent = `跑道 ${r.leIdent}/${r.heIdent} (${Math.round(r.lengthM)}m)`;
+          elSelect.appendChild(opt);
+        });
+        elSelect.dataset.sig = sig;
+      }
+      elSelect.value = String(safeIdx);
+    }
+
+    const r = rwys[safeIdx] || rwys[0];
+    if (r) {
+      const leHdg = String(Math.round(r.headingDeg)).padStart(3, '0');
+      const heHdg = String(Math.round(r.reverseHeadingDeg)).padStart(3, '0');
+      if (elBtnLe) {
+        elBtnLe.textContent = `${r.leIdent} · ${leHdg}°`;
+        elBtnLe.classList.toggle('active', safeEnd !== 'he');
+      }
+      if (elBtnHe) {
+        elBtnHe.textContent = `${r.heIdent} · ${heHdg}°`;
+        elBtnHe.classList.toggle('active', safeEnd === 'he');
+      }
+    }
+    return { idx: safeIdx, end: safeEnd };
+  }
+
+  _syncRunwayControls() {
+    const depRes = this._populateSingleRunwayControl(
+      this.departureAirport,
+      this.depRunwayIndex,
+      this.depRunwayEnd,
+      this.elDepRwyRow,
+      this.elDepRwySelect,
+      this.elDepEndLe,
+      this.elDepEndHe,
+    );
+    this.depRunwayIndex = depRes.idx;
+    this.depRunwayEnd = depRes.end;
+
+    const destAp =
+      this.mode === 'transfer' && this.destIcao
+        ? this.airports.find((a) => a.icao === this.destIcao) || null
+        : null;
+    const destRes = this._populateSingleRunwayControl(
+      destAp,
+      this.destRunwayIndex,
+      this.destRunwayEnd,
+      this.elDestRwyRow,
+      this.elDestRwySelect,
+      this.elDestEndLe,
+      this.elDestEndHe,
+    );
+    this.destRunwayIndex = destRes.idx;
+    this.destRunwayEnd = destRes.end;
   }
 
   /** Validates range feasibility when fuel simulation is ON; pulses warning alert if blocked. */

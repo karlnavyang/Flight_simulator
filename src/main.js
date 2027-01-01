@@ -69,6 +69,9 @@ class FlightSimulatorApp {
       emergencyType: 'engine_failure',
       airportIcao: 'ZBAA',
       runwayIndex: 0,
+      runwayEnd: 'le',
+      destRunwayIndex: 0,
+      destRunwayEnd: 'le',
       aircraftId: 'B787',
       liveryId: 'american',
       useNoLogo: false,
@@ -337,6 +340,9 @@ class FlightSimulatorApp {
           this.missionPlanner?.updatePlayerPosition(ap.lat, ap.lon, ap.runways?.[0]?.headingDeg || 0);
         }
       },
+      onRunwayChange: (runwayIndex, runwayEnd) => {
+        this.missionPlanner?.setDepartureRunway(runwayIndex, runwayEnd);
+      },
       onApproachTypePreview: (approachType) => {
         this.missionPlanner?.setApproachType(approachType);
       },
@@ -363,6 +369,14 @@ class FlightSimulatorApp {
           this.missionPlanner.markApplied();
           if (nextPlan?.approachType) {
             newState.approachType = nextPlan.approachType;
+          }
+          if (nextPlan?.depRunwayIndex != null) {
+            newState.runwayIndex = nextPlan.depRunwayIndex;
+            newState.runwayEnd = nextPlan.depRunwayEnd === 'he' ? 'he' : 'le';
+          }
+          if (nextPlan?.destRunwayIndex != null) {
+            newState.destRunwayIndex = nextPlan.destRunwayIndex;
+            newState.destRunwayEnd = nextPlan.destRunwayEnd === 'he' ? 'he' : 'le';
           }
         }
         Object.assign(this.config, newState);
@@ -482,6 +496,9 @@ class FlightSimulatorApp {
           );
         }
       },
+      onDepRunwayChange: (runwayIndex, runwayEnd) => {
+        this.menuUI?.syncDepartureRunway(runwayIndex, runwayEnd);
+      },
       onApplyMission: async (plan) => {
         if (!this.hasStartedFlight) {
           await this._startInitialFlight({ ...this.menuUI.state }, plan);
@@ -497,13 +514,29 @@ class FlightSimulatorApp {
           this.config.fuelEnabled = plan.fuelEnabled;
           this.physics?.setFuelEnabled(plan.fuelEnabled);
         }
-        if (this.menuUI?.state?.airportIcao && this.menuUI.state.airportIcao !== this.config.airportIcao) {
-          this.config.airportIcao = this.menuUI.state.airportIcao;
-          this.config.runwayIndex = this.menuUI.state.runwayIndex || 0;
+        const nextDepIdx = plan?.depRunwayIndex ?? this.menuUI?.state?.runwayIndex ?? this.config.runwayIndex;
+        const nextDepEnd = (plan?.depRunwayEnd ?? this.menuUI?.state?.runwayEnd ?? this.config.runwayEnd) === 'he' ? 'he' : 'le';
+        const depAirportChanged = Boolean(
+          this.menuUI?.state?.airportIcao && this.menuUI.state.airportIcao !== this.config.airportIcao,
+        );
+        const depRunwayChangedOnGround =
+          Boolean(this.physics?.onGround && (this.physics.groundSpeedMs || 0) < 3.0) &&
+          (nextDepIdx !== this.config.runwayIndex || nextDepEnd !== this.config.runwayEnd);
+
+        if (depAirportChanged || depRunwayChangedOnGround) {
+          if (depAirportChanged) {
+            this.config.airportIcao = this.menuUI.state.airportIcao;
+          }
+          this.config.runwayIndex = nextDepIdx;
+          this.config.runwayEnd = nextDepEnd;
+          this.menuUI?.syncDepartureRunway(nextDepIdx, nextDepEnd);
           this.activeFlightPlan = plan?.legs?.length > 0 ? plan : null;
-          await this.deployFlight(true);
+          await this.deployFlight(depAirportChanged);
           await this.applyFlightPlan(plan, false);
         } else {
+          this.config.runwayIndex = nextDepIdx;
+          this.config.runwayEnd = nextDepEnd;
+          this.menuUI?.syncDepartureRunway(nextDepIdx, nextDepEnd);
           await this.applyFlightPlan(plan, false);
         }
       },
@@ -780,14 +813,29 @@ class FlightSimulatorApp {
           mergedState.approachType = chosenPlan.approachType;
           this.menuUI?.syncApproachType(chosenPlan.approachType);
         }
+        if (chosenPlan.depRunwayIndex != null) {
+          mergedState.runwayIndex = chosenPlan.depRunwayIndex;
+          mergedState.runwayEnd = chosenPlan.depRunwayEnd === 'he' ? 'he' : 'le';
+          this.menuUI?.syncDepartureRunway(mergedState.runwayIndex, mergedState.runwayEnd);
+        }
+        if (chosenPlan.destRunwayIndex != null) {
+          mergedState.destRunwayIndex = chosenPlan.destRunwayIndex;
+          mergedState.destRunwayEnd = chosenPlan.destRunwayEnd === 'he' ? 'he' : 'le';
+        }
         if (typeof chosenPlan.fuelEnabled === 'boolean') {
           mergedState.fuelEnabled = chosenPlan.fuelEnabled;
         }
       } else {
         this.activeFlightPlan = null;
         this.flightPlanLocal = null;
-        if (this.missionPlanner && typeof this.missionPlanner.fuelEnabled === 'boolean') {
-          mergedState.fuelEnabled = this.missionPlanner.fuelEnabled;
+        if (this.missionPlanner) {
+          if (typeof this.missionPlanner.fuelEnabled === 'boolean') {
+            mergedState.fuelEnabled = this.missionPlanner.fuelEnabled;
+          }
+          if (activeTab === 'mission') {
+            mergedState.runwayIndex = this.missionPlanner.depRunwayIndex || 0;
+            mergedState.runwayEnd = this.missionPlanner.depRunwayEnd === 'he' ? 'he' : 'le';
+          }
         }
       }
 
@@ -1002,15 +1050,16 @@ class FlightSimulatorApp {
     this.cockpitInstrumentsOverride = null;
     this._syncInstrumentsVisibility();
 
-    // Pick active runway
+    // Pick active runway & chosen direction ('le' or 'he')
     const rwyIdx = clamp(this.config.runwayIndex, 0, this.activeRunwaysLocal.length - 1);
-    const rwy = this.activeRunwaysLocal[rwyIdx];
+    const rawRwy = this.activeRunwaysLocal[rwyIdx];
+    const rwy = this._orientRunway(rawRwy, this.config.runwayEnd);
     const rwyY = this.activeBaseElevM + 0.35;
 
     // Deploy scenario initial conditions
     this.physics.setFuelEnabled(this.config.fuelEnabled);
     this.environment.setWindOverride(null);
-    this.landingGuidance.resetForScenario(this.config.scenario, this.config.approachType);
+    this.landingGuidance.resetForScenario(this.config.scenario, this.config.approachType, this.config.runwayEnd);
     this.menuUI.syncLandingAidOptions(this.landingGuidance.enabled, this.landingGuidance.show3DPath);
     this._applyScenario(this.config.scenario, rwy, rwyY, spec);
     this._airborneSinceRefuel = !this.physics.onGround;
@@ -1041,12 +1090,17 @@ class FlightSimulatorApp {
       );
     }
 
-    // Spawn/refresh dense NPC air traffic around this airport (respecting player runway queue!)
+    // Spawn/refresh dense NPC air traffic around this airport (clearing player's runway & holding NPCs on taxiway!)
     const initPlayerInfo = {
       position: this.physics.position,
       onGround: this.physics.onGround,
       groundSpeedMs: this.physics.groundSpeedMs,
       aglM: this.physics.aglM,
+      headingDeg: this.physics.headingDeg,
+      verticalSpeedMs: this.physics.verticalSpeedMs,
+      scenario: this.config.scenario,
+      activeRunwayIndex: rwyIdx,
+      guidanceRunwayId: rwy?.id ?? null,
     };
     if (airportChanged || this.npcTraffic.npcs.length === 0) {
       await this.npcTraffic.setupForAirport(
@@ -1060,8 +1114,9 @@ class FlightSimulatorApp {
       this.npcTraffic.ensureSafeSeparationFromPlayer(initPlayerInfo);
     }
 
-    // Keep mission planner synced with departure airport & re-project active route if present
+    // Keep mission planner synced with departure airport, runway & direction, and re-project active route if present
     this.missionPlanner?.setDepartureAirport(airport, spec);
+    this.missionPlanner?.setDepartureRunway(rwyIdx, this.config.runwayEnd);
     if (this.activeFlightPlan) {
       const loadPlannedFuel = this.config.scenario === 'takeoff' || this.config.scenario === 'cruise';
       await this.applyFlightPlan(this.activeFlightPlan, true, { loadPlannedFuel });
@@ -1088,6 +1143,24 @@ class FlightSimulatorApp {
       scenarioMsg = appMsgs[this.config.approachType] || appMsgs.final_ils;
     }
     if (scenarioMsg) this.instrumentsUI.showToast(scenarioMsg, 4200);
+  }
+
+  /** Returns a runway view oriented along either its LE end ('le') or opposite HE end ('he'). */
+  _orientRunway(rawRwy, end = 'le') {
+    if (!rawRwy || end !== 'he') return rawRwy;
+    return {
+      ...rawRwy,
+      leIdent: rawRwy.heIdent,
+      heIdent: rawRwy.leIdent,
+      leX: rawRwy.heX,
+      leZ: rawRwy.heZ,
+      heX: rawRwy.leX,
+      heZ: rawRwy.leZ,
+      headingDeg: rawRwy.reverseHeadingDeg,
+      reverseHeadingDeg: rawRwy.headingDeg,
+      dir: { x: -rawRwy.dir.x, z: -rawRwy.dir.z },
+      right: { x: -rawRwy.right.x, z: -rawRwy.right.z },
+    };
   }
 
   _applyScenario(scenario, rwy, rwyY, spec) {
@@ -1515,11 +1588,25 @@ class FlightSimulatorApp {
     }
   }
 
-  _syncPendingMissionOnMenuClose() {
+  async _syncPendingMissionOnMenuClose() {
     if (this.missionPlanner?.hasPendingChanges) {
       const plan = this.missionPlanner.getFlightPlan();
       this.missionPlanner.markApplied();
-      this.applyFlightPlan(plan, false);
+      const nextDepIdx = plan?.depRunwayIndex ?? this.config.runwayIndex;
+      const nextDepEnd = (plan?.depRunwayEnd ?? this.config.runwayEnd) === 'he' ? 'he' : 'le';
+      const depRunwayChangedOnGround =
+        Boolean(this.physics?.onGround && (this.physics.groundSpeedMs || 0) < 3.0) &&
+        (nextDepIdx !== this.config.runwayIndex || nextDepEnd !== this.config.runwayEnd);
+      this.config.runwayIndex = nextDepIdx;
+      this.config.runwayEnd = nextDepEnd;
+      this.menuUI?.syncDepartureRunway(nextDepIdx, nextDepEnd);
+      if (depRunwayChangedOnGround) {
+        this.activeFlightPlan = plan?.legs?.length > 0 ? plan : null;
+        await this.deployFlight(false);
+        await this.applyFlightPlan(plan, false);
+      } else {
+        await this.applyFlightPlan(plan, false);
+      }
     }
   }
 
@@ -1663,7 +1750,7 @@ class FlightSimulatorApp {
           this.activeFacilityZones,
         );
       }
-      this.landingGuidance?.applyMissionApproachType(approachMeta.id);
+      this.landingGuidance?.applyMissionApproachType(approachMeta.id, this.config.runwayEnd);
       this.mapNavModal?.onFlightPlanUpdated(null, null);
       if (!silent) {
         this.instrumentsUI.showToast('当前飞行任务为空（自由飞行）', 2600);
@@ -1688,6 +1775,11 @@ class FlightSimulatorApp {
       };
     });
 
+    const destRwyIdx = Number(plan.destRunwayIndex) || 0;
+    const destRwyEnd = plan.destRunwayEnd === 'he' ? 'he' : 'le';
+    this.config.destRunwayIndex = destRwyIdx;
+    this.config.destRunwayEnd = destRwyEnd;
+
     this.flightPlanLocal = {
       mode: plan.mode,
       approachType: approachMeta.id,
@@ -1695,6 +1787,11 @@ class FlightSimulatorApp {
       departure: plan.departure || this.activeAirport,
       destination: plan.destination || null,
       destinationIcao: plan.destination?.icao || null,
+      depRunwayIndex: plan.depRunwayIndex ?? this.config.runwayIndex,
+      depRunwayEnd: plan.depRunwayEnd === 'he' ? 'he' : this.config.runwayEnd,
+      destRunwayIndex: destRwyIdx,
+      destRunwayEnd: destRwyEnd,
+      destRunwayIdent: plan.destRunwayIdent || null,
       activeLegIndex: 0,
       legs: projectedLegs,
     };
@@ -1783,13 +1880,18 @@ class FlightSimulatorApp {
       this.physics.setFuelKg(plan.fuelPlan.plannedTakeoffFuelKg);
     }
 
-    // Sync mission's chosen 5-mode professional approach onto LandingGuidance & crosswind weather if applicable
-    this.landingGuidance.applyMissionApproachType(approachMeta.id);
+    // Sync mission's chosen 5-mode professional approach & landing runway end onto LandingGuidance & crosswind weather
+    const preferredLandingEnd =
+      plan.mode === 'transfer' && this.destRunwaysLocal?.length > 0 ? destRwyEnd : this.config.runwayEnd;
+    this.landingGuidance.applyMissionApproachType(approachMeta.id, preferredLandingEnd);
     if (this.config.scenario !== 'emergency' || this.config.emergencyType !== 'wind_shear') {
       if (approachMeta.id === 'crosswind_circling') {
-        const targetRwy =
-          this.destRunwaysLocal?.[0] ||
+        const rawTargetRwy =
+          (this.destRunwaysLocal?.length > 0
+            ? this.destRunwaysLocal[clamp(destRwyIdx, 0, this.destRunwaysLocal.length - 1)]
+            : null) ||
           this.activeRunwaysLocal?.[clamp(this.config.runwayIndex, 0, Math.max(0, this.activeRunwaysLocal.length - 1))];
+        const targetRwy = this._orientRunway(rawTargetRwy, preferredLandingEnd);
         if (targetRwy) {
           const spec = this.modelLoader.getSpec(this.config.aircraftId);
           const isVtol = Boolean(spec?.physics?.vtol);
@@ -1855,8 +1957,10 @@ class FlightSimulatorApp {
         : '';
       if (plan.mode === 'transfer' && plan.destination) {
         const wptNote = plan.waypoints.length > 0 ? `经 ${plan.waypoints.length} 个路点 · ` : '直飞 · ';
+        const depRwyTag = plan.depRunwayIdent ? `(${plan.depRunwayIdent})` : '';
+        const destRwyTag = plan.destRunwayIdent ? `(${plan.destRunwayIdent})` : '';
         this.instrumentsUI.showToast(
-          `转场任务已设定：${this.activeAirport.icao} → ${plan.destination.icao} ${plan.destination.cnName}（${wptNote}进近：${approachMeta.short}${planNote}）`,
+          `转场任务已设定：${this.activeAirport.icao}${depRwyTag} → ${plan.destination.icao}${destRwyTag} ${plan.destination.cnName}（${wptNote}进近：${approachMeta.short}${planNote}）`,
           4400,
         );
       } else if (plan.waypoints.length > 0) {
@@ -2520,6 +2624,11 @@ class FlightSimulatorApp {
             onGround: this.physics.onGround,
             groundSpeedMs: this.physics.groundSpeedMs,
             aglM: this.physics.aglM,
+            headingDeg: this.physics.headingDeg,
+            verticalSpeedMs: this.physics.verticalSpeedMs,
+            scenario: this.config.scenario,
+            activeRunwayIndex: this.config.runwayIndex,
+            guidanceRunwayId: this._lastGuidance?.runway?.id ?? null,
           },
           {
             timeOfDay: this.environment.timeOfDay,
@@ -2661,10 +2770,13 @@ class FlightSimulatorApp {
       activeRunwaysLocal: this.activeRunwaysLocal,
       activeBaseElevM: this.activeBaseElevM,
       runwayIndex: this.config.runwayIndex,
+      runwayEnd: this.config.runwayEnd,
       flightPlanLocal: this.flightPlanLocal,
       destRunwaysLocal: this.destRunwaysLocal,
       destAirport: this.destAirport,
       destBaseElevM: this.destBaseElevM,
+      destRunwayIndex: this.flightPlanLocal?.destRunwayIndex ?? this.config.destRunwayIndex,
+      destRunwayEnd: this.flightPlanLocal?.destRunwayEnd ?? this.config.destRunwayEnd,
       stopoverAirportsLocal: this.stopoverAirportsLocal,
     });
     if (!this.paused) {
