@@ -1556,6 +1556,18 @@ body.instruments-hidden #center-hud-canvas {
 .emergency-sub.visible {
   display: flex;
 }
+.wonder-scenario-hint {
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: rgba(113, 63, 18, 0.24);
+  border: 1px solid rgba(250, 204, 21, 0.34);
+  color: #fde68a;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.wonder-scenario-hint.hidden {
+  display: none;
+}
 .sub-lbl {
   font-size: 11px;
   color: #fecdd3;
@@ -2109,6 +2121,10 @@ body.instruments-hidden #center-hud-canvas {
   font-weight: 700;
   color: #7dd3fc;
 }
+.ap-code.is-wonder-code {
+  font-family: inherit;
+  color: #fde047;
+}
 .ap-badges {
   display: inline-flex;
   align-items: center;
@@ -2191,8 +2207,32 @@ body.instruments-hidden #center-hud-canvas {
   align-items: center;
   gap: 10px;
 }
-.ap-runway-row .menu-select {
+.ap-runway-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   flex: 1;
+  min-width: 0;
+}
+.ap-runway-controls.hidden {
+  display: none;
+}
+.ap-runway-controls .menu-select {
+  flex: 1;
+}
+.ap-wonder-runway-note {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: rgba(113, 63, 18, 0.2);
+  border: 1px solid rgba(250, 204, 21, 0.32);
+  color: #fde68a;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.ap-wonder-runway-note.hidden {
+  display: none;
 }
 .ap-runway-meta {
   font-family: var(--font-mono);

@@ -23,7 +23,15 @@ export function floatToHalf(val) {
   if (exp >= 31) {
     return sign | 0x7bff; // clamp to max finite half-float (65504)
   }
-  return sign | (exp << 10) | ((mant + 0x00001000) >>> 13);
+  // Round-to-nearest with explicit exponent carry (prevents bitwise OR swallowing carry into odd exponents,
+  // which previously turned e.g. -127.99 into -64.0 and created +64m/+256m/+1024m terrain spikes!)
+  const roundedMant = (mant + 0x00001000) >>> 13;
+  if (roundedMant >= 0x0400) {
+    exp += 1;
+    if (exp >= 31) return sign | 0x7bff;
+    return sign | (exp << 10);
+  }
+  return sign | (exp << 10) | roundedMant;
 }
 
 const HALF_ZERO = floatToHalf(0.0);

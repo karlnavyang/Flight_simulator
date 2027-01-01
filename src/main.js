@@ -3,10 +3,11 @@ import { highpModelViewMatrix, highpModelNormalViewMatrix } from 'three/tsl';
 import { FlightAudio } from '../audio/FlightAudio.js';
 import { CockpitVoice } from './audio/CockpitVoice.js';
 import { FlightHUD } from '../hud/FlightHUD.js';
-import { LocalProjection, DEG2RAD, M_TO_FT, MS_TO_KT, clamp, normalizeHeadingDeg, shortestAngleDiffDeg } from './world/geo.js';
+import { LocalProjection, DEG2RAD, M_TO_FT, MS_TO_KT, clamp, headingToDirXZ, normalizeHeadingDeg, shortestAngleDiffDeg } from './world/geo.js';
 import { computePresetUtcMs, getTimeZoneOffsetMinutes } from './world/SolarTime.js';
 import { loadBeijingHebeiAirports, resolveAirportRunwaysLocal } from './world/airports.js';
 import { TerrainManager } from './world/TerrainManager.js';
+import { CityBuildingsManager } from './world/CityBuildingsManager.js';
 import { RoadNetworkManager } from './world/RoadNetworkManager.js';
 import { AirportBuilder, getAirportFacilityZones } from './world/AirportBuilder.js';
 import { EnvironmentManager } from './world/EnvironmentManager.js';
@@ -64,10 +65,11 @@ class FlightSimulatorApp {
 
     // Active flight configuration
     this.config = {
-      scenario: 'takeoff', // 'takeoff' | 'cruise' | 'approach' | 'emergency'
+      scenario: 'takeoff', // 'takeoff' | 'low_cruise' | 'cruise' | 'approach' | 'emergency'
       approachType: 'final_ils', // 'final_ils' | 'downwind_pattern' | 'radar_vector_30' | 'base_entry' | 'crosswind_circling'
       emergencyType: 'engine_failure',
       airportIcao: 'ZBAA',
+      isWonderMode: false,
       runwayIndex: 0,
       runwayEnd: 'le',
       destRunwayIndex: 0,
@@ -106,6 +108,7 @@ class FlightSimulatorApp {
     this.terrain = null;
     this.waterLayer = null;
     this.roadNetwork = null;
+    this.cityBuildings = null;
     this.airportBuilder = null;
     this.cockpit3D = null;
     this.npcTraffic = null;
@@ -526,6 +529,7 @@ class FlightSimulatorApp {
         if (depAirportChanged || depRunwayChangedOnGround) {
           if (depAirportChanged) {
             this.config.airportIcao = this.menuUI.state.airportIcao;
+            this.config.isWonderMode = Boolean(this.menuUI.state.isWonderMode);
           }
           this.config.runwayIndex = nextDepIdx;
           this.config.runwayEnd = nextDepEnd;
@@ -676,6 +680,10 @@ class FlightSimulatorApp {
     this.roadNetwork.setAerialUniforms(aerialUniforms);
     this.roadNetwork.setEnabled(this._pendingRoadsEnabled);
 
+    this.cityBuildings = new CityBuildingsManager(this.scene, this.projection);
+    this.cityBuildings.setAerialUniforms(aerialUniforms);
+    this.cityBuildings.roadExclusionFn = (wx, wz) => this.roadNetwork.isOnRoad(wx, wz, 10);
+
     this.airportBuilder = new AirportBuilder(this.scene);
     this.airportBuilder.setAerialUniforms(aerialUniforms);
     this.airportBuilder.applyQuality(this.quality);
@@ -689,6 +697,7 @@ class FlightSimulatorApp {
     this.environment.onEnvMapUpdated = (envMap) => {
       this.modelLoader.setEnvironmentMap(envMap, [this.playerMesh, this.npcTraffic.group]);
       this.cockpit3D.setEnvironmentMap(envMap);
+      this.cityBuildings.setEnvironmentMap(envMap);
       this.airportBuilder.setEnvironmentMap(envMap);
     };
     this.environment.onTailLightingUpdated = (color, strength, logoColor, logoStrength) => {
@@ -1014,6 +1023,13 @@ class FlightSimulatorApp {
         this.activeBaseElevM,
         this.activeFacilityZones,
       );
+      this.cityBuildings.resetForWorld(
+        this.activeRunwaysLocal,
+        this.destRunwaysLocal,
+        this.activeBaseElevM,
+        true,
+        this.activeFacilityZones,
+      );
       await this.airportBuilder.buildAirport(airport, this.activeRunwaysLocal, this.activeBaseElevM, this.projection);
     }
 
@@ -1056,12 +1072,44 @@ class FlightSimulatorApp {
     const rwy = this._orientRunway(rawRwy, this.config.runwayEnd);
     const rwyY = this.activeBaseElevM + 0.35;
 
+    // World Wonders only operate in low-altitude or high-altitude cruise (all airports stay open for landing)
+    if (this.config.isWonderMode && !airport.isWorldWonder) {
+      this.config.isWonderMode = false;
+    }
+    if (this.config.isWonderMode && this.config.scenario !== 'low_cruise' && this.config.scenario !== 'cruise') {
+      this.config.scenario = 'low_cruise';
+    }
+
+    // Build optional scenic landmark focus anchor (e.g. Dubai Burj Khalifa) while keeping all airports open
+    let cruiseAnchor = rwy;
+    let landmarkObstacleM = 0;
+    if (this.config.isWonderMode && airport.wonderFocus) {
+      const wf = airport.wonderFocus;
+      const focusXZ = this.projection.latLonToXZ(wf.lat, wf.lon);
+      const dir = headingToDirXZ(wf.headingDeg ?? rwy.headingDeg);
+      cruiseAnchor = {
+        ...rwy,
+        centerX: focusXZ.x,
+        centerZ: focusXZ.z,
+        headingDeg: normalizeHeadingDeg(wf.headingDeg ?? rwy.headingDeg),
+        dir,
+        right: { x: -dir.z, z: dir.x },
+      };
+      landmarkObstacleM = wf.obstacleHeightM || 0;
+    }
+
     // Deploy scenario initial conditions
+    this._spawnTerrainGuard = null;
+    this._lastLowCruiseTerrainM = null;
     this.physics.setFuelEnabled(this.config.fuelEnabled);
     this.environment.setWindOverride(null);
     this.landingGuidance.resetForScenario(this.config.scenario, this.config.approachType, this.config.runwayEnd);
     this.menuUI.syncLandingAidOptions(this.landingGuidance.enabled, this.landingGuidance.show3DPath);
-    this._applyScenario(this.config.scenario, rwy, rwyY, spec);
+    const lowCruiseEnv =
+      this.config.scenario === 'low_cruise'
+        ? await this._sampleLowCruiseTerrainM(cruiseAnchor, rwyY, spec, airport, landmarkObstacleM)
+        : null;
+    this._applyScenario(this.config.scenario, rwy, rwyY, spec, lowCruiseEnv, cruiseAnchor);
     this._airborneSinceRefuel = !this.physics.onGround;
     this._stopStableTimer = 0;
     this.cockpitVoice.reset(this.physics);
@@ -1088,6 +1136,7 @@ class FlightSimulatorApp {
         -Math.cos(initHdgRad),
         this.physics.aglM || Math.max(0, this.physics.position.y - this.activeBaseElevM),
       );
+      this.cityBuildings.update(0, this.physics.position, this.environment.timeOfDay, this.terrain);
     }
 
     // Spawn/refresh dense NPC air traffic around this airport (clearing player's runway & holding NPCs on taxiway!)
@@ -1118,7 +1167,10 @@ class FlightSimulatorApp {
     this.missionPlanner?.setDepartureAirport(airport, spec);
     this.missionPlanner?.setDepartureRunway(rwyIdx, this.config.runwayEnd);
     if (this.activeFlightPlan) {
-      const loadPlannedFuel = this.config.scenario === 'takeoff' || this.config.scenario === 'cruise';
+      const loadPlannedFuel =
+        this.config.scenario === 'takeoff' ||
+        this.config.scenario === 'low_cruise' ||
+        this.config.scenario === 'cruise';
       await this.applyFlightPlan(this.activeFlightPlan, true, { loadPlannedFuel });
     }
 
@@ -1127,9 +1179,17 @@ class FlightSimulatorApp {
 
     if (showLoader) this._hideLoading();
 
+    const lowCruiseAltFt = Math.round(this.physics.altitudeM * M_TO_FT);
+    const lowCruiseClearM = Math.round(
+      Math.max(0, this.physics.altitudeM - (this._lastLowCruiseTerrainM ?? this.activeBaseElevM)),
+    );
+    const displayPlace =
+      this.config.isWonderMode && airport.wonderName ? airport.wonderName : airport.cnName;
+    const wonderLandSuffix = this.config.isWonderMode ? ' · 周边机场开放降落' : '';
     let scenarioMsg = {
       takeoff: `已部署至 ${airport.cnName} (${airport.icao}) ${rwy.leIdent} 跑道起飞位`,
-      cruise: `高空巡航 · ${airport.cnName} 上空 31,000 ft · AP(MACH)已接通`,
+      low_cruise: `低空巡航 · ${displayPlace} 上空 ${lowCruiseAltFt.toLocaleString()} ft（高于周边最高地形 +${lowCruiseClearM}m）· AP(IAS)已接通${wonderLandSuffix}`,
+      cruise: `高空巡航 · ${displayPlace} 上空 ${Math.round(this.physics.altitudeM * M_TO_FT).toLocaleString()} ft · AP(${spec.physics.vtol ? 'IAS' : 'MACH'})已接通${wonderLandSuffix}`,
       emergency: `突发险情激活 · 请保持空速并及时处置！`,
     }[this.config.scenario];
     if (this.config.scenario === 'approach') {
@@ -1163,9 +1223,103 @@ class FlightSimulatorApp {
     };
   }
 
-  _applyScenario(scenario, rwy, rwyY, spec) {
+  /**
+   * Samples local terrain elevation around the low-altitude cruise spawn point and
+   * along the initial forward flight corridor (offline DEM + online Terrarium + live Clipmap)
+   * so the aircraft always spawns safely above surrounding terrain and ridges.
+   */
+  async _sampleLowCruiseTerrainM(rwy, rwyY, spec, airport, landmarkObstacleM = 0) {
+    const isVtol = Boolean(spec.physics.vtol);
+    const isDrone = spec.id === 'drone';
+    const spawnBackM = isDrone ? 800 : isVtol ? 1800 : 4000;
+    const spawnX = rwy.centerX - rwy.dir.x * spawnBackM;
+    const spawnZ = rwy.centerZ - rwy.dir.z * spawnBackM;
+
+    const alongOffsets = isDrone
+      ? [-300, 0, 500, 1100, 1800]
+      : isVtol
+        ? [-600, 0, 1000, 2200, 3600]
+        : [-1500, 0, 1500, 3500, 6000, 9000];
+    const lateralOffsets = isDrone
+      ? [-400, 0, 400]
+      : isVtol
+        ? [-800, 0, 800]
+        : [-1500, 0, 1500];
+
+    const samplePts = [];
+    for (const s of alongOffsets) {
+      for (const l of lateralOffsets) {
+        samplePts.push({
+          x: spawnX + rwy.dir.x * s + rwy.right.x * l,
+          z: spawnZ + rwy.dir.z * s + rwy.right.z * l,
+        });
+      }
+    }
+    // Wider lateral check at spawn & near forward horizon for steep valley walls (e.g. Alps / Himalayas)
+    if (!isVtol) {
+      for (const s of [0, 3500]) {
+        for (const l of [-3000, 3000]) {
+          samplePts.push({
+            x: spawnX + rwy.dir.x * s + rwy.right.x * l,
+            z: spawnZ + rwy.dir.z * s + rwy.right.z * l,
+          });
+        }
+      }
+    }
+
+    const baseFloorM = Math.max(
+      Number.isFinite(rwyY) ? rwyY : 0,
+      Number.isFinite(airport?.elevationM) ? airport.elevationM : 0,
+      Number.isFinite(this.activeBaseElevM) ? this.activeBaseElevM : 0,
+    );
+    let maxTerrainM = baseFloorM;
+
+    // 1. Check any already-loaded high-res Clipmap DEM values immediately
+    for (const pt of samplePts) {
+      const clipElev = this.terrain?.getElevationAt?.(pt.x, pt.z);
+      if (Number.isFinite(clipElev) && clipElev > maxTerrainM) {
+        maxTerrainM = clipElev;
+      }
+    }
+
+    // 2. Sample offline/online Terrarium elevation tiles (with timeout so slow/offline networks never stall spawn)
+    const spawnLL = this.projection.xzToLatLon(spawnX, spawnZ);
+    const samplePromise = Promise.all([
+      this.terrain?.sampleOfflineElevationAtLatLon?.(spawnLL.lat, spawnLL.lon).catch(() => null),
+      ...samplePts.map((pt) => {
+        const ll = this.projection.xzToLatLon(pt.x, pt.z);
+        return this.routeProfileEngine.sampleElevationM(ll.lat, ll.lon, 9).catch(() => null);
+      }),
+    ]);
+    const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve([]), 1800));
+    const sampledVals = await Promise.race([samplePromise, timeoutPromise]);
+    let spawnTerrainM = maxTerrainM;
+    if (Array.isArray(sampledVals)) {
+      const spawnFine = sampledVals[0];
+      if (Number.isFinite(spawnFine)) {
+        spawnTerrainM = Math.max(spawnTerrainM, spawnFine);
+        maxTerrainM = Math.max(maxTerrainM, spawnFine);
+      }
+      for (const v of sampledVals) {
+        if (Number.isFinite(v) && v > maxTerrainM) {
+          maxTerrainM = v;
+        }
+      }
+    }
+
+    return {
+      spawnX,
+      spawnZ,
+      spawnTerrainM,
+      corridorMaxTerrainM: maxTerrainM,
+      landmarkTopM: landmarkObstacleM > 0 ? baseFloorM + landmarkObstacleM : 0,
+    };
+  }
+
+  _applyScenario(scenario, rwy, rwyY, spec, extra = null, cruiseAnchor = null) {
     const p = spec.physics;
     const isVtol = Boolean(p.vtol);
+    const crzRef = cruiseAnchor || rwy;
 
     if (scenario === 'takeoff') {
       // Aligned on runway threshold ready to roll
@@ -1188,8 +1342,78 @@ class FlightSimulatorApp {
         apSpeedKt: isVtol ? Math.round(p.cruiseSpeedMs * 0.85 * MS_TO_KT) : 250,
         scenario: 'takeoff',
       });
+    } else if (scenario === 'low_cruise') {
+      const isDrone = spec.id === 'drone';
+      const spawnBackM = isDrone ? 800 : isVtol ? 1800 : 4000;
+      const spawnX = extra?.spawnX ?? crzRef.centerX - crzRef.dir.x * spawnBackM;
+      const spawnZ = extra?.spawnZ ?? crzRef.centerZ - crzRef.dir.z * spawnBackM;
+      const corridorMaxTerrainM = Math.max(
+        rwyY,
+        extra?.corridorMaxTerrainM ?? rwyY,
+        this.terrain?.getElevationAt?.(spawnX, spawnZ) ?? rwyY,
+      );
+      this._lastLowCruiseTerrainM = corridorMaxTerrainM;
+
+      // Safe low-altitude scenic clearance above local & forward corridor peak terrain (and super-tall landmarks like Burj Khalifa)
+      const clearanceM = isDrone ? 180 : isVtol ? 300 : 600;
+      const landmarkMinAltM = extra?.landmarkTopM ? extra.landmarkTopM + (isDrone ? 120 : 180) : 0;
+      const minAltFt = isDrone ? 600 : isVtol ? 1000 : 2000;
+      const targetAltFt = Math.max(
+        minAltFt,
+        Math.ceil((Math.max(corridorMaxTerrainM + clearanceM, landmarkMinAltM) * M_TO_FT) / 100) * 100,
+      );
+      const lowCruiseAltM = targetAltFt / M_TO_FT;
+      const isaLow = computeISA(lowCruiseAltM);
+
+      let lowCruiseIasKt;
+      let lowCruiseTasMs;
+      if (isVtol) {
+        lowCruiseTasMs = p.cruiseSpeedMs * 0.75;
+        lowCruiseIasKt = Math.max(25, Math.round((lowCruiseTasMs * MS_TO_KT) / 5) * 5);
+      } else {
+        const minSafeIasKt = Math.ceil((p.stallSpeedMs * 1.48 * MS_TO_KT) / 5) * 5;
+        const maxSafeIasKt = Math.floor(((p.vmoKt ?? 340) - 45) / 5) * 5;
+        lowCruiseIasKt = clamp(230, minSafeIasKt, maxSafeIasKt);
+        lowCruiseTasMs = (lowCruiseIasKt / MS_TO_KT) / Math.max(isaLow.sqrtSigma, 0.45);
+        // Respect MMO envelope even over extreme high-altitude plateaus (e.g. Himalayas)
+        const maxMachTas = ((p.mmo ?? 0.84) - 0.08) * isaLow.speedOfSound;
+        if (lowCruiseTasMs > maxMachTas) {
+          lowCruiseTasMs = maxMachTas;
+          lowCruiseIasKt = Math.max(
+            minSafeIasKt,
+            Math.round((lowCruiseTasMs * isaLow.sqrtSigma * MS_TO_KT) / 5) * 5,
+          );
+        }
+      }
+
+      this.physics.resetState({
+        x: spawnX,
+        y: lowCruiseAltM,
+        z: spawnZ,
+        headingDeg: crzRef.headingDeg,
+        pitchDeg: isVtol ? -4.0 : 1.8,
+        rollDeg: 0,
+        speedMs: lowCruiseTasMs,
+        throttle: isVtol ? 0.56 : 0.58,
+        flapIndex: 0,
+        gearDown: false,
+        onGround: false,
+        apEnabled: true,
+        apAltFt: targetAltFt,
+        apSpeedKt: lowCruiseIasKt,
+        apSpeedMode: 'ias',
+        scenario: 'low_cruise',
+      });
+      this.physics.aglM = Math.max(0, lowCruiseAltM - corridorMaxTerrainM);
+
+      // Post-spawn async DEM guard: if higher-resolution Clipmap tiles finish decoding seconds after spawn
+      // and reveal a taller local spire/ridge, lift clearance smoothly so spawn never collides with terrain.
+      this._spawnTerrainGuard = {
+        timer: 4.0,
+        minAglM: isDrone ? 140 : isVtol ? 240 : 450,
+      };
     } else if (scenario === 'cruise') {
-      const cruiseAltM = isVtol ? 1200 : 9450; // ~31,000 ft (FL310 real airliner cruise!)
+      const cruiseAltM = isVtol ? Math.max(1200, rwyY + 800) : Math.max(9450, rwyY + 2500); // ~31,000 ft (FL310 real airliner cruise!)
       const isaCrz = computeISA(cruiseAltM);
       const nomMach = isVtol ? 0 : Math.min((p.mmo ?? 0.84) - 0.04, p.mmo >= 0.88 ? 0.85 : 0.78);
       const cruiseSpd = isVtol ? p.cruiseSpeedMs * 0.92 : nomMach * isaCrz.speedOfSound;
@@ -1197,10 +1421,10 @@ class FlightSimulatorApp {
         ? Math.round(cruiseSpd * MS_TO_KT)
         : Math.round((cruiseSpd * isaCrz.sqrtSigma * MS_TO_KT) / 5) * 5;
       this.physics.resetState({
-        x: rwy.centerX - rwy.dir.x * 8000,
+        x: crzRef.centerX - crzRef.dir.x * 8000,
         y: cruiseAltM,
-        z: rwy.centerZ - rwy.dir.z * 8000,
-        headingDeg: rwy.headingDeg,
+        z: crzRef.centerZ - crzRef.dir.z * 8000,
+        headingDeg: crzRef.headingDeg,
         pitchDeg: 1.5,
         rollDeg: 0,
         speedMs: cruiseSpd,
@@ -1750,6 +1974,15 @@ class FlightSimulatorApp {
           this.activeFacilityZones,
         );
       }
+      if (this.cityBuildings && this.activeRunwaysLocal) {
+        this.cityBuildings.resetForWorld(
+          this.activeRunwaysLocal,
+          [],
+          this.activeBaseElevM,
+          false,
+          this.activeFacilityZones,
+        );
+      }
       this.landingGuidance?.applyMissionApproachType(approachMeta.id, this.config.runwayEnd);
       this.mapNavModal?.onFlightPlanUpdated(null, null);
       if (!silent) {
@@ -1868,6 +2101,13 @@ class FlightSimulatorApp {
       [...this.stopoverRunwaysLocal, ...this.destRunwaysLocal],
       this.terrain,
       this.activeBaseElevM,
+      this.activeFacilityZones,
+    );
+    this.cityBuildings?.resetForWorld(
+      this.activeRunwaysLocal,
+      [...this.stopoverRunwaysLocal, ...this.destRunwaysLocal],
+      this.activeBaseElevM,
+      false,
       this.activeFacilityZones,
     );
 
@@ -2527,6 +2767,7 @@ class FlightSimulatorApp {
     if (!this.worldInitialized || !this.environment) return;
     this.environment.syncSolarTime(this.simTimeMs, geo.lat, geo.lon, { forceEnvMap });
     this.roadNetwork?.update(0, this.physics?.position, this.environment.timeOfDay, this.terrain);
+    this.cityBuildings?.update(0, this.physics?.position, this.environment.timeOfDay, this.terrain);
   }
 
   _setCockpitLight(isOn, showToast = true) {
@@ -2590,6 +2831,42 @@ class FlightSimulatorApp {
       // Update AP Route LNAV/VNAV guidance & waypoint sequencing before stepping physics
       if (this.flightPlanLocal && this.flightPlanLocal.legs.length > 0) {
         this._updateApRouteGuidance(spec, wind);
+      }
+
+      // Post-spawn async DEM guard for low-altitude cruise while finer Clipmap tiles finish streaming
+      if (
+        this._spawnTerrainGuard &&
+        this._spawnTerrainGuard.timer > 0 &&
+        !this.physics.onGround &&
+        !this.physics.damage.crashed
+      ) {
+        this._spawnTerrainGuard.timer -= simDt;
+        const px = this.physics.position.x;
+        const pz = this.physics.position.z;
+        const hRad = this.physics.headingDeg * DEG2RAD;
+        const fx = Math.sin(hRad);
+        const fz = -Math.cos(hRad);
+        let liveMaxGround = this.terrain.getElevationAt(px, pz);
+        const lookSpd = Math.max(25, this.physics.groundSpeedMs || 0);
+        for (const tSec of [2.5, 6.0, 11.0]) {
+          const dist = lookSpd * tSec;
+          const g = this.terrain.getElevationAt(px + fx * dist, pz + fz * dist);
+          if (Number.isFinite(g) && g > liveMaxGround) liveMaxGround = g;
+        }
+        const floorY = liveMaxGround + this._spawnTerrainGuard.minAglM;
+        if (this.physics.position.y < floorY) {
+          this.physics.position.y = floorY;
+          this.physics.altitudeM = floorY;
+          this.physics.aglM = Math.max(
+            this._spawnTerrainGuard.minAglM,
+            floorY - this.terrain.getElevationAt(px, pz),
+          );
+          if (this.physics.velocity.y < 0) this.physics.velocity.y = 0;
+          const safeAltFt = Math.ceil(((floorY + 60) * M_TO_FT) / 100) * 100;
+          if (this.physics.ap.enabled && this.physics.ap.targetAltitudeFt < safeAltFt) {
+            this.physics.ap.targetAltitudeFt = Math.min(this.physics.getApAltBounds().max, safeAltFt);
+          }
+        }
       }
 
       // Fixed micro-step sub-stepping keeps flight aerodynamics, AP PID, ground gear & collisions
@@ -2693,6 +2970,7 @@ class FlightSimulatorApp {
       );
       this.waterLayer.update(simDt, this.physics.position);
       this.roadNetwork.update(simDt, this.physics.position, this.environment.timeOfDay, this.terrain);
+      this.cityBuildings.update(simDt, this.physics.position, this.environment.timeOfDay, this.terrain);
 
       // Update airport radar, windsock, backlit shoulder grass & PAPI glide lights
       this.airportBuilder.update(simDt, this.physics.position, this.environment.isNightOrDusk(), wind);
@@ -2927,6 +3205,7 @@ class FlightSimulatorApp {
       timeOfDay: this.environment.timeOfDay,
       cameraMode: this.config.cameraMode,
       scenario: this.config.scenario,
+      isWonderMode: Boolean(this.config.isWonderMode),
       approachType: this.config.approachType,
       camera: this.camera,
       viewportW: window.innerWidth,

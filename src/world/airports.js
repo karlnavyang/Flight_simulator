@@ -24,6 +24,8 @@ const PROVINCE_BY_REGION = {
   'MV-01': '阿杜环礁',
   'US-CA': '加利福尼亚州',
   'FR-IDF': '巴黎',
+  'EG-GZ': '吉萨',
+  'EG-C': '开罗',
 };
 
 /** Canonical display order for continents as the global airport database grows. */
@@ -52,6 +54,7 @@ const COUNTRY_SEARCH_ALIASES = {
   马尔代夫: 'maldives mv male velana mle vrmm gan vrmg addu atoll 马尔代夫 马累 维拉纳 甘岛 环礁 水飞 印度洋 度假 海岛',
   美国: 'usa us united states california san francisco los angeles sfo ksfo lax klax 美国 加州 加利福尼亚 旧金山 洛杉矶 美联航 达美 美航 ual dal aal',
   法国: 'france fr paris roissy cdg lfpg air france 法国 巴黎 戴高乐 鲁瓦西 法航 欧洲',
+  埃及: 'egypt eg cairo giza pyramids sphinx khufu khafre menkaure hesx spx heca cai 埃及 开罗 吉萨 金字塔 大金字塔 狮身人面像 斯芬克斯 胡夫 哈夫拉 孟卡拉 非洲',
 };
 
 const CONTINENT_SEARCH_ALIASES = {
@@ -86,6 +89,8 @@ const STATE_SEARCH_ALIASES = {
   阿杜环礁: 'addu atoll gan vrmg maldives equator 阿杜环礁 甘岛 甘岛国际机场 赤道',
   加利福尼亚州: 'california ca san francisco bay area los angeles sfo ksfo lax klax 加州 加利福尼亚 旧金山 湾区 洛杉矶 太平洋西海岸',
   巴黎: 'paris roissy charles de gaulle cdg lfpg air france 巴黎 戴高乐机场 夏尔戴高乐国际机场 章鱼航站楼 法航 埃菲尔铁塔',
+  吉萨: 'giza pyramids sphinx khufu khafre menkaure hesx spx 吉萨 大金字塔 狮身人面像 斯芬克斯 胡夫 哈夫拉 孟卡拉',
+  开罗: 'cairo heca cai nile 开罗 开罗国际机场 尼罗河 埃及',
 };
 
 function buildAirportSearchText(ap) {
@@ -102,6 +107,7 @@ function buildAirportSearchText(ap) {
     STATE_SEARCH_ALIASES[ap.state] || '',
     ap.city,
     ap.province,
+    ap.wonderName || '',
     ap.wonderTag || '',
     ap.isWorldWonder ? '世界奇观 wonder scenic landmark' : '',
   ]
@@ -335,8 +341,8 @@ const AIRPORT_CN_META = {
     runwayOverride: { leIdent: '08', heIdent: '26', headingDeg: 80, lengthM: 4500, widthM: 45, surface: 'CON' },
   },
   // === 法属波利尼西亚 / 大溪地 (PF, 国际枢纽 NTAA + 波拉波拉观景机场 NTTB) ===
-  NTAA: { cnName: '大溪地法阿国际机场', continent: '大洋洲', country: '法属波利尼西亚', state: '社会群岛', province: '法属波利尼西亚', city: '大溪地·帕皮提', priority: 104, featured: true, isWorldWonder: true, wonderTag: '大溪地', archStyle: 'regional_coastal', terminalSide: 1 },
-  NTTB: { cnName: '波拉波拉机场', continent: '大洋洲', country: '法属波利尼西亚', state: '社会群岛', province: '法属波利尼西亚', city: '波拉波拉', priority: 105, featured: true, isWorldWonder: true, wonderTag: '波拉波拉', archStyle: 'regional_coastal', terminalSide: 1 },
+  NTAA: { cnName: '大溪地法阿国际机场', continent: '大洋洲', country: '法属波利尼西亚', state: '社会群岛', province: '法属波利尼西亚', city: '大溪地·帕皮提', priority: 104, featured: true, isWorldWonder: true, wonderName: '大溪地', wonderTag: '南太平洋 · 塔希提泻湖', archStyle: 'regional_coastal', terminalSide: 1 },
+  NTTB: { cnName: '波拉波拉机场', continent: '大洋洲', country: '法属波利尼西亚', state: '社会群岛', province: '法属波利尼西亚', city: '波拉波拉', priority: 105, featured: true, isWorldWonder: true, wonderName: '波拉波拉岛', wonderTag: '珊瑚环礁 · 翡翠泻湖', archStyle: 'regional_coastal', terminalSide: 1 },
   // === 阿联酋 / 迪拜 (AE-DU, 全球超级国际枢纽 OMDB / DXB) ===
   OMDB: {
     cnName: '迪拜国际机场',
@@ -348,7 +354,9 @@ const AIRPORT_CN_META = {
     priority: 95,
     featured: true,
     isWorldWonder: true,
-    wonderTag: '迪拜 · 阿联酋枢纽',
+    wonderName: '迪拜 · 哈利法塔',
+    wonderTag: '世界第一高楼 · 波斯湾',
+    wonderFocus: { lat: 25.1972, lon: 55.2744, headingDeg: 235, obstacleHeightM: 828 },
     archStyle: 'omdb_hub',
     terminalSide: 1, // Concourses A/B/C/D & Terminals 1/3 sit SSW (right of 12L->30R)
     onlineScenic: true,
@@ -363,8 +371,6 @@ const AIRPORT_CN_META = {
     city: '香港',
     priority: 3,
     featured: true,
-    isWorldWonder: true,
-    wonderTag: '赤鱲角 · 三跑道海岛枢纽',
     archStyle: 'vhhh_hub',
     terminalSide: 1, // T1/T2/Midfield sit SSE (right of Centre Runway 07C->25C)
     onlineScenic: true,
@@ -379,8 +385,6 @@ const AIRPORT_CN_META = {
     city: '东京',
     priority: 94,
     featured: true,
-    isWorldWonder: true,
-    wonderTag: '东京湾 · 四跑道枢纽',
     archStyle: 'rjtt_hub',
     terminalSide: 1,
     onlineScenic: true,
@@ -395,8 +399,6 @@ const AIRPORT_CN_META = {
     city: '大阪',
     priority: 92,
     featured: true,
-    isWorldWonder: true,
-    wonderTag: '大阪湾 · 双人工岛银翼',
     archStyle: 'rjbb_hub',
     terminalSide: -1,
     onlineScenic: true,
@@ -411,8 +413,6 @@ const AIRPORT_CN_META = {
     city: '深圳',
     priority: 4,
     featured: true,
-    isWorldWonder: true,
-    wonderTag: '大飞鱼 · 珠江口三跑道枢纽',
     archStyle: 'zgsz_hub',
     terminalSide: -1,
     onlineScenic: true,
@@ -427,8 +427,6 @@ const AIRPORT_CN_META = {
     city: '新加坡',
     priority: 93,
     featured: true,
-    isWorldWonder: true,
-    wonderTag: '星耀樟宜 · 亚洲门户',
     archStyle: 'wsss_hub',
     terminalSide: 1,
     onlineScenic: true,
@@ -444,7 +442,8 @@ const AIRPORT_CN_META = {
     priority: 96,
     featured: true,
     isWorldWonder: true,
-    wonderTag: '印度洋环礁 · 海岛空港',
+    wonderName: '马尔代夫 · 马累环礁',
+    wonderTag: '印度洋珊瑚环礁',
     archStyle: 'vrmm_hub',
     terminalSide: 1, // Main international terminals & aprons sit WEST (right of 18->36)
     onlineScenic: true,
@@ -459,7 +458,8 @@ const AIRPORT_CN_META = {
     priority: 97,
     featured: true,
     isWorldWonder: true,
-    wonderTag: '赤道环礁 · 甘岛机场',
+    wonderName: '马尔代夫 · 赤道阿杜环礁',
+    wonderTag: '印度洋赤道环礁',
     archStyle: 'regional_coastal',
     terminalSide: -1, // Terminal & apron sit NORTH (left of 10->28)
     onlineScenic: true,
@@ -474,8 +474,6 @@ const AIRPORT_CN_META = {
     city: '旧金山',
     priority: 91,
     featured: true,
-    isWorldWonder: true,
-    wonderTag: '旧金山湾 · 四跑道交叉枢纽',
     archStyle: 'ksfo_hub',
     terminalSide: -1,
     onlineScenic: true,
@@ -489,8 +487,6 @@ const AIRPORT_CN_META = {
     city: '洛杉矶',
     priority: 90,
     featured: true,
-    isWorldWonder: true,
-    wonderTag: '洛杉矶 · 太平洋四跑道枢纽',
     archStyle: 'klax_hub',
     terminalSide: 1,
     onlineScenic: true,
@@ -505,10 +501,39 @@ const AIRPORT_CN_META = {
     city: '巴黎',
     priority: 89,
     featured: true,
-    isWorldWonder: true,
-    wonderTag: '巴黎 · 章鱼T1与四跑道枢纽',
     archStyle: 'lfpg_hub',
     terminalSide: -1,
+    onlineScenic: true,
+  },
+  // === 埃及 / 吉萨 & 开罗 (EG, 斯芬克斯国际机场 HESX 紧邻吉萨大金字塔群与狮身人面像 + 开罗国际机场 HECA) ===
+  HESX: {
+    cnName: '斯芬克斯国际机场',
+    continent: '非洲',
+    country: '埃及',
+    state: '吉萨',
+    province: '吉萨',
+    city: '吉萨',
+    priority: 98,
+    featured: true,
+    isWorldWonder: true,
+    wonderName: '吉萨大金字塔与狮身人面像',
+    wonderTag: '古埃及文明 · 世界七大奇迹',
+    wonderFocus: { lat: 29.9762, lon: 31.1335, headingDeg: 295, obstacleHeightM: 145 },
+    archStyle: 'regional_modern',
+    terminalSide: 1,
+    onlineScenic: true,
+  },
+  HECA: {
+    cnName: '开罗国际机场',
+    continent: '非洲',
+    country: '埃及',
+    state: '开罗',
+    province: '开罗',
+    city: '开罗',
+    priority: 99,
+    featured: true,
+    archStyle: 'regional_modern',
+    terminalSide: 1,
     onlineScenic: true,
   },
 };
@@ -556,7 +581,7 @@ export function isCommercialAirlineAirport(a) {
  * guaranteeing every selectable airport has clean normalized runway geometry.
  */
 export async function loadBeijingHebeiAirports() {
-  const [resNorth, resSw, resPf, resUae, resHk, resJp, resSg, resMv, resUs, resGd, resFr] = await Promise.all([
+  const [resNorth, resSw, resPf, resUae, resHk, resJp, resSg, resMv, resUs, resGd, resFr, resEg] = await Promise.all([
     fetch('./terrain/airports/north_china_shandong_airports.json'),
     fetch('./terrain/airports/southwest_china_airports.json'),
     fetch('./terrain/airports/french_polynesia_airports.json'),
@@ -568,6 +593,7 @@ export async function loadBeijingHebeiAirports() {
     fetch('./terrain/airports/usa_airports.json'),
     fetch('./terrain/airports/guangdong_airports.json'),
     fetch('./terrain/airports/france_airports.json'),
+    fetch('./terrain/airports/egypt_airports.json'),
   ]);
   if (!resNorth.ok) throw new Error(`Failed to load north airport database: ${resNorth.status}`);
   const rawNorth = await resNorth.json();
@@ -581,7 +607,8 @@ export async function loadBeijingHebeiAirports() {
   const rawUs = resUs.ok ? await resUs.json() : [];
   const rawGd = resGd.ok ? await resGd.json() : [];
   const rawFr = resFr.ok ? await resFr.json() : [];
-  const raw = [...rawNorth, ...rawSw, ...rawPf, ...rawUae, ...rawHk, ...rawJp, ...rawSg, ...rawMv, ...rawUs, ...rawGd, ...rawFr];
+  const rawEg = resEg.ok ? await resEg.json() : [];
+  const raw = [...rawNorth, ...rawSw, ...rawPf, ...rawUae, ...rawHk, ...rawJp, ...rawSg, ...rawMv, ...rawUs, ...rawGd, ...rawFr, ...rawEg];
 
   const seenIcao = new Set();
   const filtered = raw.filter((a) => {
@@ -698,7 +725,9 @@ export async function loadBeijingHebeiAirports() {
       province,
       region: a.iso_region,
       isWorldWonder: Boolean(meta.isWorldWonder),
+      wonderName: meta.wonderName || '',
       wonderTag: meta.wonderTag || '',
+      wonderFocus: meta.wonderFocus || null,
       type: airportType,
       archStyle,
       terminalSide,
@@ -726,7 +755,9 @@ export async function loadBeijingHebeiAirports() {
       province: '世界奇观',
       region: 'AT-7',
       isWorldWonder: true,
-      wonderTag: '阿尔卑斯山谷',
+      wonderName: '阿尔卑斯山谷',
+      wonderTag: '奥地利蒂罗尔 · 雪峰河谷',
+      wonderFocus: null,
       type: 'medium_airport',
       archStyle: 'regional_modern',
       terminalSide: 1,
@@ -767,7 +798,9 @@ export async function loadBeijingHebeiAirports() {
       province: '世界奇观',
       region: 'CH-VS',
       isWorldWonder: true,
-      wonderTag: '马特洪峰',
+      wonderName: '马特洪峰',
+      wonderTag: '瑞士瓦莱 · 阿尔卑斯',
+      wonderFocus: null,
       type: 'medium_airport',
       archStyle: 'regional_modern',
       terminalSide: -1,
@@ -808,7 +841,9 @@ export async function loadBeijingHebeiAirports() {
       province: '世界奇观',
       region: 'NP-P1',
       isWorldWonder: true,
-      wonderTag: '珠穆朗玛峰',
+      wonderName: '珠穆朗玛峰',
+      wonderTag: '世界之巅 · 喜马拉雅',
+      wonderFocus: null,
       type: 'medium_airport',
       archStyle: 'vip_classic',
       terminalSide: -1,

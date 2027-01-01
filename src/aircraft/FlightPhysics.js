@@ -478,7 +478,12 @@ export class FlightPhysics {
   getApAltBounds() {
     const p = this.spec?.physics;
     const ceilM = p?.serviceCeilingM ?? 13100;
-    const maxFt = clamp(Math.round((ceilM * M_TO_FT) / 500) * 500, 3000, 43000);
+    const baseMaxFt = clamp(Math.round((ceilM * M_TO_FT) / 500) * 500, 3000, 43000);
+    // Allow high-altitude plateau operations (e.g., Tibet/Himalayas) so AP never commands a dive into terrain
+    const activeAltFt = Number.isFinite(this.altitudeM)
+      ? Math.ceil(((this.altitudeM + 600) * M_TO_FT) / 500) * 500
+      : 0;
+    const maxFt = clamp(Math.max(baseMaxFt, activeAltFt), 3000, 43000);
     return { min: 500, max: maxFt };
   }
 

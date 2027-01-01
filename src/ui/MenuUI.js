@@ -18,15 +18,15 @@ const PROVINCE_BADGE_CLASS = {
   四川: 'prov-sc',
   云南: 'prov-yn',
   西藏: 'prov-xz',
-  香港: 'prov-world',
-  广东: 'prov-world',
-  东京: 'prov-world',
-  大阪: 'prov-world',
-  新加坡: 'prov-world',
+  香港: 'prov-intl',
+  广东: 'prov-intl',
+  东京: 'prov-intl',
+  大阪: 'prov-intl',
+  新加坡: 'prov-intl',
   迪拜: 'prov-world',
   马尔代夫: 'prov-world',
-  加州: 'prov-world',
-  巴黎: 'prov-world',
+  加州: 'prov-intl',
+  巴黎: 'prov-intl',
   世界奇观: 'prov-world',
 };
 
@@ -127,6 +127,7 @@ export class MenuUI {
       approachType: 'final_ils',
       emergencyType: 'engine_failure',
       airportIcao: 'ZBAA',
+      isWonderMode: false,
       runwayIndex: 0,
       runwayEnd: 'le',
       aircraftId: 'B787',
@@ -163,6 +164,11 @@ export class MenuUI {
     this.elApproachWrap = document.getElementById('menu-approach-sub');
     this.elApproachDesc = document.getElementById('menu-approach-desc');
     this.elEmergencyWrap = document.getElementById('menu-emergency-sub');
+    this.elScenarioGrid = document.getElementById('menu-scenario-grid');
+    this.elWonderScenarioHint = document.getElementById('menu-wonder-scenario-hint');
+    this.elRunwayBarLabel = document.getElementById('ap-runway-bar-label');
+    this.elRunwayControls = document.getElementById('ap-runway-controls');
+    this.elWonderRunwayNote = document.getElementById('ap-wonder-runway-note');
 
     // Multi-level browser elements
     this.elSearchInput = document.getElementById('menu-airport-search');
@@ -284,17 +290,22 @@ export class MenuUI {
 
     const ap = this._getSelectedAirport();
     if (this.elDispAirport && ap) {
-      const rwy = ap.runways?.[this.state.runwayIndex] || ap.runways?.[0];
-      const useHe = this.state.runwayEnd === 'he';
-      const activeIdent = rwy ? (useHe ? rwy.heIdent : rwy.leIdent) : '';
-      const activeHdg = rwy ? Math.round(useHe ? rwy.reverseHeadingDeg : rwy.headingDeg) : 0;
-      const rwyTxt = rwy ? ` · 跑道 ${activeIdent} (${String(activeHdg).padStart(3, '0')}°)` : '';
-      this.elDispAirport.textContent = `${ap.icao} ${ap.cnName}${rwyTxt}`;
+      if (this.state.isWonderMode && ap.isWorldWonder) {
+        this.elDispAirport.textContent = `世界奇观 · ${ap.wonderName || ap.cnName}`;
+      } else {
+        const rwy = ap.runways?.[this.state.runwayIndex] || ap.runways?.[0];
+        const useHe = this.state.runwayEnd === 'he';
+        const activeIdent = rwy ? (useHe ? rwy.heIdent : rwy.leIdent) : '';
+        const activeHdg = rwy ? Math.round(useHe ? rwy.reverseHeadingDeg : rwy.headingDeg) : 0;
+        const rwyTxt = rwy ? ` · 跑道 ${activeIdent} (${String(activeHdg).padStart(3, '0')}°)` : '';
+        this.elDispAirport.textContent = `${ap.icao} ${ap.cnName}${rwyTxt}`;
+      }
     }
 
     if (this.elDispMission) {
       const scenNames = {
         takeoff: '跑道起飞',
+        low_cruise: '低空巡航',
         cruise: '高空巡航',
         approach: '进近着陆',
         emergency: '突发险情',
@@ -371,7 +382,9 @@ export class MenuUI {
     // Scenario choice cards
     document.querySelectorAll('[data-scenario]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        this.state.scenario = btn.dataset.scenario;
+        const sc = btn.dataset.scenario;
+        if (this.state.isWonderMode && sc !== 'low_cruise' && sc !== 'cruise') return;
+        this.state.scenario = sc;
         this._syncButtonSelections();
         this.updateDispatchSummary();
       });
@@ -432,12 +445,13 @@ export class MenuUI {
       this._renderAirportBrowser();
     });
 
-    // Locate currently selected airport in the directory tree
+    // Locate currently selected airport or wonder in the directory tree
     this.elLocateBtn?.addEventListener('click', () => {
       const ap = this._getSelectedAirport();
       if (!ap) return;
       this._clearSearch(false);
-      if (this.browse.mode === 'wonders' && ap.isWorldWonder) {
+      if (this.state.isWonderMode && ap.isWorldWonder) {
+        this.browse.mode = 'wonders';
         this.browse.wonderCountry = ap.country || 'all';
       } else {
         this.browse.mode = 'region';
@@ -588,10 +602,16 @@ export class MenuUI {
     });
   }
 
-  _selectAirport(ap) {
+  _selectAirport(ap, opts = {}) {
+    const isWonder = Boolean(opts.isWonder && ap.isWorldWonder);
     this.state.airportIcao = ap.icao;
+    this.state.isWonderMode = isWonder;
     this.state.runwayIndex = 0;
     this.state.runwayEnd = 'le';
+    if (isWonder && this.state.scenario !== 'low_cruise' && this.state.scenario !== 'cruise') {
+      this.state.scenario = 'low_cruise';
+    }
+    this._syncButtonSelections();
     this._renderSelectedSummary();
     this._renderRunwayOptions();
     this._renderAirportBrowser();
@@ -615,14 +635,35 @@ export class MenuUI {
   _renderSelectedSummary() {
     const ap = this._getSelectedAirport();
     if (!ap) return;
+    const isWonder = Boolean(this.state.isWonderMode && ap.isWorldWonder);
+    if (isWonder) {
+      if (this.elSelectedCode) this.elSelectedCode.textContent = '✦ 世界奇观';
+      if (this.elSelectedName) this.elSelectedName.textContent = ap.wonderName || ap.cnName;
+      if (this.elSelectedPath) {
+        const pathParts = [ap.continent, ap.country, ap.wonderTag];
+        this.elSelectedPath.textContent = pathParts.filter(Boolean).join(' / ');
+      }
+      if (this.elSelectedMeta) {
+        const focusLat = ap.wonderFocus?.lat ?? ap.lat;
+        const focusLon = ap.wonderFocus?.lon ?? ap.lon;
+        const elevText = ap.wonderFocus?.obstacleHeightM
+          ? `地标 ${ap.wonderFocus.obstacleHeightM}m`
+          : ap.elevationM != null
+            ? `基准海拔 ${Math.round(ap.elevationM)}m`
+            : '海拔 --';
+        const latStr = `${Math.abs(focusLat).toFixed(2)}°${focusLat >= 0 ? 'N' : 'S'}`;
+        const lonStr = `${Math.abs(focusLon).toFixed(2)}°${focusLon >= 0 ? 'E' : 'W'}`;
+        this.elSelectedMeta.textContent = `${elevText} · ${latStr}, ${lonStr}`;
+      }
+      return;
+    }
     const iataBadge = ap.iata ? `/${ap.iata}` : '';
     if (this.elSelectedCode) this.elSelectedCode.textContent = `${ap.icao}${iataBadge}`;
     if (this.elSelectedName) this.elSelectedName.textContent = ap.cnName;
     if (this.elSelectedPath) {
       const pathParts = [ap.continent, ap.country, ap.state];
       if (ap.city && ap.city !== ap.state) pathParts.push(ap.city);
-      const wonderSuffix = ap.isWorldWonder ? ` · 世界奇观` : '';
-      this.elSelectedPath.textContent = `${pathParts.filter(Boolean).join(' / ')}${wonderSuffix}`;
+      this.elSelectedPath.textContent = pathParts.filter(Boolean).join(' / ');
     }
     if (this.elSelectedMeta) {
       const elevText = ap.elevationM != null ? `海拔 ${Math.round(ap.elevationM)}m` : '海拔 --';
@@ -666,34 +707,55 @@ export class MenuUI {
 
   _createAirportCard(ap, opts = {}) {
     const { showPath = false, wonderStyle = false, highlightTokens = null } = opts;
+    const isWonderCard = Boolean(wonderStyle && ap.isWorldWonder);
     const card = document.createElement('button');
     card.type = 'button';
-    const isSelected = ap.icao === this.state.airportIcao;
+    const isSelected =
+      ap.icao === this.state.airportIcao && Boolean(this.state.isWonderMode) === isWonderCard;
     card.className =
       'airport-card' +
       (isSelected ? ' selected' : '') +
-      (wonderStyle || ap.isWorldWonder ? ' is-wonder-card' : '');
+      (isWonderCard ? ' is-wonder-card' : '');
+
+    if (isWonderCard) {
+      const titleText = ap.wonderName || ap.cnName;
+      const nameHtml = highlightText(titleText, highlightTokens);
+      const wonderLbl = ap.wonderTag || '世界奇观';
+      const badgeHtml =
+        `<span class="ap-prov prov-world">${highlightText(wonderLbl, highlightTokens)}</span>` +
+        `<span class="ap-prov prov-intl">${highlightText(ap.country || '', highlightTokens)}</span>`;
+      const parts = [ap.continent, ap.country, ap.state];
+      const pathStr = parts.filter(Boolean).join(' · ');
+      const elevStr = ap.wonderFocus?.obstacleHeightM
+        ? `地标 ${ap.wonderFocus.obstacleHeightM}m`
+        : ap.elevationM != null
+          ? `海拔 ${Math.round(ap.elevationM)}m`
+          : '';
+      const metaLine = ['低空 / 高空巡航 · 机场开放降落', elevStr].filter(Boolean).join(' · ');
+      card.innerHTML = `
+        <div class="ap-card-top">
+          <span class="ap-code is-wonder-code">✦ 世界奇观</span>
+          <span class="ap-badges">${badgeHtml}</span>
+        </div>
+        <div class="ap-cn" title="${escapeHtml(titleText)}">${nameHtml}</div>
+        <div class="ap-path-line">${highlightText(pathStr, highlightTokens)}</div>
+        <div class="ap-meta">${metaLine}</div>
+      `;
+      card.addEventListener('click', () => this._selectAirport(ap, { isWonder: true }));
+      return card;
+    }
 
     const rwyMaxM = Math.round(Math.max(...ap.runways.map((r) => r.lengthM)));
     const iataBadge = ap.iata ? `/${ap.iata}` : '';
     const codeHtml = highlightText(`${ap.icao}${iataBadge}`, highlightTokens);
     const nameHtml = highlightText(ap.cnName, highlightTokens);
 
-    let badgeHtml = '';
-    if (ap.isWorldWonder) {
-      const wonderLbl = ap.wonderTag || '世界奇观';
-      badgeHtml += `<span class="ap-prov prov-world">${highlightText(wonderLbl, highlightTokens)}</span>`;
-    }
-    if (wonderStyle) {
-      badgeHtml += `<span class="ap-prov prov-intl">${highlightText(ap.country || '', highlightTokens)}</span>`;
-    } else if (!ap.isWorldWonder) {
-      const provClass = PROVINCE_BADGE_CLASS[ap.state] || PROVINCE_BADGE_CLASS[ap.province] || 'prov-intl';
-      const tagLabel = ap.city && ap.city !== ap.state ? ap.city : ap.state || ap.province || '';
-      badgeHtml += `<span class="ap-prov ${provClass}">${highlightText(tagLabel, highlightTokens)}</span>`;
-    }
+    const provClass = PROVINCE_BADGE_CLASS[ap.state] || PROVINCE_BADGE_CLASS[ap.province] || 'prov-intl';
+    const tagLabel = ap.city && ap.city !== ap.state ? ap.city : ap.state || ap.province || '';
+    const badgeHtml = `<span class="ap-prov ${provClass}">${highlightText(tagLabel, highlightTokens)}</span>`;
 
     let pathLineHtml = '';
-    if (showPath || wonderStyle) {
+    if (showPath) {
       const parts = [ap.continent, ap.country, ap.state];
       if (ap.city && ap.city !== ap.state) parts.push(ap.city);
       const pathStr = parts.filter(Boolean).join(' · ');
@@ -710,7 +772,7 @@ export class MenuUI {
       ${pathLineHtml}
       <div class="ap-meta">${ap.runways.length}条跑道 · 最长 ${rwyMaxM}m${elevStr}</div>
     `;
-    card.addEventListener('click', () => this._selectAirport(ap));
+    card.addEventListener('click', () => this._selectAirport(ap, { isWonder: false }));
     return card;
   }
 
@@ -1155,8 +1217,14 @@ export class MenuUI {
   }
 
   _renderRunwayOptions() {
-    if (!this.elRunwaySelect) return;
     const ap = this._getSelectedAirport();
+    const isWonder = Boolean(this.state.isWonderMode && ap?.isWorldWonder);
+    this.elRunwayControls?.classList.toggle('hidden', isWonder);
+    this.elWonderRunwayNote?.classList.toggle('hidden', !isWonder);
+    if (this.elRunwayBarLabel) {
+      this.elRunwayBarLabel.textContent = isWonder ? '奇观空域与降落说明' : '起降跑道与方向选择';
+    }
+    if (!this.elRunwaySelect) return;
     this.elRunwaySelect.innerHTML = '';
     if (!ap) return;
     ap.runways.forEach((r, idx) => {
@@ -1188,14 +1256,27 @@ export class MenuUI {
   }
 
   _syncButtonSelections() {
-    document.querySelectorAll('[data-scenario]').forEach((b) =>
-      b.classList.toggle('active', b.dataset.scenario === this.state.scenario),
-    );
+    const isWonder = Boolean(this.state.isWonderMode);
+    if (isWonder && this.state.scenario !== 'low_cruise' && this.state.scenario !== 'cruise') {
+      this.state.scenario = 'low_cruise';
+    }
+    if (this.elScenarioGrid) {
+      this.elScenarioGrid.classList.toggle('grid-2', isWonder);
+      this.elScenarioGrid.classList.toggle('grid-5', !isWonder);
+    }
+    this.elWonderScenarioHint?.classList.toggle('hidden', !isWonder);
+    document.querySelectorAll('[data-scenario]').forEach((b) => {
+      const sc = b.dataset.scenario;
+      const allowed = !isWonder || sc === 'low_cruise' || sc === 'cruise';
+      b.classList.toggle('hidden', !allowed);
+      b.disabled = !allowed;
+      b.classList.toggle('active', allowed && sc === this.state.scenario);
+    });
     document.querySelectorAll('[data-approach-type]').forEach((b) =>
       b.classList.toggle('active', b.dataset.approachType === this.state.approachType),
     );
     if (this.elApproachWrap) {
-      this.elApproachWrap.classList.toggle('visible', this.state.scenario === 'approach');
+      this.elApproachWrap.classList.toggle('visible', !isWonder && this.state.scenario === 'approach');
     }
     if (this.elApproachDesc) {
       this.elApproachDesc.textContent = APPROACH_TYPE_DESC[this.state.approachType] || APPROACH_TYPE_DESC.final_ils;
@@ -1204,7 +1285,7 @@ export class MenuUI {
       b.classList.toggle('active', b.dataset.emergencyType === this.state.emergencyType),
     );
     if (this.elEmergencyWrap) {
-      this.elEmergencyWrap.classList.toggle('visible', this.state.scenario === 'emergency');
+      this.elEmergencyWrap.classList.toggle('visible', !isWonder && this.state.scenario === 'emergency');
     }
     document.querySelectorAll('[data-time]').forEach((b) =>
       b.classList.toggle('active', b.dataset.time === this.state.timeOfDay),

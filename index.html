@@ -762,11 +762,15 @@
               <!-- 游戏场景选择 -->
               <div class="menu-section">
                 <label class="sec-label">游戏场景选择</label>
-                <div class="pill-grid grid-4">
+                <div id="menu-scenario-grid" class="pill-grid grid-5">
                   <button type="button" class="choice-btn active" data-scenario="takeoff">跑道起飞</button>
+                  <button type="button" class="choice-btn" data-scenario="low_cruise">低空巡航</button>
                   <button type="button" class="choice-btn" data-scenario="cruise">高空巡航</button>
                   <button type="button" class="choice-btn" data-scenario="approach">进近着陆</button>
                   <button type="button" class="choice-btn choice-danger" data-scenario="emergency">突发险情</button>
+                </div>
+                <div id="menu-wonder-scenario-hint" class="wonder-scenario-hint hidden">
+                  世界奇观场景仅支持低空 / 高空巡航 · 周边所有机场保持开放，飞行中可随时降落
                 </div>
 
                 <!-- Sub-options when 进近着陆 selected (5 professional approach modes) -->
@@ -853,7 +857,7 @@
               <div class="menu-section airport-sec">
                 <div class="airport-sec-head">
                   <div class="ap-head-left">
-                    <label class="sec-label">机场选择</label>
+                    <label class="sec-label">机场与奇观选择</label>
                     <div class="ap-mode-tabs" role="tablist" aria-label="机场分类方式">
                       <button type="button" class="airport-mode-btn active" data-ap-mode="region" role="tab" aria-selected="true">
                         行政区划 <span id="ap-count-region" class="ap-mode-count">0</span>
@@ -952,12 +956,17 @@
               </div>
 
               <div class="menu-section ap-runway-bar">
-                <label class="sec-label" for="menu-runway-select">起降跑道与方向选择</label>
+                <label id="ap-runway-bar-label" class="sec-label" for="menu-runway-select">起降跑道与方向选择</label>
                 <div class="ap-runway-row">
-                  <select id="menu-runway-select" class="menu-select"></select>
-                  <div class="m-rwy-dir-toggle">
-                    <button type="button" class="choice-btn xs active" id="menu-runway-end-le" data-menu-rwy-end="le">01 · 000°</button>
-                    <button type="button" class="choice-btn xs" id="menu-runway-end-he" data-menu-rwy-end="he">19 · 180°</button>
+                  <div id="ap-runway-controls" class="ap-runway-controls">
+                    <select id="menu-runway-select" class="menu-select"></select>
+                    <div class="m-rwy-dir-toggle">
+                      <button type="button" class="choice-btn xs active" id="menu-runway-end-le" data-menu-rwy-end="le">01 · 000°</button>
+                      <button type="button" class="choice-btn xs" id="menu-runway-end-he" data-menu-rwy-end="he">19 · 180°</button>
+                    </div>
+                  </div>
+                  <div id="ap-wonder-runway-note" class="ap-wonder-runway-note hidden">
+                    奇观空域默认巡航切入，不限定起降跑道 · 区域内所有机场跑道保持开放，随时可降落
                   </div>
                   <span id="ap-selected-meta" class="ap-runway-meta">海拔 35m · 40.08°N, 116.60°E</span>
                 </div>

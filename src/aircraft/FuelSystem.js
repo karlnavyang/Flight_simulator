@@ -117,14 +117,14 @@ export function getDumpMinRemainKg(spec) {
 /**
  * Default scenario fuel mass (kg):
  * - takeoff: 65%
- * - cruise: 55%
+ * - low_cruise / cruise: 55%
  * - approach / pattern: 22% (always below MLW)
  * - emergency: 78% (heavy post-takeoff load for authentic dump demo)
  */
 export function getDefaultScenarioFuelKg(spec, scenario = 'takeoff') {
   const fuel = getFuelSpec(spec);
   let frac = 0.65;
-  if (scenario === 'cruise') frac = 0.55;
+  if (scenario === 'cruise' || scenario === 'low_cruise') frac = 0.55;
   else if (scenario === 'approach' || scenario === 'pattern') frac = 0.22;
   else if (scenario === 'emergency') frac = 0.78;
   return fuel.capacityKg * frac;

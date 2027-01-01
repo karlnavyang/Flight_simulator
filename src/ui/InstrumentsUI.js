@@ -27,6 +27,7 @@ const CAMERA_LABELS = {
 
 const SCENARIO_LABELS = {
   takeoff: '跑道起飞',
+  low_cruise: '低空巡航',
   cruise: '高空巡航',
   approach: '进近着陆',
   emergency: '突发险情',
@@ -395,6 +396,7 @@ export class InstrumentsUI {
     timeOfDay,
     cameraMode,
     scenario,
+    isWonderMode = false,
     approachType = 'final_ils',
     camera,
     viewportW,
@@ -422,7 +424,8 @@ export class InstrumentsUI {
     this.elAcftBadge.textContent = liveryLabel
       ? `${spec.id} · ${spec.name} · ${liveryLabel}`
       : `${spec.id} · ${spec.name}`;
-    this.elAirportBadge.textContent = `${airport.icao} ${airport.cnName}`;
+    this.elAirportBadge.textContent =
+      isWonderMode && airport?.wonderName ? `✦ ${airport.wonderName}` : `${airport.icao} ${airport.cnName}`;
     this.elScenarioBadge.textContent =
       scenario === 'approach'
         ? `进近 · ${APPROACH_SUB_LABELS[approachType] || '五边直飞'}`

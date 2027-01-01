@@ -124,12 +124,15 @@ const URBAN_ZONES = [
   { lat: 48.8566, lon: 2.3522, radiusKm: 6.8, maxH: 48, density: 1.25, glass: 0.24 },   // Historic Haussmannian Paris Core
   { lat: 48.8422, lon: 2.3219, radiusKm: 1.8, maxH: 185, density: 1.20, glass: 0.65 },  // Tour Montparnasse / Front de Seine
   { lat: 48.9720, lon: 2.5180, radiusKm: 2.8, maxH: 52, density: 0.95, glass: 0.42 },   // Paris Nord 2 / Villepinte (just SW of CDG)
+  // Greater Cairo & Nile Valley Urban Core (safely East of Giza Necropolis Plateau)
+  { lat: 30.0444, lon: 31.2357, radiusKm: 5.5, maxH: 115, density: 1.32, glass: 0.36 }, // Downtown Cairo & Nile Corniche
+  { lat: 30.0131, lon: 31.2089, radiusKm: 4.0, maxH: 72, density: 1.25, glass: 0.25 },  // Giza City / Dokki / Mohandessin
 ];
 
 // Historic Inner Beijing height-limit zone (Forbidden City & Old Hutong Core)
 const HISTORIC_CORE = { lat: 39.918, lon: 116.397, radiusKm: 2.35 };
 
-// Iconic real-world skyline landmarks at exact WGS84 coordinates (Beijing + Dubai)
+// Iconic real-world skyline & world wonder landmarks at exact WGS84 coordinates (Beijing + Dubai + Giza Egypt)
 const LANDMARKS = [
   { id: 'china_zun', name: '中国尊 CITIC Tower', lat: 39.9125, lon: 116.4606, heightM: 528 },
   { id: 'cctv_hq', name: '央视总部大楼 CCTV HQ', lat: 39.9154, lon: 116.4638, heightM: 234 },
@@ -140,6 +143,11 @@ const LANDMARKS = [
   { id: 'central_tv', name: '中央广播电视塔', lat: 39.9186, lon: 116.3005, heightM: 405 },
   // Dubai Iconic Supertall Landmark (10.9 km SW of OMDB Runway 30R/30L departure!)
   { id: 'burj_khalifa', name: '哈利法塔 Burj Khalifa', lat: 25.197197, lon: 55.274376, heightM: 828, maxVisDist: 92000, groundOffset: 0 },
+  // Giza Necropolis World Wonders (individually ground-seated onto exact plateau DEM elevation!)
+  { id: 'giza_khufu', name: '胡夫大金字塔 Great Pyramid of Khufu', lat: 29.979235, lon: 31.134202, heightM: 138.5, maxVisDist: 92000, groundOffset: 0, exclusionRadiusM: 420 },
+  { id: 'giza_khafre', name: '哈夫拉金字塔 Pyramid of Khafre', lat: 29.975992, lon: 31.130833, heightM: 136.4, maxVisDist: 92000, groundOffset: 0, exclusionRadiusM: 400 },
+  { id: 'giza_menkaure', name: '孟卡拉金字塔 Pyramid of Menkaure', lat: 29.972496, lon: 31.128268, heightM: 61.0, maxVisDist: 92000, groundOffset: 0, exclusionRadiusM: 320 },
+  { id: 'giza_sphinx', name: '吉萨狮身人面像 Great Sphinx of Giza', lat: 29.975269, lon: 31.137567, heightM: 20.2, maxVisDist: 72000, groundOffset: 0, exclusionRadiusM: 280 },
 ];
 
 function hash2D(x, y, seed = 1337) {
@@ -195,8 +203,8 @@ export class CityBuildingsManager {
     this._elapsed = 0;
     this._currentTimeOfDay = 'day';
 
-    // Build shared PBR materials & multi-part architectural geometries once
-    this.archetypes = this._createArchetypes();
+    // Lazily built only if tile-based autogen buildings are requested (Clipmap terrain uses landmarks directly)
+    this.archetypes = null;
   }
 
   setEnabled(enabled) {
@@ -562,6 +570,10 @@ export class CityBuildingsManager {
 
     if (totalCount === 0) return;
 
+    if (!this.archetypes) {
+      this.archetypes = this._createArchetypes();
+    }
+
     // 2. Pack tile buildings into GPU InstancedMeshes (up to 4 draw groups per tile)
     const tileGroup = new THREE.Group();
     tileGroup.name = `Buildings_${entry.key}`;
@@ -684,16 +696,19 @@ export class CityBuildingsManager {
       rec.group.visible = dist < limit;
     }
 
-    // 4. Seat iconic skyline landmarks accurately onto streamed terrain elevation once loaded
+    // 4. Seat iconic skyline & world wonder landmarks accurately onto streamed terrain elevation as finer DEM tiles arrive
     if (terrainManager) {
       for (const lm of this._landmarkEntries) {
         const dist = Math.hypot(lm.mesh.position.x - playerPos.x, lm.mesh.position.z - playerPos.z);
         lm.mesh.visible = dist < (lm.maxVisDist || 58000);
-        if (!lm.settled && dist < 38000) {
+        if (dist < 42000) {
           const groundY = terrainManager.getElevationAt(lm.mesh.position.x, lm.mesh.position.z);
           if (Number.isFinite(groundY)) {
-            lm.mesh.position.y = groundY + (lm.groundOffset ?? -2);
-            lm.settled = true;
+            const targetY = groundY + (lm.groundOffset ?? -2);
+            if (!lm.settled || Math.abs(targetY - lm.mesh.position.y) > 0.25) {
+              lm.mesh.position.y = targetY;
+              lm.settled = true;
+            }
           }
         }
       }
@@ -745,7 +760,8 @@ export class CityBuildingsManager {
     for (const lm of this._landmarkEntries) {
       const dx = wx - lm.mesh.position.x;
       const dz = wz - lm.mesh.position.z;
-      if (dx * dx + dz * dz < 190 * 190) return true;
+      const r = lm.exclusionRadiusM || 190;
+      if (dx * dx + dz * dz < r * r) return true;
     }
     return false;
   }
@@ -1499,6 +1515,65 @@ export class CityBuildingsManager {
             console.warn('[CityBuildingsManager] Failed to load Burj_Khalifa_hq.glb:', err);
           },
         );
+      } else if (
+        lm.id === 'giza_khufu' ||
+        lm.id === 'giza_khafre' ||
+        lm.id === 'giza_menkaure' ||
+        lm.id === 'giza_sphinx'
+      ) {
+        const gizaModels = {
+          giza_khufu: './model/Giza_Khufu_hq.glb',
+          giza_khafre: './model/Giza_Khafre_hq.glb',
+          giza_menkaure: './model/Giza_Menkaure_hq.glb',
+          giza_sphinx: './model/Giza_Sphinx_hq.glb',
+        };
+        const glbUrl = gizaModels[lm.id];
+        const tod = this._currentTimeOfDay;
+        const litStoneMats = new Set([
+          'GIZA_Limestone',
+          'GIZA_TuraCasing',
+          'GIZA_AswanGranite',
+          'SPHINX_Bedrock',
+          'SPHINX_Face',
+          'SPHINX_Nemes',
+          'SPHINX_DreamStele',
+        ]);
+        this.gltfLoader.load(
+          glbUrl,
+          (gltf) => {
+            if (buildSeq !== this._landmarkBuildSeq) return;
+            const root = gltf.scene;
+            root.name = `${lm.id}_HQ_Model`;
+            root.traverse((obj) => {
+              if (!obj.isMesh || !obj.material) return;
+              obj.castShadow = true;
+              obj.receiveShadow = true;
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              for (const m of mats) {
+                if (litStoneMats.has(m.name)) {
+                  // Iconic Giza Sound & Light Show warm golden desert floodlighting at dusk & night!
+                  if (m.emissive) m.emissive.setHex(0xffb454);
+                  m.userData.customGlow = true;
+                  m.userData.dayEmissive = 0.0;
+                  m.userData.duskEmissive = 0.14;
+                  m.userData.nightEmissive = 0.34;
+                  m.emissiveIntensity =
+                    tod === 'night' ? 0.34 : tod === 'dusk' || tod === 'dawn' ? 0.14 : 0.0;
+                  m.envMap = this._envMap;
+                  m.envMapIntensity = 0.42;
+                  this.nightEmissiveMaterials.push(m);
+                  this.envReflectiveMaterials.push(m);
+                }
+                m.needsUpdate = true;
+              }
+            });
+            g.add(root);
+          },
+          undefined,
+          (err) => {
+            console.warn(`[CityBuildingsManager] Failed to load ${glbUrl}:`, err);
+          },
+        );
       }
 
       this.landmarksGroup.add(g);
@@ -1509,6 +1584,7 @@ export class CityBuildingsManager {
         settled: false,
         maxVisDist: lm.maxVisDist || 58000,
         groundOffset: lm.groundOffset ?? -2,
+        exclusionRadiusM: lm.exclusionRadiusM || 190,
       });
     }
   }
