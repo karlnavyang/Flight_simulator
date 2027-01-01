@@ -1,0 +1,55 @@
+[
+  {
+    "id": "5235",
+    "ident": "OMDB",
+    "icao": "OMDB",
+    "iata": "DXB",
+    "type": "large_airport",
+    "scheduled_service": true,
+    "name": "Dubai International Airport",
+    "lat": 25.252778,
+    "lon": 55.364444,
+    "elevation_ft": 62,
+    "iso_country": "AE",
+    "iso_region": "AE-DU",
+    "municipality": "Dubai",
+    "runways": [
+      {
+        "id": "232769",
+        "length_ft": 14275,
+        "width_ft": 197,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "12L",
+        "le_lat": 25.26673221,
+        "le_lon": 55.34663424,
+        "le_elev_ft": 13,
+        "le_heading_deg": 121.5,
+        "he_ident": "30R",
+        "he_lat": 25.24630243,
+        "he_lon": 55.38347564,
+        "he_elev_ft": 32,
+        "he_heading_deg": 301.5
+      },
+      {
+        "id": "232768",
+        "length_ft": 14590,
+        "width_ft": 197,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "12R",
+        "le_lat": 25.25614471,
+        "le_lon": 55.35836557,
+        "le_elev_ft": 13,
+        "le_heading_deg": 121.5,
+        "he_ident": "30L",
+        "he_lat": 25.23526416,
+        "he_lon": 55.39601984,
+        "he_elev_ft": 60,
+        "he_heading_deg": 301.5
+      }
+    ]
+  }
+]

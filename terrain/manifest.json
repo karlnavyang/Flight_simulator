@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-25T09:53:11.071Z",
-  "coverage": "Beijing (CN-11), Tianjin (CN-12), Hebei (CN-13), Shanxi (CN-14), Shandong (CN-37), Sichuan (CN-51), Yunnan (CN-53), Tibet (CN-54), French Polynesia / Tahiti & Bora Bora (PF), Alps / Austria & Switzerland (LOWI, LSGS)",
+  "generatedAt": "2027-01-01T04:35:51.000Z",
+  "coverage": "Beijing (CN-11), Tianjin (CN-12), Hebei (CN-13), Shanxi (CN-14), Shandong (CN-37), Sichuan (CN-51), Yunnan (CN-53), Tibet (CN-54), French Polynesia / Tahiti & Bora Bora (PF), Alps / Austria & Switzerland (LOWI, LSGS), Maldives Archipelago & Surrounding Atolls (MV: VRMM Malé, Kaafu, Gaafaru, Ari, Rasdhoo, Baa UNESCO, Vaavu, VRMG Addu)",
   "regions": [
     {
       "name": "beijing_hebei_full",
@@ -633,23 +633,166 @@
         13,
         14
       ]
+    },
+    {
+      "name": "maldives_archipelago_overview",
+      "minLat": -2.0,
+      "maxLat": 8.0,
+      "minLon": 71.5,
+      "maxLon": 75.5,
+      "zooms": [
+        6,
+        7
+      ]
+    },
+    {
+      "name": "maldives_central_atolls_chain",
+      "minLat": 2.65,
+      "maxLat": 5.7,
+      "minLon": 72.65,
+      "maxLon": 73.8,
+      "zooms": [
+        8,
+        9,
+        10
+      ]
+    },
+    {
+      "name": "maldives_addu_equator_chain",
+      "minLat": -0.95,
+      "maxLat": -0.15,
+      "minLon": 72.85,
+      "maxLon": 73.65,
+      "zooms": [
+        8,
+        9,
+        10
+      ]
+    },
+    {
+      "name": "kaafu_gaafaru_atolls_z11_12",
+      "minLat": 3.75,
+      "maxLat": 4.82,
+      "minLon": 73.25,
+      "maxLon": 73.76,
+      "zooms": [
+        11,
+        12
+      ]
+    },
+    {
+      "name": "vrmm_male_hulhumale_z13_14",
+      "minLat": 4.08,
+      "maxLat": 4.32,
+      "minLon": 73.4,
+      "maxLon": 73.62,
+      "zooms": [
+        13,
+        14
+      ]
+    },
+    {
+      "name": "south_male_maafushi_z13_14",
+      "minLat": 3.85,
+      "maxLat": 4.02,
+      "minLon": 73.38,
+      "maxLon": 73.53,
+      "zooms": [
+        13,
+        14
+      ]
+    },
+    {
+      "name": "ari_atoll_full_z11_12",
+      "minLat": 3.55,
+      "maxLat": 4.32,
+      "minLon": 72.68,
+      "maxLon": 73.08,
+      "zooms": [
+        11,
+        12
+      ]
+    },
+    {
+      "name": "rasdhoo_kuramathi_z13",
+      "minLat": 4.2,
+      "maxLat": 4.32,
+      "minLon": 72.92,
+      "maxLon": 73.05,
+      "zooms": [
+        13
+      ]
+    },
+    {
+      "name": "baa_atoll_unesco_z11_12",
+      "minLat": 4.98,
+      "maxLat": 5.34,
+      "minLon": 72.84,
+      "maxLon": 73.22,
+      "zooms": [
+        11,
+        12
+      ]
+    },
+    {
+      "name": "baa_hanifaru_bay_z13",
+      "minLat": 5.1,
+      "maxLat": 5.24,
+      "minLon": 73.04,
+      "maxLon": 73.18,
+      "zooms": [
+        13
+      ]
+    },
+    {
+      "name": "vaavu_atoll_z11_12",
+      "minLat": 3.28,
+      "maxLat": 3.75,
+      "minLon": 73.32,
+      "maxLon": 73.76,
+      "zooms": [
+        11,
+        12
+      ]
+    },
+    {
+      "name": "addu_atoll_z11_12",
+      "minLat": -0.74,
+      "maxLat": -0.56,
+      "minLon": 73.06,
+      "maxLon": 73.26,
+      "zooms": [
+        11,
+        12
+      ]
+    },
+    {
+      "name": "vrmg_gan_airport_z13_14",
+      "minLat": -0.73,
+      "maxLat": -0.64,
+      "minLon": 73.11,
+      "maxLon": 73.21,
+      "zooms": [
+        13,
+        14
+      ]
     }
   ],
-  "tileCountPerLayer": 9435,
+  "tileCountPerLayer": 10146,
   "elevation": {
     "format": "terrarium-png",
     "encodingFormulaMeters": "R * 256 + G + B / 256 - 32768",
     "source": "https://registry.opendata.aws/terrain-tiles/",
-    "tilesOk": 9435,
+    "tilesOk": 10146,
     "tilesFailed": 0,
-    "totalMB": 684.73
+    "totalMB": 696.74
   },
   "satellite": {
     "format": "jpeg",
     "source": "ESRI World Imagery",
-    "tilesOk": 9435,
+    "tilesOk": 10146,
     "tilesFailed": 0,
-    "totalMB": 150.45
+    "totalMB": 153.49
   },
   "airports": {
     "source": "https://ourairports.com/data/",
@@ -676,14 +819,16 @@
     "frenchPolynesiaFilter": "international scheduled airport (NTAA / PPT) + Bora Bora scenic airport (NTTB / BOB)",
     "frenchPolynesiaByArchipelago": {
       "society": 2
-    }
+    },
+    "maldivesAirports": 2,
+    "maldivesFilter": "Velana International Airport (VRMM / MLE, Malé) + Gan International Airport (VRMG / GAN, Addu Atoll)"
   },
   "nightlights": {
     "format": "viirs-black-marble-png",
     "zoom": 8,
     "source": "https://gibs.earthdata.nasa.gov/ (VIIRS Black Marble Level 8)",
-    "tilesOk": 555,
+    "tilesOk": 595,
     "tilesFailed": 0,
-    "totalMB": 31.95
+    "totalMB": 33.23
   }
 }

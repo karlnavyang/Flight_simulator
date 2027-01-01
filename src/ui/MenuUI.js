@@ -18,6 +18,12 @@ const PROVINCE_BADGE_CLASS = {
   四川: 'prov-sc',
   云南: 'prov-yn',
   西藏: 'prov-xz',
+  香港: 'prov-world',
+  东京: 'prov-world',
+  新加坡: 'prov-world',
+  迪拜: 'prov-world',
+  马尔代夫: 'prov-world',
+  加州: 'prov-world',
   世界奇观: 'prov-world',
 };
 

@@ -17,6 +17,8 @@ import {
   varying,
 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { DEG2RAD, clamp } from './geo.js';
 
 // Beijing–Hebei real urban centers & height envelopes (lat, lon, radiusKm, maxHeightM, densityBoost, glassShare)
@@ -70,12 +72,50 @@ const URBAN_ZONES = [
   { lat: 29.653, lon: 91.117, radiusKm: 7.5, maxH: 52, density: 0.92, glass: 0.18 },    // Lhasa Valley
   { lat: 29.267, lon: 88.881, radiusKm: 4.5, maxH: 40, density: 0.80, glass: 0.14 },    // Shigatse
   { lat: 29.649, lon: 94.361, radiusKm: 4.0, maxH: 38, density: 0.78, glass: 0.14 },    // Nyingchi Bayi
+  // Dubai Metropolitan & Skyline Corridor (visible immediately on OMDB takeoff & approach!)
+  { lat: 25.1972, lon: 55.2744, radiusKm: 3.6, maxH: 265, density: 1.45, glass: 0.84 }, // Downtown Dubai / Burj Khalifa
+  { lat: 25.2110, lon: 55.2800, radiusKm: 3.2, maxH: 220, density: 1.35, glass: 0.80 }, // DIFC / Sheikh Zayed Road
+  { lat: 25.2680, lon: 55.3180, radiusKm: 4.2, maxH: 105, density: 1.15, glass: 0.55 }, // Deira / Dubai Creek
+  { lat: 25.2240, lon: 55.3520, radiusKm: 4.0, maxH: 110, density: 1.05, glass: 0.62 }, // Dubai Festival City / Garhoud
+  { lat: 25.0800, lon: 55.1400, radiusKm: 4.0, maxH: 235, density: 1.35, glass: 0.82 }, // Dubai Marina / JLT
+  // Hong Kong Metropolitan, Tung Chung & Victoria Harbour Skyline (visible immediately on VHHH departure & approach!)
+  { lat: 22.2895, lon: 113.9415, radiusKm: 2.6, maxH: 155, density: 1.25, glass: 0.56 }, // Tung Chung New Town (across channel from VHHH!)
+  { lat: 22.2815, lon: 114.1585, radiusKm: 3.4, maxH: 310, density: 1.55, glass: 0.85 }, // Central / Admiralty / Wan Chai (IFC & Bank of China)
+  { lat: 22.3035, lon: 114.1605, radiusKm: 3.2, maxH: 320, density: 1.50, glass: 0.84 }, // West Kowloon / Tsim Sha Tsui (ICC)
+  { lat: 22.2800, lon: 114.1850, radiusKm: 2.8, maxH: 220, density: 1.40, glass: 0.72 }, // Causeway Bay / North Point
+  { lat: 22.3710, lon: 114.1140, radiusKm: 3.6, maxH: 195, density: 1.30, glass: 0.62 }, // Tsuen Wan / Tsing Yi
+  // Tokyo Bay Metropolitan & Skyline Corridor (visible immediately on RJTT Haneda takeoff & approach!)
+  { lat: 35.6275, lon: 139.7760, radiusKm: 3.2, maxH: 155, density: 1.25, glass: 0.72 }, // Odaiba / Ariake Waterfront (just north of Haneda!)
+  { lat: 35.6285, lon: 139.7405, radiusKm: 3.0, maxH: 175, density: 1.30, glass: 0.74 }, // Shinagawa / Osaki
+  { lat: 35.6812, lon: 139.7671, radiusKm: 4.2, maxH: 255, density: 1.50, glass: 0.80 }, // Marunouchi / Ginza / Toranomon / Roppongi
+  { lat: 35.6895, lon: 139.6917, radiusKm: 3.8, maxH: 265, density: 1.48, glass: 0.82 }, // Shinjuku Skyscraper District
+  { lat: 35.6580, lon: 139.7016, radiusKm: 3.0, maxH: 225, density: 1.40, glass: 0.78 }, // Shibuya
+  { lat: 35.4550, lon: 139.6320, radiusKm: 3.8, maxH: 245, density: 1.30, glass: 0.75 }, // Yokohama Minato Mirai (SW of Haneda!)
+  // Singapore Metropolitan, Marina Bay & East Coast Skyline (visible on WSSS Changi departure & approach!)
+  { lat: 1.2830, lon: 103.8515, radiusKm: 3.4, maxH: 285, density: 1.50, glass: 0.86 }, // Marina Bay / Raffles Place CBD
+  { lat: 1.3045, lon: 103.8318, radiusKm: 3.0, maxH: 215, density: 1.35, glass: 0.76 }, // Orchard Road / Novena
+  { lat: 1.3530, lon: 103.9445, radiusKm: 3.2, maxH: 95, density: 1.15, glass: 0.42 },  // Tampines / Pasir Ris (just west of Changi!)
+  { lat: 1.3120, lon: 103.9200, radiusKm: 3.4, maxH: 120, density: 1.18, glass: 0.54 }, // East Coast / Bedok / Katong
+  // Maldives Malé Capital Island & Hulhumalé Skyline (tightly island-bounded across Sinamalé Bridge from VRMM!)
+  { lat: 4.1750, lon: 73.5095, radiusKm: 0.82, maxH: 76, density: 1.45, glass: 0.44 },  // Malé Capital Dense Island Skyline
+  { lat: 4.2140, lon: 73.5430, radiusKm: 0.72, maxH: 68, density: 1.25, glass: 0.48 },  // Hulhumalé Phase 1
+  { lat: 4.2285, lon: 73.5470, radiusKm: 0.72, maxH: 82, density: 1.30, glass: 0.50 },  // Hulhumalé Phase 2 (Hiyaa Towers)
+  // San Francisco Bay Area Skyline (visible on KSFO 28R/28L & 01R/01L departure/approach!)
+  { lat: 37.7897, lon: -122.3972, radiusKm: 2.8, maxH: 265, density: 1.45, glass: 0.78 }, // Downtown SF / Financial District
+  { lat: 37.7760, lon: -122.3960, radiusKm: 2.4, maxH: 155, density: 1.25, glass: 0.65 }, // SoMa / Mission Bay
+  { lat: 37.8044, lon: -122.2712, radiusKm: 3.0, maxH: 145, density: 1.15, glass: 0.52 }, // Oakland Downtown (across SF Bay)
+  { lat: 37.6590, lon: -122.3920, radiusKm: 2.2, maxH: 62, density: 0.95, glass: 0.55 },  // South San Francisco Biotech
+  // Los Angeles Metropolitan Skyline (visible on KLAX 25R/24R arrival & departure!)
+  { lat: 34.0505, lon: -118.2551, radiusKm: 3.4, maxH: 285, density: 1.42, glass: 0.78 }, // Downtown LA (Wilshire Grand / US Bank)
+  { lat: 34.0575, lon: -118.4145, radiusKm: 2.6, maxH: 175, density: 1.28, glass: 0.74 }, // Century City / Westwood
+  { lat: 34.0155, lon: -118.4910, radiusKm: 2.8, maxH: 78, density: 1.05, glass: 0.48 },  // Santa Monica / Marina del Rey
+  { lat: 33.9460, lon: -118.3740, radiusKm: 2.4, maxH: 68, density: 1.05, glass: 0.52 },  // El Segundo / Century Blvd Corridor
 ];
 
 // Historic Inner Beijing height-limit zone (Forbidden City & Old Hutong Core)
 const HISTORIC_CORE = { lat: 39.918, lon: 116.397, radiusKm: 2.35 };
 
-// Iconic real-world Beijing skyline landmarks at exact WGS84 coordinates
+// Iconic real-world skyline landmarks at exact WGS84 coordinates (Beijing + Dubai)
 const LANDMARKS = [
   { id: 'china_zun', name: '中国尊 CITIC Tower', lat: 39.9125, lon: 116.4606, heightM: 528 },
   { id: 'cctv_hq', name: '央视总部大楼 CCTV HQ', lat: 39.9154, lon: 116.4638, heightM: 234 },
@@ -84,6 +124,8 @@ const LANDMARKS = [
   { id: 'wangjing_soho', name: '望京 SOHO', lat: 39.9963, lon: 116.4807, heightM: 200 },
   { id: 'olympic_tower', name: '北京奥林匹克塔', lat: 40.0086, lon: 116.3910, heightM: 246 },
   { id: 'central_tv', name: '中央广播电视塔', lat: 39.9186, lon: 116.3005, heightM: 405 },
+  // Dubai Iconic Supertall Landmark (10.9 km SW of OMDB Runway 30R/30L departure!)
+  { id: 'burj_khalifa', name: '哈利法塔 Burj Khalifa', lat: 25.197197, lon: 55.274376, heightM: 828, maxVisDist: 92000, groundOffset: 0 },
 ];
 
 function hash2D(x, y, seed = 1337) {
@@ -121,7 +163,14 @@ export class CityBuildingsManager {
     this.envReflectiveMaterials = []; // glass facades & landmarks that reflect sky envMap
     this._envMap = null;
     this._aerialUniforms = null;
-    this._landmarkEntries = []; // { mesh, lat, lon, settled }
+    this._landmarkEntries = []; // { mesh, lat, lon, settled, maxVisDist, groundOffset }
+    this._landmarkBuildSeq = 0;
+
+    // Draco-enabled GLTFLoader for handcrafted Blender skyline landmarks (e.g., Burj Khalifa 828m)
+    this.gltfLoader = new GLTFLoader();
+    this.dracoLoader = new DRACOLoader();
+    this.dracoLoader.setDecoderPath('./assets/draco/');
+    this.gltfLoader.setDRACOLoader(this.dracoLoader);
 
     // Offscreen canvas for fast satellite pixel extraction
     this._satCanvas = document.createElement('canvas');
@@ -585,7 +634,16 @@ export class CityBuildingsManager {
       const glowTarget =
         timeOfDay === 'night' ? 1.48 : timeOfDay === 'dusk' ? 0.62 : timeOfDay === 'dawn' ? 0.38 : 0.0;
       for (const mat of this.nightEmissiveMaterials) {
-        mat.emissiveIntensity = glowTarget;
+        if (mat.userData?.customGlow) {
+          mat.emissiveIntensity =
+            timeOfDay === 'night'
+              ? mat.userData.nightEmissive
+              : timeOfDay === 'dusk' || timeOfDay === 'dawn'
+                ? mat.userData.duskEmissive
+                : mat.userData.dayEmissive;
+        } else {
+          mat.emissiveIntensity = glowTarget;
+        }
       }
     }
 
@@ -612,15 +670,15 @@ export class CityBuildingsManager {
       rec.group.visible = dist < limit;
     }
 
-    // 4. Seat iconic Beijing landmarks accurately onto streamed terrain elevation once loaded
+    // 4. Seat iconic skyline landmarks accurately onto streamed terrain elevation once loaded
     if (terrainManager) {
       for (const lm of this._landmarkEntries) {
         const dist = Math.hypot(lm.mesh.position.x - playerPos.x, lm.mesh.position.z - playerPos.z);
-        lm.mesh.visible = dist < 58000;
-        if (!lm.settled && dist < 32000) {
+        lm.mesh.visible = dist < (lm.maxVisDist || 58000);
+        if (!lm.settled && dist < 38000) {
           const groundY = terrainManager.getElevationAt(lm.mesh.position.x, lm.mesh.position.z);
           if (Number.isFinite(groundY)) {
-            lm.mesh.position.y = groundY - 2;
+            lm.mesh.position.y = groundY + (lm.groundOffset ?? -2);
             lm.settled = true;
           }
         }
@@ -1240,6 +1298,7 @@ export class CityBuildingsManager {
 
   _buildLandmarks(defaultElevM) {
     this._clearLandmarks();
+    const buildSeq = ++this._landmarkBuildSeq;
 
     const addBeacon = (parent, x, y, z, radius = 2.6) => {
       const bMat = new THREE.MeshBasicMaterial({ color: 0xff2233 });
@@ -1273,7 +1332,7 @@ export class CityBuildingsManager {
 
       const g = new THREE.Group();
       g.name = `Landmark_${lm.id}`;
-      g.position.set(xz.x, defaultElevM - 2, xz.z);
+      g.position.set(xz.x, defaultElevM + (lm.groundOffset ?? -2), xz.z);
 
       if (lm.id === 'china_zun') {
         // 中国尊 CITIC Tower (528m) — iconic concave waisted silhouette tapering inward then flaring at crown
@@ -1368,10 +1427,75 @@ export class CityBuildingsManager {
         spire.position.y = 327;
         g.add(shaft, pod, spire);
         addBeacon(g, 0, 408, 0, 3.0);
+      } else if (lm.id === 'burj_khalifa') {
+        // 哈利法塔 Burj Khalifa (828m, Dubai) — Handcrafted Blender 3D Model (Y-shaped spiraling tiers + 243m telescopic spire)
+        // Pulsing HDR red aviation obstruction beacons atop 828m spire & mid-spire tiers
+        addBeacon(g, 0, 829.5, 0, 3.6);
+        addBeacon(g, 0, 757.5, 0, 2.8);
+        addBeacon(g, 0, 640.0, 0, 2.8);
+        for (const azDeg of [65, 185, 305]) {
+          const a = azDeg * DEG2RAD;
+          addBeacon(g, Math.sin(a) * 14, 586.0, -Math.cos(a) * 14, 2.4);
+        }
+
+        const tod = this._currentTimeOfDay;
+        this.gltfLoader.load(
+          './model/Burj_Khalifa_hq.glb',
+          (gltf) => {
+            if (buildSeq !== this._landmarkBuildSeq) return;
+            const burjRoot = gltf.scene;
+            burjRoot.name = 'Burj_Khalifa_HQ_Model';
+            burjRoot.traverse((obj) => {
+              if (!obj.isMesh || !obj.material) return;
+              obj.castShadow = true;
+              obj.receiveShadow = true;
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              for (const m of mats) {
+                if (m.name === 'BURJ_CurtainGlass') {
+                  m.userData.customGlow = true;
+                  m.userData.dayEmissive = 0.06;
+                  m.userData.duskEmissive = 0.68;
+                  m.userData.nightEmissive = 1.42;
+                  m.emissiveIntensity =
+                    tod === 'night' ? 1.42 : tod === 'dusk' || tod === 'dawn' ? 0.68 : 0.06;
+                  m.envMap = this._envMap;
+                  m.envMapIntensity = 1.25;
+                  this.nightEmissiveMaterials.push(m);
+                  this.envReflectiveMaterials.push(m);
+                } else if (m.name === 'BURJ_CrownLight') {
+                  m.userData.customGlow = true;
+                  m.userData.dayEmissive = 0.35;
+                  m.userData.duskEmissive = 1.65;
+                  m.userData.nightEmissive = 2.85;
+                  m.emissiveIntensity =
+                    tod === 'night' ? 2.85 : tod === 'dusk' || tod === 'dawn' ? 1.65 : 0.35;
+                  this.nightEmissiveMaterials.push(m);
+                } else if (m.name === 'BURJ_TitaniumSteel' || m.name === 'BURJ_Mechanical') {
+                  m.envMap = this._envMap;
+                  m.envMapIntensity = 1.15;
+                  this.envReflectiveMaterials.push(m);
+                }
+                m.needsUpdate = true;
+              }
+            });
+            g.add(burjRoot);
+          },
+          undefined,
+          (err) => {
+            console.warn('[CityBuildingsManager] Failed to load Burj_Khalifa_hq.glb:', err);
+          },
+        );
       }
 
       this.landmarksGroup.add(g);
-      this._landmarkEntries.push({ mesh: g, lat: lm.lat, lon: lm.lon, settled: false });
+      this._landmarkEntries.push({
+        mesh: g,
+        lat: lm.lat,
+        lon: lm.lon,
+        settled: false,
+        maxVisDist: lm.maxVisDist || 58000,
+        groundOffset: lm.groundOffset ?? -2,
+      });
     }
   }
 }

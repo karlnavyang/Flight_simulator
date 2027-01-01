@@ -14,7 +14,9 @@ import {
   dot,
   pow,
   sqrt,
+  floor,
   fract,
+  select,
   dFdx,
   dFdy,
   clamp as tslClamp,
@@ -355,6 +357,7 @@ export class TerrainManager {
       uOceanShallowColor: uniform(new THREE.Color(0x174d68)),
       uNightLightsIntensity: uniform(0.0),
       uInvNightLightsSpan: uniform(1 / this.nightLightsStack.spanM),
+      uRenderOriginXZ: uniform(new THREE.Vector2(0, 0)),
       uCloudShadowStrength: uniform(q.enableCloudShadows === false ? 0.0 : 0.58),
       uTerrainShadowScale: uniform(q.terrainShadowScale ?? 1.0),
       uCavityAoScale: uniform(q.terrainCavityAoScale ?? 1.0),
@@ -487,6 +490,13 @@ export class TerrainManager {
   updateTime(dt) {
     if (this.sharedUniforms?.uTime && dt > 0) {
       this.sharedUniforms.uTime.value = (this.sharedUniforms.uTime.value + dt) % 10000;
+    }
+  }
+
+  /** Compensates render-time floating-origin shifts so world-anchored procedural night lights stay continuous. */
+  setOriginOffset(ox = 0, oz = 0) {
+    if (this.sharedUniforms?.uRenderOriginXZ) {
+      this.sharedUniforms.uRenderOriginXZ.value.set(ox, oz);
     }
   }
 
@@ -1192,11 +1202,14 @@ export class TerrainManager {
     })();
 
     // 4. Layer 5 Fragment Emissive Stage: NASA GIBS VIIRS Black Marble Nighttime City Lights
-    //    True dark-velvet night-aviation optics: ~85% of urban blocks stay deep night black (0.005..0.016 linear)
-    //    while crisp anti-aliased orthogonal avenues, cross-streets, intersections & sparse jewel-like
-    //    sodium-amber / warm-gold / cool-LED pinpoint lamps shine strictly inside real 520 km VIIRS footprints!
+    //    Organic, non-grid night-aviation optics: ~85% of urban space stays deep velvet black while
+    //    heavily domain-warped, broken Voronoi arterial veins and 3 non-harmonic, rotated, jittered
+    //    pinpoint scatter layers (53 m / 137 m / 367 m) create irregular urban clusters, curving beaded
+    //    boulevards, dark parks/voids, and jewel-like sodium-amber / warm-gold / cool-LED light fields
+    //    strictly inside real 520 km VIIRS footprints (zero Cartesian grid / bedspring regularity!).
     mat.emissiveNode = Fn(() => {
       const localXZ = vLocalXZ;
+      const worldXZ = positionWorld.xz.add(sharedU.uRenderOriginXZ);
       const uvNight = localXZ.add(ringU.uRingToNightLights).mul(sharedU.uInvNightLightsSpan).add(0.5);
       const dNight = length(uvNight.sub(0.5));
       const nightEdgeFade = float(1.0).sub(smoothstep(float(0.38), float(0.495), dNight));
@@ -1205,9 +1218,9 @@ export class TerrainManager {
       const viirsLuma = dot(viirsRaw, vec3(0.299, 0.587, 0.114));
 
       // Clean dark countryside threshold -> punchy VIIRS metropolitan & highway density
-      const viirsClean = smoothstep(float(0.022), float(0.96), viirsLuma);
-      const viirsBody = pow(viirsClean, float(1.30));
-      const viirsCore = pow(smoothstep(float(0.36), float(0.96), viirsLuma), float(1.55));
+      const viirsClean = smoothstep(float(0.020), float(0.95), viirsLuma);
+      const viirsBody = pow(viirsClean, float(1.26));
+      const viirsCore = pow(smoothstep(float(0.34), float(0.95), viirsLuma), float(1.50));
 
       // Lightweight surface masks so night lights stay off water, airport runways & steep mountain cliffs
       const demN = computeClipmapWorldNormal();
@@ -1220,96 +1233,265 @@ export class TerrainManager {
       const flatBlend = quickSat.a;
 
       const camDist = length(positionWorld.sub(cameraPosition));
-      const nearFade = float(1.0).sub(smoothstep(float(1800.0), float(18000.0), camDist));
-      const streetFade = float(1.0).sub(smoothstep(float(3500.0), float(28000.0), camDist));
-      const avenueFade = float(1.0).sub(smoothstep(float(25000.0), float(115000.0), camDist));
+      const nearFade = float(1.0).sub(smoothstep(float(1800.0), float(16000.0), camDist));
+      const ultraFade = float(1.0).sub(smoothstep(float(1000.0), float(5800.0), camDist));
+      const fineFade = float(1.0).sub(smoothstep(float(2600.0), float(15500.0), camDist));
+      const midFade = float(1.0).sub(smoothstep(float(9000.0), float(48000.0), camDist));
+      const farScatterFade = float(1.0).sub(smoothstep(float(35000.0), float(145000.0), camDist));
+      const arterialFade = float(1.0).sub(smoothstep(float(20000.0), float(88000.0), camDist));
+      const arterialNearSoften = smoothstep(float(900.0), float(4500.0), camDist);
 
-      // Multi-scale organic district & lamp noise taps (zero extra texture slots!)
-      const nMacro = texture(detailTex, positionWorld.xz.mul(0.00055));
-      const nDistrict = texture(detailTex, positionWorld.xz.mul(0.0021));
-      const nStreet = texture(detailTex, positionWorld.xz.mul(0.0115));
-      const nLamp = texture(detailTex, positionWorld.xz.mul(0.046));
-
-      // Gentle warp so arterial roads follow organic topography while retaining authentic city grid structure
-      const warpXZ = positionWorld.xz.add(vec2(nMacro.r.sub(0.5), nMacro.g.sub(0.5)).mul(165.0));
-      const rotXZ = vec2(
-        warpXZ.x.mul(0.866).sub(warpXZ.y.mul(0.5)),
-        warpXZ.x.mul(0.5).add(warpXZ.y.mul(0.866)),
-      );
-
-      // Analytical crisp street grid helper: returns vec2(lineMask, intersectionMask)
-      const evalGrid = (coordXZ, spacingM, halfWidth) => {
-        const g = abs(fract(coordXZ.div(spacingM)).sub(0.5));
-        const lx = float(1.0).sub(smoothstep(halfWidth.mul(0.28), halfWidth, g.x));
-        const lz = float(1.0).sub(smoothstep(halfWidth.mul(0.28), halfWidth, g.y));
-        return vec2(max(lx, lz), lx.mul(lz));
+      // Precision-safe analytic 2D -> 3D hash (zero sin() drift, zero texture tiling!)
+      const hash32 = (p) => {
+        const p3 = fract(vec3(p.x, p.y, p.x).mul(vec3(0.1031, 0.1030, 0.0973)));
+        const p3b = p3.add(dot(p3, vec3(p3.y, p3.z, p3.x).add(33.33)));
+        return fract(
+          vec3(
+            p3b.x.add(p3b.y).mul(p3b.z),
+            p3b.x.add(p3b.z).mul(p3b.y),
+            p3b.y.add(p3b.z).mul(p3b.x),
+          ),
+        );
       };
 
-      // Distance-widened widths prevent sub-pixel shimmer at 31,000 ft while staying razor-thin on approach
-      const aveW = tslClamp(float(0.032).add(camDist.mul(0.0000018)), float(0.032), float(0.11));
-      const subW = tslClamp(float(0.042).add(camDist.mul(0.0000032)), float(0.042), float(0.13));
+      const rotVec = (p, c, s) => vec2(p.x.mul(c).sub(p.y.mul(s)), p.x.mul(s).add(p.y.mul(c)));
 
-      // 1. Primary urban avenues / ring-road grid (~560 m blocks) + rotated suburban arterial web (~820 m)
-      const gAve = evalGrid(warpXZ, float(560.0), aveW);
-      const gDiag = evalGrid(rotXZ, float(820.0), aveW.mul(0.9));
-      const diagDistrict = smoothstep(float(0.56), float(0.76), nMacro.b);
-      const majorLine = mix(gAve.x, max(gAve.x.mul(0.55), gDiag.x), diagDistrict)
-        .mul(smoothstep(float(0.22), float(0.62), nDistrict.r.add(viirsCore.mul(0.45))))
-        .mul(avenueFade);
-      const majorHub = mix(gAve.y, max(gAve.y, gDiag.y), diagDistrict).mul(avenueFade);
+      // Multi-scale rotated, incommensurate isotropic noise taps (ONLY .rg — avoids .b rock strata stripes!)
+      const pRot29 = rotVec(worldXZ, float(0.8746), float(0.4848));
+      const pRot112 = rotVec(worldXZ, float(-0.3746), float(0.9272));
+      const nUltraMacro = texture(detailTex, pRot29.mul(0.00014)).rg;
+      const nMacroA = texture(detailTex, pRot29.mul(0.00037)).rg;
+      const nMacroB = texture(detailTex, pRot112.mul(0.00083)).rg;
+      const nMidA = texture(detailTex, pRot29.mul(0.00241)).rg;
+      const nMidB = texture(detailTex, pRot112.mul(0.00613)).rg;
 
-      // 2. Secondary urban cross-streets (~140 m blocks, crisp on descent & approach)
-      const gSub = evalGrid(warpXZ, float(140.0), subW);
-      const blockPresence = smoothstep(float(0.28), float(0.68), nDistrict.g.add(viirsCore.mul(0.35)));
-      const minorLine = gSub.x.mul(blockPresence).mul(streetFade);
-      const minorHub = gSub.y.mul(blockPresence).mul(streetFade);
+      // 1. Gently curved, selectively broken Voronoi arterial web (replaces regular Cartesian grids!)
+      //    Uses ONLY ultra-smooth ~7 km macro warp so roads bend gracefully like real highways
+      //    and ring roads — ZERO high-frequency squiggles or lava-crack distortion!
+      const warpArterialXZ = worldXZ.add(nUltraMacro.sub(0.5).mul(260.0));
 
-      // 3. Discrete twinkling streetlight beads along avenues/streets + sparse illuminated building windows
-      const lampBeads = smoothstep(float(0.38), float(0.84), nLamp.a);
-      const streetLights = majorLine
-        .mul(float(0.55).add(lampBeads.mul(0.65).mul(nearFade)))
-        .add(minorLine.mul(float(0.38).add(lampBeads.mul(0.62).mul(nearFade))).mul(0.72));
+      const evalVoronoiWeb = (coordXZ, cellScaleM) => {
+        const q = coordXZ.div(cellScaleM);
+        const iCell = floor(q);
+        const fCell = fract(q);
+        const d1 = float(9.0).toVar();
+        const d2 = float(9.0).toVar();
+        const bestHash = float(0.0).toVar();
 
-      const windowSparks = pow(smoothstep(float(0.72), float(0.96), nLamp.a), float(3.4))
-        .mul(blockPresence)
-        .mul(nearFade);
-      const cruiseTwinkle = pow(smoothstep(float(0.64), float(0.95), nStreet.a), float(3.2))
-        .mul(float(1.0).sub(smoothstep(float(18000.0), float(95000.0), camDist)));
-      const intersections = max(majorHub.mul(1.15), minorHub.mul(0.85));
-      const pinpoints = max(max(intersections, windowSparks.mul(1.15)), cruiseTwinkle.mul(0.95));
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const offset = vec2(float(dx), float(dy));
+            const neighbor = iCell.add(offset);
+            const h = hash32(neighbor.add(vec2(17.3, 53.7)));
+            // 80% irregular seed jitter creates organic, non-square districts
+            const jitter = h.xy.mul(0.80).add(0.10);
+            const d = length(offset.add(jitter).sub(fCell));
+
+            const isCloser = d.lessThan(d1);
+            const isSecond = d.lessThan(d2);
+            const nextD2 = select(isCloser, d1, select(isSecond, d, d2));
+            const nextD1 = select(isCloser, d, d1);
+            const nextHash = select(isCloser, h.z, bestHash);
+            d2.assign(nextD2);
+            d1.assign(nextD1);
+            bestHash.assign(nextHash);
+          }
+        }
+        return vec3(d2.sub(d1), d1, bestHash);
+      };
+
+      const vor = evalVoronoiWeb(warpArterialXZ, float(680.0));
+      const roadW = tslClamp(float(0.011).add(camDist.mul(0.0000013)), float(0.011), float(0.072));
+      const rawRoad = float(1.0).sub(smoothstep(roadW.mul(0.22), roadW, vor.x));
+
+      // Selectively break ~55% of Voronoi edges so arterials appear as graceful sparse corridors (no honeycomb!)
+      const roadGate = smoothstep(
+        float(0.42),
+        float(0.80),
+        nMacroB.r.mul(0.54).add(nMidA.g.mul(0.46)).add(viirsCore.mul(0.10)),
+      );
+      const roadVar = float(0.32).add(nMidB.r.mul(0.68));
+      // Keep continuous arterial glow subtle up close so discrete crisp round streetlamps dominate on approach
+      const arterialLine = rawRoad
+        .mul(roadGate)
+        .mul(roadVar)
+        .mul(float(0.30).add(arterialNearSoften.mul(0.70)))
+        .mul(arterialFade);
+      // Soft arterial corridor where discrete crisp streetlamps & commercial lights naturally cluster denser
+      const roadCorridor = float(1.0).sub(smoothstep(float(0.015), float(0.18), vor.x)).mul(roadGate);
+
+      // 2. Organic multi-scale urban cluster & dark-void mask (preserves real dark parks & unlit blocks!)
+      const patchBase = nMacroA.r
+        .mul(0.34)
+        .add(nMacroB.g.mul(0.28))
+        .add(nMidA.r.mul(0.22))
+        .add(vor.z.mul(0.16));
+      const clusterPatch = smoothstep(float(0.22), float(0.78), patchBase);
+      const localUrbanDensity = tslClamp(viirsBody.mul(0.74).add(viirsCore.mul(0.26)), float(0.0), float(1.0))
+        .mul(float(0.14).add(clusterPatch.mul(0.86)));
+
+      // 3. Exact, seam-free 2x2 jittered pinpoint light scatter helper (NO coordinate warp -> razor-round jewels!):
+      //    78% XY jitter + stochastic existence + random size + random brightness + per-lamp color temp.
+      //    Guaranteed zero cell-edge clipping for haloRadius <= 0.35 (max rHalo = 0.504 < 0.61).
+      const evalLightScatter = (coordXZ, cellSizeM, densityField, coreRadius, haloRadius, seedVec) => {
+        const q = coordXZ.div(cellSizeM).sub(0.5);
+        const base = floor(q);
+        const f = fract(q);
+
+        const energySum = float(0.0).toVar();
+        const coolSum = float(0.0).toVar();
+        const peakMax = float(0.0).toVar();
+        const densGate = smoothstep(float(0.0), float(0.06), densityField);
+
+        for (let dy = 0; dy <= 1; dy++) {
+          for (let dx = 0; dx <= 1; dx++) {
+            const offset = vec2(float(dx), float(dy));
+            const cell = base.add(offset);
+            const h1 = hash32(cell.add(seedVec));
+            const h2 = hash32(cell.add(seedVec.mul(1.73)).add(vec2(71.3, 193.7)));
+
+            const jitterPos = offset.add(h1.xy.mul(0.78).add(0.11));
+            const dist = length(f.add(0.5).sub(jitterPos));
+
+            const exists = float(1.0)
+              .sub(smoothstep(densityField.sub(0.035), densityField.add(0.035), h1.z))
+              .mul(densGate);
+
+            const sizeVar = float(0.62).add(h2.x.mul(0.82));
+            const brightVar = float(0.28).add(pow(h2.y, float(1.55)).mul(1.26));
+            const rCore = coreRadius.mul(sizeVar);
+            const rHalo = haloRadius.mul(sizeVar);
+
+            const core = float(1.0).sub(smoothstep(rCore.mul(0.18), rCore, dist));
+            const halo = float(1.0).sub(smoothstep(rHalo.mul(0.12), rHalo, dist));
+            const lamp = core.mul(0.88).add(halo.mul(halo).mul(0.28)).mul(exists).mul(brightVar);
+
+            // ~18% crisp cool-white/cyan LED lamps scattered naturally among warm sodium & gold lamps
+            const isCool = smoothstep(float(0.80), float(0.92), h2.z);
+
+            energySum.addAssign(lamp);
+            coolSum.addAssign(lamp.mul(isCool));
+            peakMax.assign(max(peakMax, core.mul(exists).mul(brightVar)));
+          }
+        }
+        return vec3(energySum, coolSum, peakMax);
+      };
+
+      // Four prime-ratio, differently rotated, UNWARPED scatter fields -> razor-round, non-grid pinpoints!
+      // Layer 0: Ultra-fine approach street & courtyard lamps (29 m, rotated 37 deg)
+      const coord0 = rotVec(worldXZ, float(0.7986), float(0.6018));
+      const dens0 = tslClamp(
+        localUrbanDensity.mul(0.78).add(roadCorridor.mul(viirsBody).mul(0.45)),
+        float(0.0),
+        float(0.88),
+      );
+      const rCore0 = tslClamp(float(0.064).add(camDist.mul(0.000018)), float(0.064), float(0.20));
+      const rHalo0 = tslClamp(rCore0.mul(1.65), float(0.11), float(0.33));
+      const sc0 = evalLightScatter(coord0, float(29.0), dens0, rCore0, rHalo0, vec2(5.7, 91.3));
+
+      // Layer A: Fine urban lamps & intersections (61 m, rotated 19 deg)
+      const coordA = rotVec(worldXZ, float(0.9455), float(0.3256));
+      const densA = tslClamp(
+        localUrbanDensity.mul(0.74).add(roadCorridor.mul(viirsBody).mul(0.38)),
+        float(0.0),
+        float(0.86),
+      );
+      const rCoreA = tslClamp(float(0.056).add(camDist.mul(0.0000095)), float(0.056), float(0.21));
+      const rHaloA = tslClamp(rCoreA.mul(1.75), float(0.10), float(0.34));
+      const scA = evalLightScatter(coordA, float(61.0), densA, rCoreA, rHaloA, vec2(11.3, 47.9));
+
+      // Layer B: Mid-scale urban clusters, plazas & compounds (149 m, rotated 67 deg)
+      const coordB = rotVec(worldXZ, float(0.3907), float(0.9205));
+      const densB = tslClamp(
+        localUrbanDensity.mul(0.68).add(roadCorridor.mul(viirsBody).mul(0.28)),
+        float(0.0),
+        float(0.82),
+      );
+      const rCoreB = tslClamp(float(0.048).add(camDist.mul(0.0000048)), float(0.048), float(0.22));
+      const rHaloB = tslClamp(rCoreB.mul(1.80), float(0.09), float(0.35));
+      const scB = evalLightScatter(coordB, float(149.0), densB, rCoreB, rHaloB, vec2(83.7, 29.1));
+
+      // Layer C: Cruise-altitude city constellations & satellite towns (367 m, rotated 128 deg)
+      const coordC = rotVec(worldXZ, float(-0.6157), float(0.7880));
+      const densC = tslClamp(
+        localUrbanDensity.mul(0.62).add(viirsCore.mul(0.18)),
+        float(0.0),
+        float(0.80),
+      );
+      const rCoreC = tslClamp(float(0.044).add(camDist.mul(0.0000022)), float(0.044), float(0.23));
+      const rHaloC = tslClamp(rCoreC.mul(1.65), float(0.08), float(0.35));
+      const scC = evalLightScatter(coordC, float(367.0), densC, rCoreC, rHaloC, vec2(197.3, 131.9));
+
+      const scatterEnergy = sc0.x
+        .mul(ultraFade)
+        .mul(0.84)
+        .add(scA.x.mul(fineFade).mul(0.94))
+        .add(scB.x.mul(midFade).mul(0.98))
+        .add(scC.x.mul(farScatterFade).mul(0.88));
+      const scatterCool = sc0.y
+        .mul(ultraFade)
+        .mul(0.84)
+        .add(scA.y.mul(fineFade).mul(0.94))
+        .add(scB.y.mul(midFade).mul(0.98))
+        .add(scC.y.mul(farScatterFade).mul(0.88));
+      const coolFrac = tslClamp(scatterCool.div(max(scatterEnergy, float(0.001))), float(0.0), float(1.0));
+      const peakSpark = max(
+        max(sc0.z.mul(ultraFade), scA.z.mul(fineFade)),
+        max(scB.z.mul(midFade), scC.z.mul(farScatterFade).mul(0.92)),
+      );
 
       // Satellite-guided dark park / farmland clearing on approach (keeps dark green parks genuinely dark!)
       const sColSat = sqrt(max(quickSat.rgb, vec3(0.0001)));
       const sLumaSat = dot(sColSat, vec3(0.299, 0.587, 0.114));
-      const urbanPaving = smoothstep(float(0.16), float(0.50), sLumaSat);
+      const urbanPaving = smoothstep(float(0.15), float(0.48), sLumaSat);
       const parkClearing = float(1.0).sub(forestMask.mul(0.88));
       const urbanAffinity = mix(
         parkClearing,
-        float(0.18).add(urbanPaving.mul(0.82)).mul(parkClearing),
+        float(0.16).add(urbanPaving.mul(0.84)).mul(parkClearing),
         nearFade,
       );
 
-      // TRUE DARK-NIGHT RADIANCE BUDGET (with night exposure 0.86 & Bloom threshold 0.94):
-      // - Unlit urban block interiors stay velvety dark (0.005..0.018 linear, ZERO beige washout!)
-      // - Distant cruise horizon (> 55 km) softly blends into warm VIIRS city-constellation glow (0.05..0.14 linear)
-      // - Crisp street filaments glow vivid amber-gold (0.20..0.52 linear)
-      // - Sparse intersections & pinpoint lamps sparkle brightly (0.60..1.12 linear -> delicate bloom stars!)
-      const farHorizonGlow = smoothstep(float(40000.0), float(120000.0), camDist).mul(0.095);
-      const darkBlockFloor = float(0.005).add(viirsCore.mul(0.011)).add(farHorizonGlow);
-      const filamentEnergy = streetLights.mul(float(0.28).add(viirsCore.mul(0.24)));
-      const starEnergy = pinpoints.mul(float(0.55).add(viirsCore.mul(0.45)));
-      const rawEnergy = viirsBody.mul(darkBlockFloor.add(filamentEnergy).add(starEnergy)).mul(urbanAffinity);
+      // TRUE DARK-NIGHT RADIANCE BUDGET (with night exposure 0.86 & Bloom threshold ~0.94):
+      // - Unlit areas stay velvety black (0.003..0.011 linear, zero muddy washout!)
+      // - Distant horizon (> 42 km) blends organically into patchy VIIRS constellation glow
+      // - Subtle curving Voronoi arterial corridors glow soft amber (0.14..0.30 linear)
+      // - Crisp round scattered pinpoint lamps dominate visually from dim embers to bloom stars (0.30..1.25 linear)
+      const farHorizonGlow = smoothstep(float(42000.0), float(130000.0), camDist)
+        .mul(0.095)
+        .mul(float(0.45).add(clusterPatch.mul(0.75)));
+      const darkBlockFloor = float(0.0035)
+        .add(viirsCore.mul(0.008))
+        .mul(float(0.35).add(clusterPatch.mul(0.65)))
+        .add(farHorizonGlow);
+      const arterialEnergy = arterialLine.mul(float(0.15).add(viirsCore.mul(0.14)));
+      const pointEnergy = scatterEnergy
+        .mul(float(0.50).add(viirsCore.mul(0.36)))
+        .add(peakSpark.mul(float(0.38).add(viirsCore.mul(0.30))));
+      const rawEnergy = viirsBody.mul(darkBlockFloor.add(arterialEnergy).add(pointEnergy)).mul(urbanAffinity);
 
-      // Rich saturated aviation night spectrum (deep sodium orange -> warm arterial gold -> crisp white-gold & cool LED dots)
-      const deepSodium = vec3(1.0, 0.34, 0.05);
-      const warmAmber = vec3(1.0, 0.56, 0.14);
-      const brightGold = vec3(1.0, 0.82, 0.48);
-      const coolLed = vec3(0.78, 0.90, 1.0);
+      // Rich natural night aviation color spectrum (sodium orange -> warm gold -> ivory -> cool LED)
+      const deepSodium = vec3(1.0, 0.33, 0.05);
+      const warmAmber = vec3(1.0, 0.58, 0.16);
+      const brightGold = vec3(1.0, 0.84, 0.52);
+      const coolLed = vec3(0.76, 0.89, 1.0);
 
-      const filamentTint = mix(deepSodium, warmAmber, smoothstep(float(0.05), float(0.55), streetLights.add(viirsCore.mul(0.4))));
-      const starTint = mix(filamentTint, brightGold, tslClamp(pinpoints.mul(0.75).add(viirsCore.mul(0.25)), float(0.0), float(1.0)));
-      const ledDistrict = smoothstep(float(0.68), float(0.88), nDistrict.b).mul(0.48).mul(pinpoints);
-      const lightColor = mix(starTint, coolLed, ledDistrict);
+      const districtWarmth = smoothstep(float(0.18), float(0.82), nMacroB.r.mul(0.65).add(vor.z.mul(0.35)));
+      const baseTint = mix(
+        deepSodium,
+        warmAmber,
+        tslClamp(districtWarmth.mul(0.65).add(arterialLine.mul(0.35)).add(viirsCore.mul(0.20)), float(0.0), float(1.0)),
+      );
+      const starTint = mix(
+        baseTint,
+        brightGold,
+        tslClamp(peakSpark.mul(0.68).add(viirsCore.mul(0.20)), float(0.0), float(1.0)),
+      );
+      const ledMix = tslClamp(
+        coolFrac.mul(float(0.55).add(smoothstep(float(0.35), float(0.85), nMacroA.g).mul(0.45))),
+        float(0.0),
+        float(0.85),
+      );
+      const lightColor = mix(starTint, coolLed, ledMix);
 
       // Strict physical clearing: dark runways (let 3D runway edge/PAPI lights pop!), black oceans/lakes & dark cliff faces
       const runwayClear = float(1.0).sub(smoothstep(float(0.10), float(0.78), flatBlend).mul(0.96));
@@ -1326,7 +1508,7 @@ export class TerrainManager {
         .mul(cliffClear)
         .mul(farAtten);
 
-      return min(emissiveOut, vec3(1.18));
+      return min(emissiveOut, vec3(1.25));
     })();
 
     return mat;

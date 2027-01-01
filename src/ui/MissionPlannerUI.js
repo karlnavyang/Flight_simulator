@@ -305,6 +305,8 @@ export class MissionPlannerUI {
   }
 
   setDepartureAirport(airport, specOrSpeed) {
+    const prevIcao = this.departureAirport?.icao || null;
+    const airportChanged = Boolean(airport && airport.icao !== prevIcao);
     this.departureAirport = airport;
     if (specOrSpeed && typeof specOrSpeed === 'object') {
       this.aircraftSpec = specOrSpeed;
@@ -317,6 +319,14 @@ export class MissionPlannerUI {
     if (this.destIcao && this.destIcao === airport?.icao) {
       this.destIcao = '';
       if (this.elDestSelect) this.elDestSelect.value = '';
+    }
+    if (airportChanged) {
+      this.centerLat = airport.lat;
+      this.centerLon = airport.lon;
+      if (this.zoom < 7.0 || this.zoom > 11.0) {
+        this.zoom = 8.4;
+      }
+      this._syncZoomDisplay();
     }
     this._syncUi();
     this.render();

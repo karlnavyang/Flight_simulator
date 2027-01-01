@@ -1,0 +1,73 @@
+[
+  {
+    "id": "26748",
+    "ident": "VHHH",
+    "icao": "VHHH",
+    "iata": "HKG",
+    "type": "large_airport",
+    "scheduled_service": true,
+    "name": "Hong Kong International Airport",
+    "lat": 22.308889,
+    "lon": 113.914444,
+    "elevation_ft": 28,
+    "iso_country": "HK",
+    "iso_region": "HK-NT",
+    "municipality": "Hong Kong",
+    "runways": [
+      {
+        "id": "236345",
+        "length_ft": 12467,
+        "width_ft": 197,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "07C",
+        "le_lat": 22.3106416,
+        "le_lon": 113.8967239,
+        "le_elev_ft": 28,
+        "le_heading_deg": 70.84,
+        "he_ident": "25C",
+        "he_lat": 22.3218556,
+        "he_lon": 113.9315764,
+        "he_elev_ft": 28,
+        "he_heading_deg": 250.84
+      },
+      {
+        "id": "236346",
+        "length_ft": 12467,
+        "width_ft": 197,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "07R",
+        "le_lat": 22.2962947,
+        "le_lon": 113.8971495,
+        "le_elev_ft": 28,
+        "le_heading_deg": 70.84,
+        "he_ident": "25L",
+        "he_lat": 22.3075086,
+        "he_lon": 113.9320020,
+        "he_elev_ft": 28,
+        "he_heading_deg": 250.84
+      },
+      {
+        "id": "351890",
+        "length_ft": 12467,
+        "width_ft": 197,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "07L",
+        "le_lat": 22.3205987,
+        "le_lon": 113.8788373,
+        "le_elev_ft": 28,
+        "le_heading_deg": 70.84,
+        "he_ident": "25R",
+        "he_lat": 22.3318126,
+        "he_lon": 113.9136898,
+        "he_elev_ft": 28,
+        "he_heading_deg": 250.84
+      }
+    ]
+  }
+]

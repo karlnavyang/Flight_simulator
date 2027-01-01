@@ -1,0 +1,72 @@
+[
+  {
+    "id": "26607",
+    "ident": "VRMM",
+    "icao": "VRMM",
+    "iata": "MLE",
+    "type": "large_airport",
+    "scheduled_service": true,
+    "name": "Velana International Airport",
+    "lat": 4.191833,
+    "lon": 73.529128,
+    "elevation_ft": 6,
+    "iso_country": "MV",
+    "iso_region": "MV-MLE",
+    "municipality": "Malé",
+    "runways": [
+      {
+        "id": "237517",
+        "length_ft": 11155,
+        "width_ft": 197,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "18",
+        "le_lat": 4.212590,
+        "le_lon": 73.531000,
+        "le_elev_ft": 6,
+        "le_heading_deg": 180.0,
+        "he_ident": "36",
+        "he_lat": 4.182000,
+        "he_lon": 73.531000,
+        "he_elev_ft": 6,
+        "he_heading_deg": 360.0
+      }
+    ]
+  },
+  {
+    "id": "26606",
+    "ident": "VRMG",
+    "icao": "VRMG",
+    "iata": "GAN",
+    "type": "medium_airport",
+    "scheduled_service": true,
+    "name": "Gan International Airport",
+    "lat": -0.693333,
+    "lon": 73.155556,
+    "elevation_ft": 6,
+    "iso_country": "MV",
+    "iso_region": "MV-01",
+    "municipality": "Addu City",
+    "runways": [
+      {
+        "id": "237516",
+        "length_ft": 10778,
+        "width_ft": 164,
+        "surface": "CON",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "10",
+        "le_lat": -0.690451,
+        "le_lon": 73.138351,
+        "le_elev_ft": 6,
+        "le_heading_deg": 98.4,
+        "he_ident": "28",
+        "he_lat": -0.694792,
+        "he_lon": 73.167548,
+        "he_elev_ft": 6,
+        "he_heading_deg": 278.4
+      }
+    ]
+  }
+]

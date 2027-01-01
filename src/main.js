@@ -924,6 +924,7 @@ class FlightSimulatorApp {
     this._renderOriginX = 0;
     this._renderOriginZ = 0;
     this.environment?.volumetricClouds?.setOriginOffset?.(0, 0);
+    this.terrain?.setOriginOffset?.(0, 0);
     if (showLoader) this._setLoading('正在加载地形瓦片、3D跑道与周边NPC机群...');
 
     const airport =
@@ -2717,6 +2718,7 @@ class FlightSimulatorApp {
     const ox = this._renderOriginX;
     const oz = this._renderOriginZ;
     this.environment.volumetricClouds?.setOriginOffset?.(ox, oz);
+    this.terrain?.setOriginOffset?.(ox, oz);
 
     if (ox !== 0 || oz !== 0) {
       this.scene.position.set(-ox, 0, -oz);

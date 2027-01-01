@@ -1,0 +1,73 @@
+[
+  {
+    "id": "26887",
+    "ident": "WSSS",
+    "icao": "WSSS",
+    "iata": "SIN",
+    "type": "large_airport",
+    "scheduled_service": true,
+    "name": "Singapore Changi International Airport",
+    "lat": 1.359167,
+    "lon": 103.989444,
+    "elevation_ft": 22,
+    "iso_country": "SG",
+    "iso_region": "SG-02",
+    "municipality": "Singapore",
+    "runways": [
+      {
+        "id": "238798",
+        "length_ft": 13123,
+        "width_ft": 197,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "02L",
+        "le_lat": 1.3498095,
+        "le_lon": 103.9778499,
+        "le_elev_ft": 22,
+        "le_heading_deg": 23.0,
+        "he_ident": "20R",
+        "he_lat": 1.3828857,
+        "he_lon": 103.9918938,
+        "he_elev_ft": 15,
+        "he_heading_deg": 203.0
+      },
+      {
+        "id": "238799",
+        "length_ft": 13123,
+        "width_ft": 197,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "02C",
+        "le_lat": 1.3272670,
+        "le_lon": 103.9842876,
+        "le_elev_ft": 16,
+        "le_heading_deg": 23.0,
+        "he_ident": "20C",
+        "he_lat": 1.3603431,
+        "he_lon": 103.9983315,
+        "he_elev_ft": 19,
+        "he_heading_deg": 203.0
+      },
+      {
+        "id": "238800",
+        "length_ft": 13123,
+        "width_ft": 197,
+        "surface": "ASP",
+        "lighted": true,
+        "closed": false,
+        "le_ident": "02R",
+        "le_lat": 1.3206542,
+        "le_lon": 103.9998709,
+        "le_elev_ft": 21,
+        "le_heading_deg": 23.0,
+        "he_ident": "20L",
+        "he_lat": 1.3537303,
+        "he_lon": 104.0139148,
+        "he_elev_ft": 18,
+        "he_heading_deg": 203.0
+      }
+    ]
+  }
+]

@@ -14,6 +14,13 @@ const PROVINCE_BY_REGION = {
   'PF-WI': '法属波利尼西亚',
   'PF-MI': '法属波利尼西亚',
   'PF-TG': '法属波利尼西亚',
+  'AE-DU': '迪拜',
+  'HK-NT': '香港',
+  'JP-13': '东京',
+  'SG-02': '新加坡',
+  'MV-MLE': '马累',
+  'MV-01': '阿杜环礁',
+  'US-CA': '加利福尼亚州',
 };
 
 /** Canonical display order for continents as the global airport database grows. */
@@ -36,6 +43,11 @@ const COUNTRY_SEARCH_ALIASES = {
   瑞士: 'switzerland ch schweiz alps matterhorn 阿尔卑斯 马特洪峰',
   尼泊尔: 'nepal np himalaya everest 喜马拉雅 珠峰 珠穆朗玛峰',
   法属波利尼西亚: 'french polynesia pf tahiti bora bora moorea 大溪地 塔希提 波拉波拉 茉莉雅 南太平洋',
+  阿联酋: 'uae united arab emirates dubai dxb omdb 中东 迪拜 阿拉伯联合酋长国 阿联酋航空',
+  日本: 'japan jp tokyo haneda hnd rjtt 东京 羽田 日本航空 全日空 jal ana',
+  新加坡: 'singapore sg changi sin wsss jewel 新加坡 樟宜 星耀樟宜 新加坡航空 新航 sia',
+  马尔代夫: 'maldives mv male velana mle vrmm gan vrmg addu atoll 马尔代夫 马累 维拉纳 甘岛 环礁 水飞 印度洋 度假 海岛',
+  美国: 'usa us united states california san francisco los angeles sfo ksfo lax klax 美国 加州 加利福尼亚 旧金山 洛杉矶 美联航 达美 美航 ual dal aal',
 };
 
 const CONTINENT_SEARCH_ALIASES = {
@@ -53,13 +65,20 @@ const STATE_SEARCH_ALIASES = {
   河北: 'hebei hb',
   山西: 'shanxi sx',
   山东: 'shandong sd',
-  四川: 'sichuan sc chuan shu chengdu jiuzhai daocheng kangding 成都 九寨 稻城 康定',
+  四川: 'sichuan sc chuan shu chengdu jiuzhai daocheng kangding tianfu tfu zutf 成都 天府 太阳神鸟 九寨 稻城 康定',
   云南: 'yunnan yn dian kunming lijiang dali shangrila xishuangbanna 昆明 丽江 大理 香格里拉 版纳',
   西藏: 'tibet xizang xz lhasa nyingchi shigatse qamdo ngari everest 拉萨 林芝 日喀则 昌都 阿里 珠峰',
   蒂罗尔州: 'tyrol tirol',
   瓦莱州: 'valais wallis',
   科西省: 'koshi province 1',
   社会群岛: 'society islands tahiti bora bora moorea papeete 大溪地 塔希提 帕皮提 波拉波拉 茉莉雅',
+  迪拜: 'dubai dxb omdb emirates burj khalifa 迪拜国际机场 阿联酋 哈利法塔',
+  香港: 'hong kong hk hkg vhhh chek lap kok 赤鱲角 香港国际机场 国泰 cathay 维多利亚港',
+  东京: 'tokyo tokyo bay haneda hnd rjtt 东京湾 羽田机场 东京羽田国际机场 东京国际机场 jal ana',
+  新加坡: 'singapore changi sin wsss jewel 新加坡樟宜国际机场 樟宜机场 星耀樟宜 新航 sia',
+  马累: 'male hulhule velana mle vrmm maldives 马累 维拉纳国际机场 瑚湖尔岛 中马友谊大桥 水上飞机',
+  阿杜环礁: 'addu atoll gan vrmg maldives equator 阿杜环礁 甘岛 甘岛国际机场 赤道',
+  加利福尼亚州: 'california ca san francisco bay area los angeles sfo ksfo lax klax 加州 加利福尼亚 旧金山 湾区 洛杉矶 太平洋西海岸',
 };
 
 function buildAirportSearchText(ap) {
@@ -247,7 +266,7 @@ const AIRPORT_CN_META = {
   ZBXZ: { cnName: '忻州五台山机场', province: '山西', city: '忻州', priority: 27, featured: true, typeOverride: 'medium_airport', archStyle: 'regional_modern', terminalSide: 1 },
   ZBSG: { cnName: '朔州滋润机场', province: '山西', city: '朔州', priority: 28, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
   // === 四川 (CN-51, 17 座商业航班机场) ===
-  ZUTF: { cnName: '成都天府国际机场', province: '四川', city: '成都', priority: 29, featured: true, archStyle: 'zbad_hub', terminalSide: -1 },
+  ZUTF: { cnName: '成都天府国际机场', province: '四川', city: '成都', priority: 29, featured: true, archStyle: 'zutf_hub', terminalSide: 1 },
   ZUUU: { cnName: '成都双流国际机场', province: '四川', city: '成都', priority: 30, featured: true, archStyle: 'zbaa_hub', terminalSide: -1 },
   ZUMY: { cnName: '绵阳南郊机场', province: '四川', city: '绵阳', priority: 35, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
   ZUYB: { cnName: '宜宾五粮液机场', province: '四川', city: '宜宾', priority: 36, featured: true, archStyle: 'regional_modern', terminalSide: 1 },
@@ -311,6 +330,132 @@ const AIRPORT_CN_META = {
   // === 法属波利尼西亚 / 大溪地 (PF, 国际枢纽 NTAA + 波拉波拉观景机场 NTTB) ===
   NTAA: { cnName: '大溪地法阿国际机场', continent: '大洋洲', country: '法属波利尼西亚', state: '社会群岛', province: '法属波利尼西亚', city: '大溪地·帕皮提', priority: 104, featured: true, isWorldWonder: true, wonderTag: '大溪地', archStyle: 'regional_coastal', terminalSide: 1 },
   NTTB: { cnName: '波拉波拉机场', continent: '大洋洲', country: '法属波利尼西亚', state: '社会群岛', province: '法属波利尼西亚', city: '波拉波拉', priority: 105, featured: true, isWorldWonder: true, wonderTag: '波拉波拉', archStyle: 'regional_coastal', terminalSide: 1 },
+  // === 阿联酋 / 迪拜 (AE-DU, 全球超级国际枢纽 OMDB / DXB) ===
+  OMDB: {
+    cnName: '迪拜国际机场',
+    continent: '亚洲',
+    country: '阿联酋',
+    state: '迪拜',
+    province: '迪拜',
+    city: '迪拜',
+    priority: 95,
+    featured: true,
+    isWorldWonder: true,
+    wonderTag: '迪拜 · 阿联酋枢纽',
+    archStyle: 'omdb_hub',
+    terminalSide: 1, // Concourses A/B/C/D & Terminals 1/3 sit SSW (right of 12L->30R)
+    onlineScenic: true,
+  },
+  // === 中国香港 (HK-NT, 亚洲超级国际枢纽 VHHH / HKG 赤鱲角三跑道海岛机场) ===
+  VHHH: {
+    cnName: '香港国际机场',
+    continent: '亚洲',
+    country: '中国',
+    state: '香港',
+    province: '香港',
+    city: '香港',
+    priority: 3,
+    featured: true,
+    isWorldWonder: true,
+    wonderTag: '赤鱲角 · 三跑道海岛枢纽',
+    archStyle: 'vhhh_hub',
+    terminalSide: 1, // T1/T2/Midfield sit SSE (right of Centre Runway 07C->25C)
+    onlineScenic: true,
+  },
+  // === 日本 / 东京 (JP-13, 东京湾四跑道超级国际枢纽 RJTT / HND) ===
+  RJTT: {
+    cnName: '东京羽田国际机场',
+    continent: '亚洲',
+    country: '日本',
+    state: '东京',
+    province: '东京',
+    city: '东京',
+    priority: 94,
+    featured: true,
+    isWorldWonder: true,
+    wonderTag: '东京湾 · 四跑道枢纽',
+    archStyle: 'rjtt_hub',
+    terminalSide: 1,
+    onlineScenic: true,
+  },
+  // === 新加坡 (SG-02, 亚洲超级门户枢纽 WSSS / SIN 星耀樟宜三跑道机场) ===
+  WSSS: {
+    cnName: '新加坡樟宜国际机场',
+    continent: '亚洲',
+    country: '新加坡',
+    state: '新加坡',
+    province: '新加坡',
+    city: '新加坡',
+    priority: 93,
+    featured: true,
+    isWorldWonder: true,
+    wonderTag: '星耀樟宜 · 亚洲门户',
+    archStyle: 'wsss_hub',
+    terminalSide: 1,
+    onlineScenic: true,
+  },
+  // === 马尔代夫 (MV, 印度洋珊瑚环礁门户枢纽 VRMM 马累维拉纳 + VRMG 赤道甘岛) ===
+  VRMM: {
+    cnName: '马尔代夫马累维拉纳国际机场',
+    continent: '亚洲',
+    country: '马尔代夫',
+    state: '马累',
+    province: '马尔代夫',
+    city: '马累',
+    priority: 96,
+    featured: true,
+    isWorldWonder: true,
+    wonderTag: '印度洋环礁 · 海岛空港',
+    archStyle: 'vrmm_hub',
+    terminalSide: 1, // Main international terminals & aprons sit WEST (right of 18->36)
+    onlineScenic: true,
+  },
+  VRMG: {
+    cnName: '马尔代夫甘岛国际机场',
+    continent: '亚洲',
+    country: '马尔代夫',
+    state: '阿杜环礁',
+    province: '马尔代夫',
+    city: '阿杜市',
+    priority: 97,
+    featured: true,
+    isWorldWonder: true,
+    wonderTag: '赤道环礁 · 甘岛机场',
+    archStyle: 'regional_coastal',
+    terminalSide: -1, // Terminal & apron sit NORTH (left of 10->28)
+    onlineScenic: true,
+  },
+  // === 美国 / 加利福尼亚州 (US-CA, 太平洋西海岸两大门户枢纽 KSFO 旧金山 + KLAX 洛杉矶) ===
+  KSFO: {
+    cnName: '旧金山国际机场',
+    continent: '北美洲',
+    country: '美国',
+    state: '加利福尼亚州',
+    province: '加州',
+    city: '旧金山',
+    priority: 91,
+    featured: true,
+    isWorldWonder: true,
+    wonderTag: '旧金山湾 · 四跑道交叉枢纽',
+    archStyle: 'ksfo_hub',
+    terminalSide: -1,
+    onlineScenic: true,
+  },
+  KLAX: {
+    cnName: '洛杉矶国际机场',
+    continent: '北美洲',
+    country: '美国',
+    state: '加利福尼亚州',
+    province: '加州',
+    city: '洛杉矶',
+    priority: 90,
+    featured: true,
+    isWorldWonder: true,
+    wonderTag: '洛杉矶 · 太平洋四跑道枢纽',
+    archStyle: 'klax_hub',
+    terminalSide: 1,
+    onlineScenic: true,
+  },
 };
 
 function normalizeSurface(surfStr, fallback = 'CON') {
@@ -356,16 +501,28 @@ export function isCommercialAirlineAirport(a) {
  * guaranteeing every selectable airport has clean normalized runway geometry.
  */
 export async function loadBeijingHebeiAirports() {
-  const [resNorth, resSw, resPf] = await Promise.all([
+  const [resNorth, resSw, resPf, resUae, resHk, resJp, resSg, resMv, resUs] = await Promise.all([
     fetch('./terrain/airports/north_china_shandong_airports.json'),
     fetch('./terrain/airports/southwest_china_airports.json'),
     fetch('./terrain/airports/french_polynesia_airports.json'),
+    fetch('./terrain/airports/uae_airports.json'),
+    fetch('./terrain/airports/hong_kong_airports.json'),
+    fetch('./terrain/airports/japan_airports.json'),
+    fetch('./terrain/airports/singapore_airports.json'),
+    fetch('./terrain/airports/maldives_airports.json'),
+    fetch('./terrain/airports/usa_airports.json'),
   ]);
   if (!resNorth.ok) throw new Error(`Failed to load north airport database: ${resNorth.status}`);
   const rawNorth = await resNorth.json();
   const rawSw = resSw.ok ? await resSw.json() : [];
   const rawPf = resPf.ok ? await resPf.json() : [];
-  const raw = [...rawNorth, ...rawSw, ...rawPf];
+  const rawUae = resUae.ok ? await resUae.json() : [];
+  const rawHk = resHk.ok ? await resHk.json() : [];
+  const rawJp = resJp.ok ? await resJp.json() : [];
+  const rawSg = resSg.ok ? await resSg.json() : [];
+  const rawMv = resMv.ok ? await resMv.json() : [];
+  const rawUs = resUs.ok ? await resUs.json() : [];
+  const raw = [...rawNorth, ...rawSw, ...rawPf, ...rawUae, ...rawHk, ...rawJp, ...rawSg, ...rawMv, ...rawUs];
 
   const seenIcao = new Set();
   const filtered = raw.filter((a) => {
@@ -491,6 +648,7 @@ export async function loadBeijingHebeiAirports() {
       elevationM,
       priority: meta.priority ?? (airportType === 'large_airport' ? 25 : airportType === 'medium_airport' ? 50 : 80),
       featured: Boolean(meta.featured),
+      onlineScenic: Boolean(meta.onlineScenic),
       runways: normalizedRunways,
     };
   });
